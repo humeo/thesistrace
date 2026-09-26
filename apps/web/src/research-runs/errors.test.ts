@@ -37,3 +37,16 @@ test("folder and batch rejections retain distinct reasons and malformed conflict
     expect(await readBatchCancelError(Response.json({ detail }, { status: 409 }))).toBe("cancelError");
   }
 });
+
+
+test("owned Python execution diagnostics retain source location and actionable cause", async () => {
+  const diagnostic = "program 53e6f9148cc8 on 2026-09-02, line 7: ValueError: invalid allocation";
+  const message = formatExecutionFailure(diagnostic);
+  expect(message).toContain("2026-09-02");
+  expect(message).toContain("line 7");
+  expect(message).toContain("ValueError: invalid allocation");
+  await i18n.changeLanguage("zh-CN");
+  expect(formatExecutionFailure(diagnostic)).toContain("第 7 行");
+  expect(formatExecutionFailure("program private-host-error")).not.toContain("private-host-error");
+  await i18n.changeLanguage("en");
+});

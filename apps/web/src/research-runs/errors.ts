@@ -45,6 +45,7 @@ const executionFailures = {
   "SelectedDataInvalid": "failures.SelectedDataInvalid",
   "ResourceExhausted": "failures.ResourceExhausted",
   "InfrastructureUnavailable": "failures.InfrastructureUnavailable",
+  "StrategyRuntimeUnavailable": "failures.StrategyRuntimeUnavailable",
   "CheckpointIntegrityFailure": "failures.CheckpointIntegrityFailure",
   "ContractMismatch": "failures.ContractMismatch",
   "CalculationFailure": "failures.CalculationFailure",
@@ -54,6 +55,15 @@ const executionFailures = {
 } as const;
 
 export function formatExecutionFailure(reason: string): string {
+  // StrategyProgramFailure publishes a bounded, owner-visible source diagnostic.
+  // Unrecognized trusted-worker text must still remain private.
+  const program = reason.length <= 512 ? /^program ([a-f0-9]{12})(?: on (\d{4}-\d{2}-\d{2}))?(?:, line ([1-9]\d*))?: ([A-Za-z][A-Za-z0-9_]*): ([\s\S]*)$/.exec(reason) : null;
+  if (program) return i18n.t("runs:programFailure", {
+    program: program[1],
+    session: program[2] ? i18n.t("runs:programSession", { session: program[2] }) : "",
+    line: program[3] ? i18n.t("runs:programLine", { line: program[3] }) : "",
+    cause: `${program[4]}: ${program[5]}`,
+  });
   return Object.hasOwn(executionFailures, reason) ? i18n.t(`runs:${executionFailures[reason as keyof typeof executionFailures]}`) : i18n.t("runs:executionFailure");
 }
 

@@ -275,6 +275,7 @@ function FieldDetail({ field }: { field: AlphaCatalogField }) {
     <h3>{display.name}</h3>
     <div className="data-copy"><code>{field.identifier}</code><button className="button button-quiet" type="button" aria-label={t("copyFormula")} onClick={() => void copy(field.identifier)}><Copy aria-hidden="true" size={16} /></button></div>
     <p>{display.description}</p>
+    <div className="data-example"><span>{t("pythonFieldId")}</span><div className="data-copy"><code>{field.field_id}</code><button className="button button-quiet" type="button" aria-label={t("copyFieldId")} onClick={() => void copy(field.field_id)}><Copy aria-hidden="true" size={16} /></button></div></div>
     <dl><div><dt>{t("unit")}</dt><dd>{catalogLabel("units", field.unit)}</dd></div>
       <div><dt>{t("period")}</dt><dd>{catalogLabel("reportPeriods", field.report_period_selection)}</dd></div>
       <div><dt>{t("availableAt")}</dt><dd>{catalogLabel("availability", field.availability)}</dd></div>

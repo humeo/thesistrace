@@ -111,7 +111,7 @@ describe("Framework authoring contract", () => {
     expect(researchSpec(loadResearchDraft(saved, "researcher", "folder"))).toEqual(spec);
   });
 
-  it("maps per-module validation and clears inactive programs when changing stages or mode", () => {
+  it("validates and submits only active modules while retaining inactive drafts", () => {
     let current = selectFrameworkModule(draft(), "risk_management", "python");
     current = { ...current, frameworkModules: { ...current.frameworkModules, risk_management: {
       kind: "python", program: { ...current.frameworkModules.risk_management.program,
@@ -125,8 +125,8 @@ describe("Framework authoring contract", () => {
     expect(researchSpec(current)).toMatchObject({ modules: builtinFrameworkModules });
     current = selectStrategyMode(selectFrameworkModule(current, "alpha", "python"), "direct");
     expect(researchSpec(current)).not.toHaveProperty("modules");
-    expect(Object.values(current.frameworkModules).every(module => module.kind === "builtin"
-      && module.program.programSource === "")).toBe(true);
+    expect(current.frameworkModules.alpha.kind).toBe("python");
+    expect(current.frameworkModules.risk_management.program.programParameters).toBe("not JSON");
   });
 
   it("keeps pending admission identity and compares nested frozen values without false discard prompts", () => {
@@ -308,4 +308,43 @@ it("accepts boundary drawdown percentages and ignores builtin policy in custom r
   const direct = selectStrategyMode(incomplete, "direct");
   expect(researchInputIssues(direct).some(issue => issue.field.startsWith("drawdown"))).toBe(false);
   expect(researchSpec(direct)).not.toHaveProperty("modules");
+});
+
+
+describe("authoring draft preservation", () => {
+  it("retains Framework and Direct inputs across mode switches and reloads", () => {
+    const framework = { ...draft(), formula: "salescash_to_or", selectionEverySessions: "1",
+      exposureExpression: "0.8", weighting: "rank_weight" as const };
+    const direct = { ...selectStrategyMode(framework, "direct"),
+      programSource: "# saved draft\ndef decide(context, state, parameters): return {}",
+      programParameters: '{"improvement":0.03}', programHistorySessions: "8" };
+    const saved = storage();
+    persistResearchDraft(saved, "researcher", "folder", selectStrategyMode(direct, "framework"));
+    const restored = loadResearchDraft(saved, "researcher", "folder");
+    expect(restored).toMatchObject({ formula: "salescash_to_or", selectionEverySessions: "1",
+      exposureExpression: "0.8", weighting: "rank_weight" });
+    expect(selectStrategyMode(restored, "direct")).toMatchObject({ programSource: direct.programSource,
+      programParameters: direct.programParameters, programHistorySessions: "8" });
+    expect(researchSpec(restored)).not.toHaveProperty("program");
+    expect(researchSpec(selectStrategyMode(restored, "direct"))).not.toHaveProperty("formula");
+  });
+
+  it.each(frameworkStages)("retains an edited or deliberately empty %s program when hidden", stage => {
+    const current = selectFrameworkModule(draft(), stage, "python");
+    current.frameworkModules[stage].program = { ...current.frameworkModules[stage].program,
+      programSource: "", programParameters: "invalid JSON", programHistorySessions: "8" };
+    const hidden = selectFrameworkModule(current, stage, "builtin");
+    expect(researchInputIssues(hidden)).toEqual([]);
+    expect(selectFrameworkModule(hidden, stage, "python").frameworkModules[stage].program)
+      .toEqual(current.frameworkModules[stage].program);
+  });
+
+  it("retains strategy inputs when visiting factor evaluation", () => {
+    const direct = { ...selectStrategyMode(draft(), "direct"), programSource: "# saved source",
+      initialCashCny: "250000", stopLossThreshold: "12" };
+    const factor = selectResearchKind(direct, "factor_evaluation");
+    expect(researchSpec(factor)).not.toHaveProperty("program");
+    expect(selectResearchKind(factor, "strategy_backtest")).toMatchObject({ strategyMode: "direct",
+      programSource: "# saved source", initialCashCny: "250000", stopLossThreshold: "12" });
+  });
 });

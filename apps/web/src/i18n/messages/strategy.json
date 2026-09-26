@@ -29,7 +29,9 @@
       "maximumHolding": "Maximum holding (trading sessions)",
       "maximumHoldingHelp": "Leave blank to disable. The first actual buy counts as session 1. At the Nth Close, request an exit at the next Open. Adding shares does not restart the count.",
       "minimumHolding": "Minimum holding (trading sessions)",
-      "minimumHoldingHelp": "Leave blank to disable. Younger holdings retain their shares and occupy portfolio slots during ordinary changes. Risk exits can still reduce or sell them."
+      "minimumHoldingHelp": "Leave blank to disable. Younger holdings retain their shares and occupy portfolio slots during ordinary changes. Risk exits can still reduce or sell them.",
+      "riskOptions": "Optional risk rules",
+      "riskConfigured": "{{count}} configured"
     },
     "python": {
       "source": "Python source",
@@ -235,7 +237,9 @@
       "maximumHolding": "最长持有（交易日）",
       "maximumHoldingHelp": "留空表示关闭。首次实际买入计为第 1 个交易日；第 N 个收盘时请求下一开盘退出。追加持仓不会重新计数。",
       "minimumHolding": "最短持有（交易日）",
-      "minimumHoldingHelp": "留空表示关闭。未满期限的持仓在普通调仓中保留股数并占用组合名额；风险退出仍可减仓或卖出。"
+      "minimumHoldingHelp": "留空表示关闭。未满期限的持仓在普通调仓中保留股数并占用组合名额；风险退出仍可减仓或卖出。",
+      "riskOptions": "可选风险规则",
+      "riskConfigured": "已配置 {{count}} 项"
     },
     "python": {
       "source": "Python 源码",

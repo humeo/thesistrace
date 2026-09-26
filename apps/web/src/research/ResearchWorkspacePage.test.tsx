@@ -159,7 +159,7 @@ describe("browser Research Draft", () => {
     expect(begun.command).not.toHaveProperty("selection_every_sessions");
   });
 
-  it("clears Strategy-only values when Factor Evaluation is selected", () => {
+  it("preserves Strategy-only drafts while Factor Evaluation is selected", () => {
     const strategy = {
       ...emptyResearchDraft(),
       researchKind: "strategy_backtest" as const,
@@ -170,9 +170,9 @@ describe("browser Research Draft", () => {
 
     expect(selectResearchKind(strategy, "factor_evaluation")).toMatchObject({
       researchKind: "factor_evaluation",
-      holdingsCount: "",
-      initialCashCny: "",
-      selectionEverySessions: "",
+      holdingsCount: "25",
+      initialCashCny: "100000",
+      selectionEverySessions: "5",
     });
     expect(selectResearchKind(emptyResearchDraft(), "strategy_backtest")).toMatchObject({
       researchKind: "strategy_backtest",
@@ -297,7 +297,7 @@ describe("browser Research Draft", () => {
     expect(storage.getItem(researchDraftKey(researcherId, "folder_other"))).toBe(otherBefore);
   });
 
-  it("reuses Factor Evaluation without retaining Strategy-only values", () => {
+  it("reuses Factor Evaluation with fresh inactive Strategy defaults", () => {
     const storage = new MemoryStorage();
     persistResearchDraft(storage, researcherId, folder.id, {
       ...emptyResearchDraft(),
@@ -319,9 +319,9 @@ describe("browser Research Draft", () => {
     expect(loadResearchDraft(storage, researcherId, folder.id)).toMatchObject({
       researchKind: "factor_evaluation",
       formula: "rank(close)",
-      holdingsCount: "",
-      initialCashCny: "",
-      selectionEverySessions: "",
+      holdingsCount: "10",
+      initialCashCny: "100000",
+      selectionEverySessions: "5",
       pendingAdmission: null,
     });
   });
@@ -567,9 +567,9 @@ describe("browser Research Draft", () => {
     expect(markup.match(/required="" step="1" type="number"/g)).toHaveLength(2);
     expect(markup).toMatch(/<input[^>]*id="research-holdings-count"[^>]*max="100"[^>]*min="1"[^>]*required=""[^>]*step="1"[^>]*type="number"/);
     expect(markup).toMatch(/<input[^>]*id="research-selection-sessions"[^>]*max="20"[^>]*min="1"[^>]*required=""[^>]*step="1"[^>]*type="number"/);
-    expect(markup).toContain('aria-label="Decrease number of holdings" disabled=""');
+    expect(markup).toContain('aria-label="Decrease number of holdings"');
     expect(markup).toContain('aria-label="Increase number of holdings"');
-    expect(markup).toContain('aria-label="Decrease selection interval" disabled=""');
+    expect(markup).toContain('aria-label="Decrease selection interval"');
     expect(markup).toContain('aria-label="Increase selection interval"');
   });
 
@@ -606,10 +606,8 @@ describe("browser Research Draft", () => {
         onRename={async () => undefined}
       />,
     );
-    expect(markup).toContain('href="/research"');
-    expect(markup).toContain('href="/research?folder=folder_signals"');
-    expect(markup).toContain("Folder");
-    expect(markup).toContain("Signals");
+    expect(markup).toContain('aria-haspopup="dialog"');
+    expect(markup).toContain("Default folder");
     expect(markup).not.toContain("Rename Folder");
     expect(markup).not.toContain("Delete Folder");
   });
@@ -729,7 +727,7 @@ describe("Direct Python authoring", () => {
     const framework = { ...selectResearchKind(emptyResearchDraft(), "strategy_backtest"),
       formula: "close", startDate: "2026-08-03", endDate: "2026-08-05", universe: "top300" };
     const draft = selectStrategyMode(framework, "direct");
-    expect(draft.formula).toBe("");
+    expect(draft.formula).toBe("close");
     expect(isCompleteResearchInputs(draft)).toBe(true);
     const { command } = beginResearchRun(draft, folder.id, () => "direct-one");
     expect(command).toHaveProperty("strategy_mode", "direct");
@@ -746,8 +744,8 @@ describe("Direct Python authoring", () => {
     expect(restored.programSource).toBe(draft.programSource);
     expect(JSON.parse(restored.programParameters)).toEqual(command.program.parameters);
     const switched = selectStrategyMode(restored, "framework");
-    expect(switched.programSource).toBe("");
-    expect(switched.programParameters).toBe("");
+    expect(switched.programSource).toBe(restored.programSource);
+    expect(switched.programParameters).toBe(restored.programParameters);
     expect(switched.holdingsCount).toBe("10");
   });
 

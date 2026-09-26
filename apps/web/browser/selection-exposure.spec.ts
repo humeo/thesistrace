@@ -191,7 +191,7 @@ for (const width of [1280, 390]) {
   });
 }
 
-test("switching back to built-in Framework removes the Python definition", async ({ page }) => {
+test("switching back to built-in Framework retains the inactive Python draft", async ({ page }) => {
   await page.route("https://exposure.test/**", route => route.fulfill({
     contentType: "text/html", body: '<div id="root"></div>',
   }));
@@ -204,10 +204,10 @@ test("switching back to built-in Framework removes the Python definition", async
   await mode.selectOption("framework");
   await expect(page.getByLabel("Python source", { exact: true })).toHaveCount(0);
   await expect(page.getByLabel("Alpha formula", { exact: true })).toBeVisible();
-  const draft = await page.evaluate(() => JSON.parse(localStorage.getItem("thesistrace.research-draft.exposure-test.folder_default")!));
-  expect(draft.programSource).toBe("");
-  expect(draft.programParameters).toBe("");
-  expect(draft.programFields).toBe("");
+  await mode.selectOption("direct");
+  await expect(page.getByLabel("Python source", { exact: true })).toHaveValue("private draft");
+  await expect(page.getByLabel("Parameters (JSON)", { exact: true })).toHaveValue('{"improvement": 0.02}');
+  await expect(page.getByLabel("Declared fields", { exact: true })).toHaveValue("price.close.adjusted");
 });
 test.beforeAll(async () => {
   const result = await build({
@@ -615,16 +615,20 @@ for (const width of [1280, 390]) {
       await page.addScriptTag({ content: script });
     };
     await mount();
+    await page.locator(".research-risk-options > summary").click();
     const threshold = page.getByLabel("Stop loss (%)", { exact: true });
     await expect(threshold).toHaveValue("");
     await expect(page.locator("#stop-loss-help")).toContainText("next Open");
     await threshold.fill("100");
+    await page.locator(".research-risk-options > summary").click();
+    await expect(threshold).not.toBeVisible();
     await page.getByRole("button", { name: "Run backtest", exact: true }).click();
     await expect(threshold).toBeFocused();
     await expect(threshold).toHaveAttribute("aria-invalid", "true");
     expect(submissions).toHaveLength(0);
     await threshold.fill("10");
     await mount();
+    await page.locator(".research-risk-options > summary").click();
     await expect(threshold).toHaveValue("10");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.screenshot({ path: `../../.local/browser-tests/stop-loss-${width}.png`, fullPage: true });
@@ -655,11 +659,13 @@ for (const width of [1280, 390]) {
       await page.addScriptTag({ content: script });
     };
     await mount();
+    await page.locator(".research-risk-options > summary").click();
     const threshold = page.getByLabel("Drawdown threshold (%)", { exact: true });
     const cap = page.getByLabel("Maximum stock exposure (%)", { exact: true });
     const cooldown = page.getByLabel("Cooldown (trading sessions)", { exact: true });
     for (const input of [threshold, cap, cooldown]) await expect(input).toHaveValue("");
     await threshold.fill("10");
+    await page.locator(".research-risk-options > summary").click();
     await page.getByRole("button", { name: "Run backtest", exact: true }).click();
     await expect(cap).toBeFocused();
     await expect(cap).toHaveAttribute("aria-invalid", "true");
@@ -667,6 +673,7 @@ for (const width of [1280, 390]) {
     await cap.fill("30");
     await cooldown.fill("2");
     await mount();
+    await page.locator(".research-risk-options > summary").click();
     await expect(threshold).toHaveValue("10");
     await expect(cap).toHaveValue("30");
     await expect(cooldown).toHaveValue("2");
@@ -681,3 +688,70 @@ for (const width of [1280, 390]) {
     } } });
   });
 }
+
+
+test("folder popup dismisses with Escape and outside click", async ({ page }) => {
+  await page.route("https://exposure.test/**", route => new URL(route.request().url()).pathname === "/api/alpha/diagnostics"
+    ? route.fulfill({ json: { valid: true, diagnostics: [] } })
+    : route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }));
+  await page.goto("https://exposure.test/");
+  await page.addStyleTag({ content: styles });
+  await page.addScriptTag({ content: script });
+  const trigger = page.locator(".research-folder-navigation").getByText("Default folder", { exact: true }).first();
+  await trigger.click();
+  await expect(page.getByLabel("New Folder", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("New Folder", { exact: true })).not.toBeVisible();
+  await trigger.click();
+  await expect(page.getByLabel("New Folder", { exact: true })).toBeVisible();
+  await page.getByLabel("Research name", { exact: true }).click();
+  await expect(page.getByLabel("New Folder", { exact: true })).not.toBeVisible();
+});
+
+
+test("Python field browser copies the canonical declaration ID", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.route("https://exposure.test/**", route => new URL(route.request().url()).pathname === "/api/alpha/diagnostics"
+    ? route.fulfill({ json: { valid: true, diagnostics: [] } })
+    : route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }));
+  await page.goto("https://exposure.test/");
+  await page.addStyleTag({ content: styles });
+  await page.addScriptTag({ content: script });
+  await page.getByLabel("Strategy mode", { exact: true }).selectOption("direct");
+  await page.getByRole("button", { name: "Browse fields" }).click();
+  await page.getByRole("button", { name: "Copy Python field ID" }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("price.close.adjusted");
+  await page.keyboard.press("Escape");
+  await page.getByLabel("Declared fields", { exact: true }).fill(await page.evaluate(() => navigator.clipboard.readText()));
+  await expect(page.getByLabel("Declared fields", { exact: true })).toHaveValue("price.close.adjusted");
+});
+
+
+test("new research confirmation cancels without losing the saved draft", async ({ page }) => {
+  await page.route("https://exposure.test/**", route => new URL(route.request().url()).pathname === "/api/alpha/diagnostics"
+    ? route.fulfill({ json: { valid: true, diagnostics: [] } })
+    : route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }));
+  const mount = async () => {
+    await page.goto("https://exposure.test/");
+    await page.addStyleTag({ content: styles });
+    await page.addScriptTag({ content: script });
+  };
+  await mount();
+  await page.getByLabel("Research name", { exact: true }).fill("Keep this draft");
+  await page.getByRole("button", { name: "New research", exact: true }).click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByLabel("Research name", { exact: true })).toHaveValue("Keep this draft");
+  await mount();
+  await expect(page.getByLabel("Research name", { exact: true })).toHaveValue("Keep this draft");
+  await page.getByRole("button", { name: "New research", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(dialog).not.toBeVisible();
+  await expect(page.getByRole("button", { name: "New research", exact: true })).toBeFocused();
+  await page.getByRole("button", { name: "New research", exact: true }).click();
+  await dialog.getByRole("button", { name: "New research", exact: true }).click();
+  await expect(page.getByLabel("Research name", { exact: true })).toHaveValue("");
+  await mount();
+  await expect(page.getByLabel("Research name", { exact: true })).toHaveValue("");
+});

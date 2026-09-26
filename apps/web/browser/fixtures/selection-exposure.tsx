@@ -2,7 +2,7 @@ import { changeInterfaceLanguage } from "../../src/i18n";
 import catalog from "./data-field-catalog.json";
 import type { AlphaCatalog } from "../../src/alphaCatalog";
 import { createRoot } from "react-dom/client";
-import { ResearchDraftWorkspace } from "../../src/research/ResearchWorkspacePage";
+import { ResearchDraftWorkspace, ResearchFolderNavigation } from "../../src/research/ResearchWorkspacePage";
 import { emptyResearchDraft, persistResearchDraft, researchDraftKey } from "../../src/research/draft";
 
 const researcherId = "exposure-test";
@@ -17,6 +17,8 @@ if (localStorage.getItem(researchDraftKey(researcherId, folder.id)) === null) {
 createRoot(document.getElementById("root")!).render(<>
 <nav aria-label="Fixture language"><button onClick={() => changeInterfaceLanguage("en")}>English</button><button onClick={() => changeInterfaceLanguage("zh-CN")}>简体中文</button></nav>
 <ResearchDraftWorkspace
+  folderNavigation={<ResearchFolderNavigation activeFolder={folder} folders={[folder]} error={null}
+    onCreate={async () => {}} onRename={async () => {}} onDelete={async () => {}} />}
   researcherId={researcherId} folder={folder} catalog={{ ...catalog,
     fields: catalog.fields.filter(field => field.identifier === "close"),
     builtins: catalog.builtins.filter(builtin => ["rank", "universe_return"].includes(builtin.identifier)),

@@ -2145,7 +2145,8 @@ select { color-scheme: dark; }
   width: 100%;
   color: var(--ink);
 }
-.research-folder-navigation > summary {
+.research-folder-trigger {
+  width: 100%;
   display: flex;
   min-height: 40px;
   align-items: center;
@@ -2159,14 +2160,13 @@ select { color-scheme: dark; }
   list-style: none;
   cursor: pointer;
 }
-.research-folder-navigation > summary span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.research-folder-navigation > summary::-webkit-details-marker { display: none; }
+.research-folder-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.research-folder-trigger::-webkit-details-marker { display: none; }
 .folder-menu-caret { margin-left: auto; transition: transform 180ms ease; }
-.research-folder-navigation[open] .folder-menu-caret { transform: rotate(180deg); }
+.research-folder-trigger[data-popup-open] .folder-menu-caret { transform: rotate(180deg); }
+.folder-menu-positioner { z-index: 50; }
 .folder-menu-panel {
-  position: absolute;
-  top: calc(100% + 7px);
-  left: 0;
+  position: relative;
   width: min(300px, calc(100vw - 48px));
   max-height: min(620px, calc(100dvh - 120px));
   padding: 16px;
@@ -2176,9 +2176,9 @@ select { color-scheme: dark; }
   border-radius: 12px;
 }
 .folder-navigation-heading { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px; font-size: 12px; font-weight: 500; }
-.folder-navigation-heading small, .research-folder-navigation nav small { color: var(--ink-faint); font-size: 10px; font-weight: 500; }
-.research-folder-navigation nav { display: grid; gap: 2px; margin-bottom: 14px; }
-.research-folder-navigation nav a {
+.folder-navigation-heading small, .folder-menu-panel nav small { color: var(--ink-faint); font-size: 10px; font-weight: 500; }
+.folder-menu-panel nav { display: grid; gap: 2px; margin-bottom: 14px; }
+.folder-menu-panel nav a {
   display: flex;
   justify-content: space-between;
   gap: 10px;
@@ -2188,9 +2188,9 @@ select { color-scheme: dark; }
   font-size: 12px;
   text-decoration: none;
 }
-.research-folder-navigation nav a:hover,
-.research-folder-navigation nav a[aria-current="page"] { color: var(--ink); background: var(--surface-4); }
-.research-folder-navigation form, .folder-actions { display: grid; gap: 7px; }
+.folder-menu-panel nav a:hover,
+.folder-menu-panel nav a[aria-current="page"] { color: var(--ink); background: var(--surface-4); }
+.folder-menu-panel form, .folder-actions { display: grid; gap: 7px; }
 .folder-inline-action { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; }
 .folder-inline-action input, .folder-actions input { min-width: 0; min-height: 36px; font-size: 12px; }
 .folder-inline-action button, .folder-actions button { min-height: 36px; padding-inline: 10px; font-size: 12px; }
@@ -3684,3 +3684,14 @@ select { color-scheme: dark; }
 .take-profit-authoring fieldset > div { display: grid; gap: 6px; min-width: 0; }
 .take-profit-authoring input { width: 100%; min-width: 0; box-sizing: border-box; }
 .take-profit-authoring legend { color: var(--ink-muted); font-size: 12px; }
+
+.research-confirm-backdrop { position: fixed; inset: 0; z-index: 80; background: rgb(0 0 0 / 60%); }
+.research-confirm-dialog { position: fixed; z-index: 81; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(420px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface-2); color: var(--ink); }
+.research-confirm-dialog h2 { margin: 0 0 12px; font-size: 18px; }
+.research-confirm-dialog p { color: var(--ink-soft); line-height: 1.6; }
+.research-confirm-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 20px; }
+
+.research-risk-options { border: 1px solid var(--line); border-radius: 8px; }
+.research-risk-options > summary { padding: 12px 14px; cursor: pointer; font-size: 13px; }
+.research-risk-options > summary span { color: var(--ink-soft); margin-left: 12px; font-weight: 400; }
+.research-risk-options > div { padding: 0 14px 14px; }

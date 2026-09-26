@@ -1,5 +1,5 @@
 import { PortfolioDrawdownAuthoring } from "./PortfolioDrawdownAuthoring";
-import type { DrawdownInputs } from "./portfolioDrawdown";
+import { drawdownEnabled, type DrawdownInputs } from "./portfolioDrawdown";
 import { TakeProfitAuthoring } from "./TakeProfitAuthoring";
 import type { TakeProfitTierDraft } from "./takeProfit";
 import type { ReactNode } from "react";
@@ -29,6 +29,8 @@ export function FrameworkAuthoring({ drawdown, updateDrawdown, modules, selectMo
   alphaEditor: ReactNode;
 }) {
   const { t } = useTranslation("strategy");
+  const configuredRiskRules = [drawdownEnabled(drawdown), takeProfitTiers.length > 0,
+    stopLossThreshold !== "", maximumHoldingSessions !== ""].filter(Boolean).length;
   return <div className="framework-authoring">
     <p className="framework-order">{t("authoring.order")}</p>
     {frameworkStages.map((stage, index) => <section key={stage} className="framework-module" aria-label={t("authoring.module", { stage: t(`stages.${stage}`) })}>
@@ -45,7 +47,9 @@ export function FrameworkAuthoring({ drawdown, updateDrawdown, modules, selectMo
       {modules[stage].kind === "python" ? <PythonStrategyAuthoring stage={stage}
         inputs={modules[stage].program} onChange={changes => updateProgram(stage, changes)}
         error={field => error(`${stage}.${field}`)} fieldsButton={fieldsButton()} />
-        : stage === "alpha" ? alphaEditor : stage === "risk_management" ? <div className="research-parameter-field">
+        : stage === "alpha" ? alphaEditor : stage === "risk_management" ? <details className="research-risk-options">
+          <summary>{t("authoring.riskOptions")} <span>{configuredRiskRules ? t("authoring.riskConfigured", { count: configuredRiskRules }) : t("authoring.off")}</span></summary>
+          <div className="research-parameter-field">
           <PortfolioDrawdownAuthoring values={drawdown} onChange={updateDrawdown} error={error} />
           <TakeProfitAuthoring tiers={takeProfitTiers} onChange={updateTakeProfitTiers} error={error} />
           <label htmlFor="stop-loss-threshold">{t("authoring.stopLoss")}</label>
@@ -62,7 +66,7 @@ export function FrameworkAuthoring({ drawdown, updateDrawdown, modules, selectMo
             aria-describedby={error("maximumHoldingSessions") ? "maximum-holding-help maximum-holding-error" : "maximum-holding-help"} />
           <p id="maximum-holding-help" className="framework-module-help">{t("authoring.maximumHoldingHelp")}</p>
           {error("maximumHoldingSessions") && <p id="maximum-holding-error" className="inline-status-error">{error("maximumHoldingSessions")}</p>}
-        </div> : stage === "portfolio_construction" ? <div className="research-parameter-field">
+        </div></details> : stage === "portfolio_construction" ? <div className="research-parameter-field">
           <label htmlFor="minimum-holding-sessions">{t("authoring.minimumHolding")}</label>
           <input id="minimum-holding-sessions" type="text" inputMode="numeric" placeholder={t("authoring.off")} maxLength={16}
             value={minimumHoldingSessions} onChange={event => updateMinimumHoldingSessions(event.target.value)}

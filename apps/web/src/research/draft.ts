@@ -2,14 +2,13 @@ import { drawdownDraft, drawdownFields, drawdownIssues, emptyDrawdownInputs, typ
 import { readTakeProfitDraft, takeProfitDraft, takeProfitIssues, type TakeProfitField, type TakeProfitTierDraft } from "./takeProfit";
 import { costFields, costInputError, defaultSimulationCosts, readCostInputs, type CostField, type SimulationCosts } from "./simulationCosts";
 import {
-  DIRECT_EXAMPLE, emptyProgramInputs, programDraft, programInputFields, programInputIssues,
+  DIRECT_EXAMPLE, programDraft, programInputFields, programInputIssues,
   parseProgramParameters, programSpec, type ProgramInputField, type ProgramInputs, type PythonProgram,
 } from "./pythonStrategy";
 import {
   builtinModulesDraft, frameworkDraft, frameworkSpec, frameworkStages, frozenStopLossPercentage, stopLossInputError, frozenMaximumHoldingSessions, frozenMinimumHoldingSessions, holdingSessionsInputError,
   type FrameworkModules, type FrameworkModulesDraft, type FrameworkStage,
 } from "./frameworkModules";
-import { frameworkExample } from "./frameworkExamples";
 
 export type PortfolioWeighting = "equal_weight" | "rank_weight" | "inverse_volatility";
 
@@ -114,7 +113,7 @@ export function emptyResearchDraft(): ResearchDraft {
     stopLossThreshold: "",
     maximumHoldingSessions: "",
     minimumHoldingSessions: "",
-    ...emptyProgramInputs(), frameworkModules: builtinModulesDraft(),
+    ...defaultDirectProgram(), frameworkModules: builtinModulesDraft(),
     name: "",
     formula: "",
     hypothesis: "",
@@ -122,9 +121,9 @@ export function emptyResearchDraft(): ResearchDraft {
     endDate: "",
     universe: "",
     neutralization: "none",
-    initialCashCny: "", costs: defaultSimulationCosts(),
-    holdingsCount: "",
-    selectionEverySessions: "",
+    initialCashCny: "100000", costs: defaultSimulationCosts(),
+    holdingsCount: "10",
+    selectionEverySessions: "5",
     exposureExpression: "1",
     weighting: "equal_weight",
     volatilityWindow: "20",
@@ -187,66 +186,29 @@ export function researchInputs(draft: ResearchDraft): ResearchInputs {
   return inputs;
 }
 
+function defaultDirectProgram(): ProgramInputs {
+  return { programSource: DIRECT_EXAMPLE, programParameters: '{"improvement": 0.02}',
+    programFields: "price.close.adjusted", programHistorySessions: "6" };
+}
+
 export function selectResearchKind(
   draft: ResearchDraft,
   researchKind: ResearchInputs["researchKind"],
 ): ResearchDraft {
-  return researchKind === "factor_evaluation" ? {
-    ...draft,
-    researchKind, strategyMode: "framework",
-    ...emptyProgramInputs(), frameworkModules: builtinModulesDraft(),
-    neutralization: draft.neutralization || "none",
-    initialCashCny: "", costs: defaultSimulationCosts(),
-    holdingsCount: "",
-    selectionEverySessions: "",
-    exposureExpression: "1",
-    weighting: "equal_weight",
-    volatilityWindow: "20",
-  } : {
-    ...draft,
-    researchKind,
-    initialCashCny: draft.researchKind === "factor_evaluation" ? "100000" : draft.initialCashCny,
-    holdingsCount: draft.researchKind === "factor_evaluation" ? "10" : draft.holdingsCount,
-    selectionEverySessions: draft.researchKind === "factor_evaluation" ? "5" : draft.selectionEverySessions,
-  };
+  return { ...draft, researchKind, pendingAdmission: null };
 }
 
 export function selectStrategyMode(draft: ResearchDraft, mode: ResearchInputs["strategyMode"]): ResearchDraft {
-  if (draft.strategyMode === mode) return draft;
-  return mode === "direct" ? {
-    ...draft, strategyMode: mode, formula: "", neutralization: "", holdingsCount: "",
-    selectionEverySessions: "", exposureExpression: "", weighting: "equal_weight", volatilityWindow: "",
-    programSource: DIRECT_EXAMPLE, programParameters: '{"improvement": 0.02}',
-    programFields: "price.close.adjusted", programHistorySessions: "6",
-    frameworkModules: builtinModulesDraft(),
-    editor: { anchor: 0, head: 0 }, pendingAdmission: null,
-  } : {
-    ...draft, strategyMode: mode, ...emptyProgramInputs(), frameworkModules: builtinModulesDraft(),
-    formula: "", neutralization: "none", holdingsCount: "10", selectionEverySessions: "5",
-    exposureExpression: "1", weighting: "equal_weight", volatilityWindow: "20",
-    editor: { anchor: 0, head: 0 }, pendingAdmission: null,
-  };
+  return draft.strategyMode === mode ? draft : { ...draft, strategyMode: mode, pendingAdmission: null };
 }
 
 export function selectFrameworkModule(
   draft: ResearchDraft, stage: FrameworkStage, kind: "builtin" | "python",
 ): ResearchDraft {
   if (draft.frameworkModules[stage].kind === kind) return draft;
-  const next: ResearchDraft = {
-    ...draft, pendingAdmission: null,
-    frameworkModules: { ...draft.frameworkModules, [stage]: {
-      kind, program: kind === "python" ? frameworkExample(stage) : emptyProgramInputs(),
-    } },
-  };
-  if (stage === "alpha") Object.assign(next, {
-    formula: "", neutralization: kind === "builtin" ? "none" : "", editor: { anchor: 0, head: 0 },
-  });
-  if (stage === "portfolio_construction") Object.assign(next, {
-    holdingsCount: kind === "builtin" ? "10" : "", selectionEverySessions: kind === "builtin" ? "5" : "",
-    exposureExpression: kind === "builtin" ? "1" : "", weighting: "equal_weight",
-    volatilityWindow: kind === "builtin" ? "20" : "",
-  });
-  return next;
+  // Inactive inputs remain editable drafts; only researchSpec selects executable inputs.
+  return { ...draft, pendingAdmission: null,
+    frameworkModules: { ...draft.frameworkModules, [stage]: { ...draft.frameworkModules[stage], kind } } };
 }
 
 export function usesBuiltinAlpha(inputs: ResearchInputs): boolean {
@@ -457,16 +419,16 @@ export function useResearchAsDraft(
     ...researchInputs(emptyResearchDraft()), name: current.name,
     formula: "formula" in input ? input.formula ?? "" : "",
     hypothesis: input.hypothesis ?? "", startDate: input.start_date, endDate: input.end_date,
-    universe: input.universe, neutralization: "neutralization" in input ? input.neutralization ?? "" : "",
+    universe: input.universe, neutralization: "neutralization" in input ? input.neutralization ?? "none" : "none",
     researchKind: input.research_kind, strategyMode: direct ? "direct" : "framework",
-    initialCashCny: input.research_kind === "strategy_backtest" ? input.initial_cash_cny : "",
+    initialCashCny: input.research_kind === "strategy_backtest" ? input.initial_cash_cny : "100000",
     costs: input.research_kind === "strategy_backtest" ? { ...input.costs } : defaultSimulationCosts(),
-    holdingsCount: framework && input.holdings_count !== undefined ? String(input.holdings_count) : "",
-    exposureExpression: framework ? input.exposure_expression ?? "" : direct ? "" : "1",
-    volatilityWindow: framework ? input.volatility_window === undefined ? "" : String(input.volatility_window) : direct ? "" : "20",
+    holdingsCount: framework && input.holdings_count !== undefined ? String(input.holdings_count) : "10",
+    exposureExpression: framework ? input.exposure_expression ?? "1" : "1",
+    volatilityWindow: framework && input.volatility_window !== undefined ? String(input.volatility_window) : "20",
     weighting: framework ? input.weighting ?? "equal_weight" : "equal_weight",
-    selectionEverySessions: framework && input.selection_every_sessions !== undefined ? String(input.selection_every_sessions) : "",
-    ...(direct ? programDraft(input.program) : emptyProgramInputs()),
+    selectionEverySessions: framework && input.selection_every_sessions !== undefined ? String(input.selection_every_sessions) : "5",
+    ...(direct ? programDraft(input.program) : defaultDirectProgram()),
     frameworkModules: framework ? frameworkDraft(input.modules) : builtinModulesDraft(),
     takeProfitTiers: framework && typeof input.modules.risk_management !== "string" && input.modules.risk_management.kind === "builtin_risk/v1"
       ? takeProfitDraft(input.modules.risk_management.take_profit_tiers ?? []) : [],

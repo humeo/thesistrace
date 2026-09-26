@@ -1,3 +1,5 @@
+import { AlertDialog } from "@base-ui/react/alert-dialog";
+import { Popover } from "@base-ui/react/popover";
 import { drawdownFields, type DrawdownField } from "./portfolioDrawdown";
 import type { TakeProfitField } from "./takeProfit";
 import {
@@ -244,13 +246,15 @@ export function ResearchFolderNavigation({
   useEffect(() => setRenameName(activeFolder.name), [activeFolder.id, activeFolder.name]);
   return (
     <div className="research-folder-control">
-      <details aria-label={t("folderMenu")} className="research-folder-navigation">
-        <summary>
+      <div className="research-folder-navigation">
+      <Popover.Root>
+        <Popover.Trigger aria-label={t("activeFolder", { name: folderDisplayName(activeFolder) })} className="research-folder-trigger">
           <FolderSimple aria-hidden="true" size={18} weight="regular" />
           <span>{t("activeFolder", { name: folderDisplayName(activeFolder) })}</span>
           <CaretDown aria-hidden="true" className="folder-menu-caret" size={16} weight="regular" />
-        </summary>
-        <div className="folder-menu-panel">
+        </Popover.Trigger>
+        <Popover.Portal><Popover.Positioner sideOffset={7} align="start" className="folder-menu-positioner">
+        <Popover.Popup aria-label={t("folderMenu")} className="folder-menu-panel">
           <div className="folder-navigation-heading">
             <span>{t("folders")}</span>
           </div>
@@ -289,8 +293,10 @@ export function ResearchFolderNavigation({
             </section>
           ) : null}
           {error !== null ? <p className="inline-status inline-status-error" role="alert">{t(`folderErrors.${error}`)}</p> : null}
-        </div>
-      </details>
+        </Popover.Popup>
+        </Popover.Positioner></Popover.Portal>
+      </Popover.Root>
+      </div>
     </div>
   );
 }
@@ -384,7 +390,7 @@ export function ResearchDraftWorkspace({
   data,
   folderNavigation,
   storage = window.localStorage,
-  confirmDiscard = (message) => window.confirm(message),
+  confirmDiscard,
   startNewOnOpen = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("new"),
 }: Omit<WorkspaceResources, "folders"> & {
   researcherId: string;
@@ -396,12 +402,16 @@ export function ResearchDraftWorkspace({
   const [draft, setDraft] = useState<ResearchDraft>(() =>
     loadResearchDraft(storage, researcherId, folder.id));
   const { t } = useTranslation("research");
+  const { t: commonT } = useTranslation("common");
   const locale = interfaceLocale();
   const [storageError, setStorageError] = useState<"failed" | "accepted" | null>(null);
   const [diagnosticState, setDiagnosticState] = useState<DiagnosticState>({ kind: "idle", result: null });
   const [admissionFeedback, setAdmissionFeedback] = useState<AdmissionFeedback | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [confirmNew, setConfirmNew] = useState(false);
+  const newResearchTrigger = useRef<HTMLButtonElement>(null);
+  const cancelNew = useRef<HTMLButtonElement>(null);
   const workspace = useRef<HTMLElement>(null);
   const alphaEditor = useRef<AlphaFormulaEditorHandle>(null);
   const exposureEditor = useRef<AlphaFormulaEditorHandle>(null);
@@ -507,10 +517,15 @@ export function ResearchDraftWorkspace({
   }
 
   function startNewResearch(): void {
-    if (
-      hasUnexecutedChanges(draft) &&
-      !confirmDiscard(t("discardConfirm"))
-    ) return;
+    if (hasUnexecutedChanges(draft)) {
+      if (!confirmDiscard) { setConfirmNew(true); return; }
+      if (!confirmDiscard(t("discardConfirm"))) return;
+    }
+    resetResearch();
+  }
+
+  function resetResearch(): void {
+    setConfirmNew(false);
     storage.removeItem(researchDraftKey(researcherId, folder.id));
     setDraft(emptyResearchDraft());
     setValidationAttempted(false);
@@ -720,11 +735,25 @@ export function ResearchDraftWorkspace({
             value={draft.name}
           />
         </label>
-        <button className="button research-new" disabled={submitting} onClick={startNewResearch} type="button">
+        <button ref={newResearchTrigger} className="button research-new" disabled={submitting} onClick={startNewResearch} type="button">
           <Plus aria-hidden="true" size={17} weight="regular" />
           {t("newResearch")}
         </button>
       </header>
+
+      <AlertDialog.Root open={confirmNew} onOpenChange={setConfirmNew}>
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="research-confirm-backdrop" />
+          <AlertDialog.Popup className="research-confirm-dialog" initialFocus={cancelNew} finalFocus={newResearchTrigger}>
+            <AlertDialog.Title>{t("newResearch")}</AlertDialog.Title>
+            <AlertDialog.Description>{t("discardConfirm")}</AlertDialog.Description>
+            <div className="research-confirm-actions">
+              <AlertDialog.Close ref={cancelNew} className="button">{commonT("cancel")}</AlertDialog.Close>
+              <button className="button button-primary" onClick={resetResearch} type="button">{t("newResearch")}</button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
 
       <section className="research-setup" aria-label={t("setup")}>
             <fieldset className="research-kind-control">
