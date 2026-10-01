@@ -18,6 +18,7 @@ const buttonVariants = cva(
           "bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20",
         link: "text-primary underline-offset-4 hover:underline",
         navigation: "rounded-none border-x-0 border-t-0 border-b-2 border-transparent text-muted-foreground hover:text-foreground aria-[current=page]:border-primary aria-[current=page]:text-foreground",
+        choice: "relative flex-col items-start justify-start rounded-xl border-border bg-card text-left whitespace-normal hover:border-primary hover:bg-secondary focus-visible:border-primary [&_[data-slot=choice-icon]]:text-muted-foreground hover:[&_[data-slot=choice-icon]]:text-primary [&_[data-slot=choice-arrow]]:text-muted-foreground hover:[&_[data-slot=choice-arrow]]:text-primary",
       },
       size: {
         default:
@@ -26,6 +27,7 @@ const buttonVariants = cva(
         sm: "h-8 gap-1 px-2.5 [&_svg:not([class*='size-'])]:size-3.5",
         lg: "h-10 gap-2 px-4",
         xl: "h-12 gap-2 px-5 text-base",
+        choice: "min-h-72 gap-7 p-8",
         icon: "size-9",
         "icon-xs": "size-7 [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-8",
