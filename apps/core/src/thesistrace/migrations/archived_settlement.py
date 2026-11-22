@@ -1,4 +1,4 @@
-"""Reconstruct expired fills only when they reproduce the signed Parquet partitions."""
+"""Verify settlement quantities against the original publication after fill retention."""
 
 from collections import Counter
 from hashlib import sha256
@@ -76,23 +76,31 @@ def tracking_segments(settings, track, item, predecessor, previous_date, session
 
 
 def verified_buys(tx, ref, last, segments):
-    # Retention removes the object bytes. The original manifest and its checksums survive.
+    # 0017 only published a child after checking it had exactly one fill with the same
+    # session, asset, side and share count. Its signed rows prove that much even when
+    # replay precision changes a monetary field in the corresponding fill partition.
     expected = [
         r["object_sha256"]
         for r in tx.execute(
             "SELECT logical_name,object_sha256 FROM publication.manifest_objects "
-            "WHERE manifest_sha256=%s AND logical_name LIKE 'strategy_fills.part-%%' UNION ALL "
+            "WHERE manifest_sha256=%s AND starts_with(logical_name, 'strategy_child_orders.part-') "
+            "UNION ALL "
             "SELECT logical_name,object_sha256 FROM publication.expired_payloads "
-            "WHERE manifest_sha256=%s AND logical_name LIKE 'strategy_fills.part-%%' ORDER BY 1",
+            "WHERE manifest_sha256=%s AND starts_with(logical_name, 'strategy_child_orders.part-') "
+            "ORDER BY 1",
             (ref.manifest_sha256, ref.manifest_sha256),
         )
     ]
+    return _verified_buy_quantities(expected, last, segments)
+
+
+def _verified_buy_quantities(expected, last, segments):
     bought = Counter()
     index = 0
     try:
         for events, sessions in segments:
             for section, rows in _event_parts(events, sessions):
-                if section != "strategy_fills":
+                if section != "strategy_child_orders":
                     continue
                 part = strategy_event_payload(section, rows)
                 digest = sha256(parquet_bytes(part.rows, part.contract)).hexdigest()
