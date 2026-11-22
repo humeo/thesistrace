@@ -463,11 +463,28 @@ class ResearchExecutionPlan(BaseModel):
     chunks: tuple[ResearchExecutionChunk, ...]
 
 
+class FrozenResearchPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    plan_ref: ResearchResourceId
+    definition: dict
+    run: dict
+    resolved_signals: dict[str, dict]
+    compile_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    derived_from: dict | None
+    evidence_policy: dict
+
+    @property
+    def signals(self) -> dict[str, str]:
+        return {name: signal["signal_ref"] for name, signal in self.resolved_signals.items()}
+
+
 class ImmutableRunInput(BaseModel):
     """Private, complete value input owned by one ResearchRun."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    research_plan: FrozenResearchPlan | None = Field(default=None, exclude_if=lambda v: v is None)
     rerun_origin: CurrentDataRerunOrigin | None = None
     formula_source: str | None
     alpha_expression: dict[str, object] | None

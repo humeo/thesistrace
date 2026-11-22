@@ -1,0 +1,312 @@
+"""Submit a frozen plan to the existing research worker and read its durable state."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime
+from hashlib import sha256
+from typing import Literal
+from uuid import UUID
+
+from psycopg import OperationalError
+from psycopg_pool import PoolTimeout
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from thesistrace.publication.serialization import canonical_json_bytes
+from thesistrace.research_authoring.plans import (
+    CompleteValidation,
+    PlanRequest,
+    ResearchPlans,
+    definition_ref,
+)
+from thesistrace.research_contract import validate_tool_input
+from thesistrace.research_errors import BusinessError, Issue, ResearchOperationError, ResourceId
+from thesistrace.research_folder.service import DEFAULT_FOLDER_ID
+from thesistrace.research_run.models import (
+    FactorEvaluationAdmissionCommand,
+    FrozenResearchPlan,
+    ResearchRunAdmissionRejectedOutcome,
+    ResearchRunStatus,
+)
+from thesistrace.research_run.service import (
+    ResearchRunAdmissionConflict,
+    ResearchRunService,
+    ResearchRunTemporarilyUnavailable,
+)
+
+
+class ExperimentCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    request_id: ResourceId
+    plan: dict
+    run: dict
+    expected_compile_hash: str | None = None
+    derived_from: dict | None = None
+    folder_id: ResourceId = DEFAULT_FOLDER_ID
+    hypothesis: str | None = None
+    name: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def valid_wire_input(cls, value):
+        validate_tool_input("run_experiment", value)
+        return value
+
+
+class ExperimentQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    id: ResourceId
+    include_plan: bool = False
+
+
+class ExperimentReceipt(BaseModel):
+    request_id: ResourceId
+    replayed: bool
+    experiment_id: ResourceId
+    state: Literal["queued"] = "queued"
+    plan_ref: ResourceId
+    signals: dict[str, str]
+    poll_after_ms: int
+    evidence_policy: dict
+
+
+class ExperimentDetail(BaseModel):
+    experiment_id: ResourceId
+    state: ResearchRunStatus
+    kind: Literal["factor_evaluation", "strategy_backtest"]
+    folder_id: ResourceId
+    hypothesis: str | None
+    name: str
+    created_at: datetime
+    plan_ref: ResourceId
+    result_ref: ResourceId | None
+    metrics: list[dict]
+    derived_from: dict | None
+    signals: dict[str, str]
+    run: dict
+    progress: dict
+    evidence_policy: dict
+    error: BusinessError | None
+    plan: dict | None = Field(default=None, exclude_if=lambda v: v is None)
+    resolved_signals: dict | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+def evidence_policy(task: dict, run: dict) -> dict:
+    if task["kind"] == "factor_evaluation":
+        level = run["evidence_level"]
+        tables = ["factor_summary", "factor_daily_stats", "factor_missing_counts"]
+        if "quintile_returns" in task["metrics"]:
+            tables.append("factor_quantile_returns")
+        if level == "detailed":
+            tables.append("factor_samples")
+    else:
+        level = "standard"
+        tables = ["portfolio_summary", "portfolio_daily", "terminal_holdings", "execution_events"]
+    return {
+        "level": level,
+        "tables": [
+            {
+                "table": table,
+                "retention_days": 7 if table in {"factor_samples", "execution_events"} else None,
+                "renewable": table == "execution_events",
+            }
+            for table in tables
+        ],
+    }
+
+
+def _factor_metrics(frozen: FrozenResearchPlan, keys: dict) -> list[dict]:
+    task = frozen.definition["task"]
+    if task["kind"] != "factor_evaluation" or "mean_daily_rank_ic" not in task["metrics"]:
+        return []
+    period = frozen.run["period"]
+    report_period = {"from": period["decision_from"], "to": period["decision_to"]}
+    names = {1: "one_session_rank_ic", 5: "five_session_rank_ic", 20: "twenty_session_rank_ic"}
+    metrics = []
+    for horizon in task["label"]["holding_sessions"]:
+        field = names.get(horizon)
+        if field not in keys:
+            continue
+        value = keys[field]
+        metrics.append(
+            {
+                "key": {
+                    "id": "mean_daily_rank_ic",
+                    "version": "1",
+                    "horizon_sessions": horizon,
+                    "period": report_period,
+                },
+                "unit": "ratio",
+                "value": value,
+                "reason": "no_valid_sessions" if value is None else None,
+            }
+        )
+    return metrics[:64]
+
+
+class ResearchExperiments:
+    def __init__(self, runs: ResearchRunService, plans: ResearchPlans):
+        self._runs = runs
+        self._plans = plans
+
+    def submit(self, owner: UUID, command: ExperimentCommand) -> ExperimentReceipt:
+        compilation = self._plans.compile(
+            owner,
+            PlanRequest(
+                plan=command.plan,
+                context={"mode": "historical", "run": command.run},
+            ),
+        )
+        preview = compilation.preview.root
+        if not isinstance(preview, CompleteValidation):
+            issues = [
+                issue.model_copy(update={"path": issue.path.removeprefix("/context")})
+                for issue in preview.issues
+            ]
+            raise ResearchOperationError(
+                "INVALID_PLAN", "Research plan cannot execute", path=issues[0].path, issues=issues
+            )
+        if command.expected_compile_hash and command.expected_compile_hash != preview.compile_hash:
+            raise ResearchOperationError(
+                "COMPILE_HASH_MISMATCH",
+                "Preview differs from this run",
+                path="/expected_compile_hash",
+            )
+        plan = compilation.plan
+        run = compilation.context["run"]
+        task = plan["task"]
+        frozen = FrozenResearchPlan(
+            plan_ref=definition_ref("plan", plan),
+            definition=plan,
+            run=run,
+            resolved_signals=compilation.resolved_signals,
+            compile_hash=preview.compile_hash,
+            derived_from=command.derived_from,
+            evidence_policy=evidence_policy(task, run),
+        )
+        if task["kind"] != "factor_evaluation":
+            raise ResearchOperationError(
+                "INVALID_PLAN",
+                "This strategy has no executable policy",
+                path="/plan/task/strategy/policy",
+            )
+        signal = frozen.resolved_signals["subject"]["definition"]
+        executable = FactorEvaluationAdmissionCommand(
+            research_kind="factor_evaluation",
+            formula=signal["expression"],
+            universe=signal["universe_ref"],
+            neutralization=signal["neutralization"],
+            start_date=run["period"]["decision_from"],
+            end_date=run["period"]["decision_to"],
+            request_id=command.request_id,
+            name=command.name,
+            folder_id=command.folder_id,
+            hypothesis=command.hypothesis,
+        )
+        intent = {
+            "compile_hash": preview.compile_hash,
+            "folder_id": executable.folder_id,
+            "name": executable.name,
+            "hypothesis": command.hypothesis,
+            "derived_from": command.derived_from,
+        }
+        fingerprint = sha256(canonical_json_bytes(intent)).hexdigest()
+
+        def prepare():
+            if command.derived_from:
+                origin = command.derived_from
+                if (
+                    origin["kind"] != "experiment"
+                    or self._runs.experiment_row(
+                        owner,
+                        origin["experiment_id"],
+                    )
+                    is None
+                ):
+                    raise ResearchOperationError("NOT_FOUND", "The research origin was not found")
+            prepared = self._runs.prepare_child_admission(
+                owner, executable, dataset=compilation.snapshot
+            )
+            return replace(
+                prepared,
+                immutable_input=prepared.immutable_input.model_copy(
+                    update={"research_plan": frozen},
+                ),
+            )
+
+        try:
+            outcome = self._runs.admit_with_outcome(
+                owner,
+                executable,
+                prepare=prepare,
+                request_fingerprint=fingerprint,
+            )
+        except ResearchRunAdmissionConflict as error:
+            raise ResearchOperationError(
+                "IDEMPOTENCY_CONFLICT", "Request identifies another experiment", path="/request_id"
+            ) from error
+        except ResearchRunTemporarilyUnavailable as error:
+            raise ResearchOperationError(
+                "TEMPORARILY_UNAVAILABLE", "Experiment admission is unavailable"
+            ) from error
+        if isinstance(outcome, ResearchRunAdmissionRejectedOutcome):
+            reason = outcome.issues[0]
+            if reason.code == "FOLDER_NOT_FOUND":
+                raise ResearchOperationError("NOT_FOUND", "Folder was not found", path="/folder_id")
+            if reason.code == "DAILY_RUN_QUOTA_EXCEEDED":
+                raise ResearchOperationError("QUOTA_EXCEEDED", reason.message)
+            issue = Issue(code=reason.code, path="/run", message=reason.message)
+            raise ResearchOperationError(
+                "INVALID_PLAN", reason.message, path=issue.path, issues=[issue]
+            )
+        return ExperimentReceipt(
+            request_id=command.request_id,
+            replayed=outcome.replayed,
+            experiment_id=outcome.run.id,
+            plan_ref=frozen.plan_ref,
+            signals=frozen.signals,
+            poll_after_ms=outcome.retry_after_seconds * 1000,
+            evidence_policy=frozen.evidence_policy,
+        )
+
+    def get(self, owner: UUID, query: ExperimentQuery) -> ExperimentDetail:
+        try:
+            row = self._runs.experiment_row(owner, query.id)
+        except (OperationalError, PoolTimeout) as error:
+            raise ResearchOperationError(
+                "TEMPORARILY_UNAVAILABLE", "Experiment details are unavailable"
+            ) from error
+        if row is None:
+            raise ResearchOperationError("NOT_FOUND", "Experiment was not found")
+        immutable = row["immutable_input"]
+        frozen = FrozenResearchPlan.model_validate(immutable["research_plan"])
+        state = row["status"]
+        return ExperimentDetail(
+            experiment_id=row["id"],
+            state=state,
+            name=row["name"],
+            hypothesis=immutable["hypothesis"],
+            kind=immutable["research_kind"],
+            created_at=row["created_at"],
+            folder_id=row["folder_id"],
+            plan_ref=frozen.plan_ref,
+            signals=frozen.signals,
+            derived_from=frozen.derived_from,
+            result_ref=row["result_manifest_sha256"] if state == "succeeded" else None,
+            error=BusinessError(
+                code="EXECUTION_FAILED", message="Experiment execution failed", retryable=False
+            )
+            if state == "failed"
+            else None,
+            metrics=_factor_metrics(frozen, row["key_metrics"] or {}),
+            run=frozen.run,
+            progress={
+                "stage": "published" if state == "succeeded" else row["progress_phase"],
+                "completed": row["completed_research_sessions"],
+                "total": row["total_research_sessions"],
+                "unit": "session",
+            },
+            evidence_policy=frozen.evidence_policy,
+            plan=frozen.definition if query.include_plan else None,
+            resolved_signals=frozen.resolved_signals if query.include_plan else None,
+        )

@@ -96,6 +96,12 @@ from thesistrace.research_agent import (
     create_research_agent_http_transport,
 )
 from thesistrace.research_authoring.catalog import CatalogPage, CatalogQuery
+from thesistrace.research_authoring.experiments import (
+    ExperimentCommand,
+    ExperimentDetail,
+    ExperimentQuery,
+    ExperimentReceipt,
+)
 from thesistrace.research_authoring.plans import PlanRequest, PlanValidation
 from thesistrace.research_authoring.reference_models import (
     AuthoringReference,
@@ -114,7 +120,12 @@ from thesistrace.research_batch import (
     ResearchBatchList,
     ResearchBatchTemporarilyUnavailable,
 )
-from thesistrace.research_errors import ErrorResponse, ResearchOperationError, json_pointer
+from thesistrace.research_errors import (
+    ErrorResponse,
+    ResearchOperationError,
+    ResourceId,
+    json_pointer,
+)
 from thesistrace.research_folder import (
     CreateResearchFolder,
     RenameResearchFolder,
@@ -534,7 +545,9 @@ def create_app(
         request: Request,
         error: RequestValidationError,
     ):
-        if request.url.path in {"/api/catalog/entries", "/api/research-plans/validate"}:
+        if request.url.path in {
+            "/api/catalog/entries", "/api/research-plans/validate", "/api/experiments",
+        }:
             part = error.errors()[0]["loc"][1:]
             known_fields = {*CatalogQuery.model_fields, "plan", "context", "run", "task"}
             path = json_pointer([key if key in known_fields else "*" for key in part])
@@ -588,6 +601,17 @@ def create_app(
               responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 503)})
     def validate_plan(request: Request, command: PlanRequest):
         return _runtime(request).plans.compile(_researcher_id(request), command).preview
+
+    @app.post("/api/experiments", response_model=ExperimentReceipt, status_code=202,
+              responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 429, 503)})
+    def run_experiment(request: Request, command: ExperimentCommand):
+        return _runtime(request).experiments.submit(_researcher_id(request), command)
+
+    @app.get("/api/experiments/{id}", response_model=ExperimentDetail,
+             responses={code: {"model": ErrorResponse} for code in (403, 404, 422, 503)})
+    def get_experiment(request: Request, id: ResourceId, include_plan: bool = False):
+        query = ExperimentQuery(id=id, include_plan=include_plan)
+        return _runtime(request).experiments.get(_researcher_id(request), query)
 
     install_alpha_http(app)
 

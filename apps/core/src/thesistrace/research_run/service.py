@@ -1177,14 +1177,18 @@ class ResearchRunService:
         self,
         researcher_id: UUID,
         command: ResearchRunSubmissionCommand,
+        *,
+        prepare: Callable[[], PreparedResearchRunAdmission] | None = None,
+        request_fingerprint: str | None = None,
     ) -> ResearchRunAdmissionOutcome:
+        fingerprint = request_fingerprint or _admission_fingerprint(command)
         try:
-            return self._admit_with_outcome(researcher_id, command)
+            return self._admit_with_outcome(researcher_id, command, prepare, fingerprint)
         except ResearchRunAdmissionRejected as error:
             return self._record_admission_rejection(
                 researcher_id,
                 command,
-                request_fingerprint=_admission_fingerprint(command),
+                request_fingerprint=fingerprint,
                 issues=error.issues,
             )
         except (
@@ -1202,10 +1206,11 @@ class ResearchRunService:
         self,
         researcher_id: UUID,
         command: ResearchRunSubmissionCommand,
+        prepare: Callable[[], PreparedResearchRunAdmission] | None,
+        fingerprint: str,
     ) -> ResearchRunAdmissionOutcome:
         if self._compile_formula is None or self._current_dataset is None:
             raise RuntimeError("ResearchRun admission dependencies are not configured")
-        fingerprint = _admission_fingerprint(command)
         with self._database.transaction() as transaction:
             transaction.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
@@ -1218,7 +1223,9 @@ class ResearchRunService:
                     request_fingerprint=fingerprint,
                     replayed=True,
                 )
-        try:
+        if prepare is not None:
+            prepared = prepare()
+        else:
             admission_command, rerun_origin = (
                 self._resolve_rerun_source(researcher_id, command)
                 if isinstance(command, CurrentDataRerunCommand) else (command, None)
@@ -1233,13 +1240,6 @@ class ResearchRunService:
                     **prepared.immutable_input.canonical_value(),
                     "rerun_origin": rerun_origin.model_dump(mode="json"),
                 }))
-        except ResearchRunAdmissionRejected as error:
-            return self._record_admission_rejection(
-                researcher_id,
-                command,
-                request_fingerprint=fingerprint,
-                issues=error.issues,
-            )
         with self._database.transaction() as transaction:
             transaction.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
@@ -2329,7 +2329,7 @@ class ResearchRunService:
             ) from error
 
     def get_detail(self, researcher_id: UUID, run_id: str) -> ResearchRunDetail | None:
-        row = self._detail_row(researcher_id, run_id)
+        row = self.experiment_row(researcher_id, run_id)
         if row is None:
             return None
         summary = _summary(row)
@@ -2393,7 +2393,7 @@ class ResearchRunService:
             result=result,
         )
 
-    def _detail_row(
+    def experiment_row(
         self,
         researcher_id: UUID,
         run_id: str,
@@ -2679,7 +2679,7 @@ class ResearchRunService:
         researcher_id: UUID,
         run_id: str,
     ) -> ResearchRunPollingDetail | None:
-        row = self._detail_row(researcher_id, run_id)
+        row = self.experiment_row(researcher_id, run_id)
         if row is None:
             return None
         summary = _summary(row)

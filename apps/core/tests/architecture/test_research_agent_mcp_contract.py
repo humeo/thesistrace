@@ -980,6 +980,7 @@ def _registry(
             researcher_id=TEST_RESEARCHER_ID
         ),
         modules=ResearchAgentModules(
+            experiments=research_runs,
             plans=ResearchPlans(catalog_snapshots or _EmptySnapshots(), lambda *_: None),
             catalog=catalog_reader or ResearchCatalog(catalog_snapshots or _EmptySnapshots(),
                                     ResearchAgentPagination(b"p" * 32)),

@@ -169,6 +169,7 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
             "research_series",
         },
         "research_authoring": {
+            "research_folder",
             "research_contract",
             "research_errors",
             "_paging",
@@ -476,6 +477,8 @@ def test_http_route_and_action_inventory_is_exactly_the_core_resources() -> None
         ("get", "/api/billing/usage"),
         ("get", "/api/catalog/entries"),
         ("post", "/api/research-plans/validate"),
+        ("post", "/api/experiments"),
+        ("get", "/api/experiments/{id}"),
         ("post", "/api/alpha/diagnostics"),
         ("get", "/api/data"),
         ("get", "/api/operator/data/status"),

@@ -96,6 +96,13 @@ from thesistrace.research_authoring.catalog import (
     CatalogQuery,
     ResearchCatalog,
 )
+from thesistrace.research_authoring.experiments import (
+    ExperimentCommand,
+    ExperimentDetail,
+    ExperimentQuery,
+    ExperimentReceipt,
+    ResearchExperiments,
+)
 from thesistrace.research_authoring.models import ResearchAuthoringConstraints
 from thesistrace.research_authoring.plans import PlanRequest, PlanValidation, ResearchPlans
 from thesistrace.research_authoring.reference_models import (
@@ -298,6 +305,7 @@ class DailyTrackReader(Protocol):
 class ResearchAgentModules:
     catalog: ResearchCatalog
     plans: ResearchPlans
+    experiments: ResearchExperiments
     pagination: ResearchAgentPagination
     data_overview: DataOverviewReader
     research_folders: ResearchFolderReader
@@ -319,12 +327,12 @@ class ResearchAgentCapability:
     handler: Callable[..., BaseModel]
 
     def input_schema(self) -> dict[str, object]:
-        if self.name in {"cancel_experiment", "lookup_catalog", "validate_plan"}:
+        if self.name in PUBLIC_RESEARCH_TOOLS:
             return tool_schema(self.name, "inputSchema")
         return deepcopy(_model_schema(self.input_model))
 
     def output_schema(self) -> dict[str, object]:
-        if self.name in {"cancel_experiment", "lookup_catalog", "validate_plan"}:
+        if self.name in PUBLIC_RESEARCH_TOOLS:
             return tool_schema(self.name, "outputSchema")
         schema = deepcopy(_model_schema(self.output_model | ErrorResponse))  # type: ignore[operator]
         schema["$defs"].update(standalone_schema({"$ref": "#/$defs/ErrorResponse"})["$defs"])
@@ -401,12 +409,15 @@ DESTRUCTIVE_TOOL_ANNOTATIONS = ToolAnnotations(
     open_world_hint=False,
 )
 
+PUBLIC_RESEARCH_TOOLS = {
+    "run_experiment", "get_experiment", "cancel_experiment", "lookup_catalog", "validate_plan",
+}
+
 RESEARCH_AGENT_TOOL_NAMES = frozenset(
     {
         "get_research_context",
         "get_authoring_reference",
-        "lookup_catalog",
-        "validate_plan",
+        *PUBLIC_RESEARCH_TOOLS,
         "diagnose_alpha_formula",
         "diagnose_research_spec",
         "list_research_runs",
@@ -498,8 +509,22 @@ class ResearchAgentCapabilityRegistry:
                 handler=self.lookup_catalog,
             ),
             ResearchAgentCapability(
+                name="run_experiment",
+                description="Submit an experiment on a frozen dataset and return its receipt.",
+                required_scope=ResearchAgentScope.RESEARCH_EXECUTE,
+                input_model=ExperimentCommand, output_model=ExperimentReceipt,
+                annotations=EFFECTFUL_TOOL_ANNOTATIONS, handler=self.run_experiment,
+            ),
+            ResearchAgentCapability(
+                name="get_experiment",
+                description="Read an owned experiment and optionally its reusable definitions.",
+                required_scope=ResearchAgentScope.RESEARCH_READ,
+                input_model=ExperimentQuery, output_model=ExperimentDetail,
+                annotations=READ_ONLY_TOOL_ANNOTATIONS, handler=self.get_experiment,
+            ),
+            ResearchAgentCapability(
                 name="validate_plan",
-                description="Compile a draft or a complete research plan against a selected snapshot. "
+                description= "Compile a draft or complete research plan on a selected snapshot. "
                             "Return source diagnostics and a preview without admission.",
                 required_scope=ResearchAgentScope.RESEARCH_READ,
                 input_model=PlanRequest, output_model=PlanValidation,
@@ -866,7 +891,7 @@ class ResearchAgentCapabilityRegistry:
                 )
             )
         try:
-            if capability.name in {"lookup_catalog", "cancel_experiment"}:
+            if capability.name in {"lookup_catalog", "cancel_experiment", "get_experiment"}:
                 validate_tool_input(capability.name, arguments)
             validated = TypeAdapter(capability.input_model).validate_python(arguments)
         except ValidationError as error:
@@ -889,7 +914,9 @@ class ResearchAgentCapabilityRegistry:
                 ),
                 exception=TypeError("Research Agent input contract must produce a model"),
             )
-        validated_arguments = validated.model_dump()
+        validated_arguments = validated.model_dump(
+            exclude_unset=capability.name in PUBLIC_RESEARCH_TOOLS
+        )
         try:
             result = capability.handler(**validated_arguments)
             validated_result = TypeAdapter(capability.output_model).validate_python(result)
@@ -1014,6 +1041,18 @@ class ResearchAgentCapabilityRegistry:
         self._require(ResearchAgentScope.RESEARCH_READ)
         return self._modules.catalog.lookup(
             self._authority.researcher_id, CatalogQuery.model_validate(arguments),
+        )
+
+    def run_experiment(self, **arguments) -> ExperimentReceipt:
+        self._require(ResearchAgentScope.RESEARCH_EXECUTE)
+        return self._modules.experiments.submit(
+            self._authority.researcher_id, ExperimentCommand.model_validate(arguments),
+        )
+
+    def get_experiment(self, id: str, include_plan: bool = False) -> ExperimentDetail:
+        self._require(ResearchAgentScope.RESEARCH_READ)
+        return self._modules.experiments.get(
+            self._authority.researcher_id, ExperimentQuery(id=id, include_plan=include_plan),
         )
 
     def validate_plan(self, plan: dict, context: dict) -> PlanValidation:

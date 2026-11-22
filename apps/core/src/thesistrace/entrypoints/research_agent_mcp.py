@@ -49,6 +49,7 @@ def main() -> None:
             modules = ResearchAgentModules(
                 catalog=runtime.catalog,
                 plans=runtime.plans,
+                experiments=runtime.experiments,
                 pagination=runtime.pagination,
                 data_overview=runtime.data_overview,
                 research_folders=runtime.research_folders,
