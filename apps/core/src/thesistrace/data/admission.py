@@ -47,6 +47,8 @@ class DatasetAdmissionSnapshot:
     family_published_through: Mapping[str, date | None] = field(default_factory=dict)
     family_observation_ranges: Mapping[str, DatasetCoverage] = field(default_factory=dict)
 
+    publication_ref: str | None = None
+    first_trade: Callable[[str, str], str | None] | None = None
     benchmark_closes: Callable[[str, str], dict[str, str]] | None = None
 
     def research_period(self, start: date, end: date) -> tuple[date, ...]:
@@ -68,9 +70,7 @@ class DatasetAdmissionSnapshot:
             raise DatasetWarmupUnavailable(
                 f"Research Period requires {lookback} sessions before {start.isoformat()}"
             )
-        calculation_sessions = self.research_sessions[
-            start_index - lookback : end_index + 1
-        ]
+        calculation_sessions = self.research_sessions[start_index - lookback : end_index + 1]
         instrument_count = self.maximum_universe_cardinality(
             universe,
             calculation_sessions[0],
@@ -82,34 +82,42 @@ class DatasetAdmissionSnapshot:
 class DatasetAdmissionService:
     """Project current Data into the facts needed by Run admission."""
 
-    def __init__(self, database: PostgresDatabase, mount_root: Path | str,
-                 benchmark_root: Path | str | None = None) -> None:
+    def __init__(
+        self,
+        database: PostgresDatabase,
+        mount_root: Path | str,
+        benchmark_root: Path | str | None = None,
+    ) -> None:
         self._benchmarks = PreparedBenchmarkSnapshots(benchmark_root) if benchmark_root else None
         self._lifecycle = DatasetLifecycle(database, mount_root)
         self._generations = MountedGenerationStore(mount_root)
 
     def current(self) -> DatasetAdmissionSnapshot | None:
-        admission = self._lifecycle.current_admission()
-        return self._snapshot(admission) if admission is not None else None
+        return self._published_snapshot(self._lifecycle.snapshot_publication())
 
     def resolve(self, data_ref: str) -> DatasetAdmissionSnapshot | None:
-        """Read a specifically published generation, including a retained former Head."""
         if not fullmatch(r"[0-9a-f]{64}", data_ref):
             return None
-        if not self._lifecycle.was_published(data_ref):
+        return self._published_snapshot(self._lifecycle.snapshot_publication(data_ref))
+
+    def _published_snapshot(self, publication):
+        if publication is None:
             return None
+        ref, market, benchmark = publication
         try:
-            admission = self._generations.open_admission(data_ref)
+            admission = self._generations.open_admission(market)
         except (FileNotFoundError, GenerationStoreError):
             return None
-        return self._snapshot(admission)
+        return self._snapshot(admission, publication_ref=ref, benchmark=benchmark)
 
     def published_through(self, data_ref: str, ids: list[str] | None = None) -> list[str]:
         if ids == []:
             return []
         return self._lifecycle.published_through(data_ref, ids)
 
-    def _snapshot(self, admission: MountedGenerationAdmission) -> DatasetAdmissionSnapshot:
+    def _snapshot(
+        self, admission: MountedGenerationAdmission, *, publication_ref=None, benchmark=None
+    ) -> DatasetAdmissionSnapshot:
         sessions = tuple(date.fromisoformat(value) for value in admission.research_calendar)
         gaps = {}
         published = {}
@@ -136,21 +144,25 @@ class DatasetAdmissionService:
         generation = admission.generation.manifest_sha256
 
         def benchmark_closes(start, end):
-            ref = self._lifecycle.benchmark_for_generation(generation)
-            if ref is None or self._benchmarks is None:
+            if benchmark is None or self._benchmarks is None:
                 return {}
-            return {level.session: level.close_level for level in self._benchmarks.read(ref).levels
-                    if start <= level.session <= end and level.close_level is not None}
+            return {
+                level.session: level.close_level
+                for level in self._benchmarks.read(benchmark).levels
+                if start <= level.session <= end and level.close_level is not None
+            }
 
         return DatasetAdmissionSnapshot(
             benchmark_closes=benchmark_closes,
+            publication_ref=publication_ref,
+            first_trade=lambda asset, session: self._generations.first_trade(
+                generation, asset, session
+            ),
             family_gap_ranges=gaps,
             family_observation_ranges=observation_ranges,
             family_published_through=published,
             generation_manifest_sha256=admission.generation.manifest_sha256,
-            data_through_session=date.fromisoformat(
-                admission.generation.data_through_session
-            ),
+            data_through_session=date.fromisoformat(admission.generation.data_through_session),
             coverage_start=sessions[0],
             coverage_end=sessions[-1],
             research_sessions=sessions,

@@ -26,6 +26,7 @@ from thesistrace.data.financial_disclosures import DISCOVERY_COVERAGE_KINDS
 from thesistrace.data.generation_family import (
     CORE_MARKET_FAMILY_SPECS,
     DAILY_BASIC_FAMILY_SPEC,
+    FIRST_TRADE_FAMILY_SPEC,
     INDUSTRY_FAMILY_SPEC,
     NON_FINANCIAL_FAMILY_SPECS,
     FamilyManifestError,
@@ -197,7 +198,8 @@ class MountedGenerationStore:
                 calendar,
             )
             for spec in MARKET_CANDIDATE_TABLE_SPECS
-            if spec.name not in {"industry_membership", "daily_basic", "daily_basic_sessions"}
+            if spec.name
+            not in {"industry_membership", "daily_basic", "daily_basic_sessions", "first_trades"}
             or spec.name in normalized
         }
         family_references = [
@@ -254,7 +256,7 @@ class MountedGenerationStore:
             "field_catalog",
         }
         if not required_static <= set(static) or set(static) - required_static - {
-            "industry_membership", "daily_basic_sessions",
+            "industry_membership", "daily_basic_sessions", "first_trades",
         }:
             raise GenerationStoreError("Streaming Bootstrap static table set is incompatible")
         calendar_value = static["research_calendar"]
@@ -278,9 +280,12 @@ class MountedGenerationStore:
         for spec in MARKET_CANDIDATE_TABLE_SPECS:
             if spec in session_specs:
                 continue
-            if spec.name in {"industry_membership", "daily_basic", "daily_basic_sessions"} and (
-                spec.name not in static
-            ):
+            if spec.name in {
+                "industry_membership",
+                "daily_basic",
+                "daily_basic_sessions",
+                "first_trades",
+            } and (spec.name not in static):
                 continue
             table_references[spec.name] = self._materialize_table(
                 spec,
@@ -622,7 +627,7 @@ class MountedGenerationStore:
         }
         actual = set(table_references)
         if not required <= actual or actual - required - {
-            "industry_membership", "daily_basic", "daily_basic_sessions",
+            "industry_membership", "daily_basic", "daily_basic_sessions", "first_trades",
         } or (("daily_basic" in actual) != ("daily_basic_sessions" in actual)):
             raise GenerationStoreError("Dataset Family table set is incomplete")
         calendar_spec = _MARKET_CANDIDATE_TABLE_SPEC_BY_NAME["research_calendar"]
@@ -765,8 +770,16 @@ class MountedGenerationStore:
             "base_pool": [],
             "liquidity_universes": {name: [] for name in _UNIVERSE_NAMES},
             "field_catalog": fields,
-            **({"daily_basic_sessions": daily_basic_sessions}
-               if "daily_basic_sessions" in session_manifests else {}),
+            **(
+                {"first_trades": static_tables["first_trades"]}
+                if "first_trades" in static_tables
+                else {}
+            ),
+            **(
+                {"daily_basic_sessions": daily_basic_sessions}
+                if "daily_basic_sessions" in session_manifests
+                else {}
+            ),
             **(
                 {"industry_membership": static_tables["industry_membership"]}
                 if "industry_membership" in static_tables
@@ -1287,6 +1300,17 @@ class MountedGenerationStore:
         if not identities:
             raise GenerationStoreError("Historical ordinary A-share identity set is empty")
         return identities
+
+    def first_trade(self, manifest_sha256: str, asset: str, session: str) -> str | None:
+        root = self._read_family_generation_root(manifest_sha256)
+        if _family_reference(root, FIRST_TRADE_FAMILY_SPEC.family_id) is None:
+            return None
+        spec, ref = self._family_table_reference(
+            root, FIRST_TRADE_FAMILY_SPEC.family_id, "first_trades"
+        )
+        rows = self._open_table_instruments(spec, ref, instrument_ids=frozenset({asset}),
+                                            columns={"instrument_id", "session", "first_trade_at"})
+        return next((r["first_trade_at"] for r in rows if r["session"] == session), None)
 
     def read_market_slice(
         self,
@@ -2067,6 +2091,7 @@ class MountedGenerationStore:
         owned_specs = (
             *CORE_MARKET_FAMILY_SPECS,
             *((DAILY_BASIC_FAMILY_SPEC,) if "daily_basic" in normalized else ()),
+            *((FIRST_TRADE_FAMILY_SPEC,) if "first_trades" in normalized else ()),
         )
         owned_families = {spec.family_id for spec in owned_specs}
         retained_catalog = {
@@ -3391,6 +3416,8 @@ def _non_financial_specs_for_canonical(
     family_ids = {spec.family_id for spec in CORE_MARKET_FAMILY_SPECS}
     if "industry_membership" in canonical:
         family_ids.add(INDUSTRY_FAMILY_SPEC.family_id)
+    if canonical.get("first_trades"):
+        family_ids.add(FIRST_TRADE_FAMILY_SPEC.family_id)
     if "daily_basic_sessions" in canonical:
         family_ids.add(DAILY_BASIC_FAMILY_SPEC.family_id)
     return ordered_non_financial_specs(frozenset(family_ids))
@@ -3846,16 +3873,19 @@ def _normalize_canonical(canonical: Mapping[str, object]) -> dict[str, object]:
         "liquidity_universes",
         "field_catalog",
     }
-    optional = {"industry_membership", "daily_basic", "daily_basic_sessions"}
+    optional = {"industry_membership", "daily_basic", "daily_basic_sessions", "first_trades"}
     if not required <= set(canonical) or set(canonical) - required - optional:
         raise GenerationStoreError("Canonical Generation table set is incompatible")
     if ("daily_basic" in canonical) != ("daily_basic_sessions" in canonical):
         raise GenerationStoreError("Canonical Generation table set is incompatible")
     normalized_rows: dict[str, list[dict[str, object]]] = {}
     for spec in _TABLE_SPECS:
-        if spec.name in {"industry_membership", "daily_basic", "daily_basic_sessions"} and (
-            spec.name not in canonical
-        ):
+        if spec.name in {
+            "industry_membership",
+            "daily_basic",
+            "daily_basic_sessions",
+            "first_trades",
+        } and (spec.name not in canonical):
             continue
         try:
             normalized_rows[spec.name] = canonicalize_parquet_rows(
@@ -4077,7 +4107,7 @@ def _validate_refresh_tables(
     required = {
         table_name for family in CORE_MARKET_FAMILY_SPECS for table_name in family.table_names
     } - {"eod_prices", "adjustment_factors"} | {"prices"}
-    if set(candidate_tables) not in (
+    if set(candidate_tables) - {"first_trades"} not in (
         required,
         {*required, "industry_membership"},
         {*required, "daily_basic", "daily_basic_sessions"},
@@ -4228,6 +4258,7 @@ def _canonical_from_rows(tables: Mapping[str, list[dict[str, object]]]) -> dict[
         "base_pool": tables["base_pool"],
         "liquidity_universes": universes,
         "field_catalog": tables["field_catalog"],
+        **({"first_trades": tables["first_trades"]} if tables.get("first_trades") else {}),
         **({
             "daily_basic": [{name: value if name in {"session", "instrument_id"} or value is None
                              else _daily_basic_decimal_text(value) for name, value in row.items()}

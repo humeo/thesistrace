@@ -17,7 +17,7 @@ from thesistrace.migrations.billing_0011 import release_schemas
 from thesistrace.migrations.financial_indicator import _shape
 
 SOURCE = "702d259e8393f789b1ac8a04e6192d443ccd56a46647e02a238b1ea0220e762e"
-TARGET = "c65ed0a6ef96bce1e5c68c9cf403734a189199d5b3f72adf09edfc6f0d6cfc55"
+TARGET = "2d562a275413e8e7d179994bba747d92acf459b765868d75411f83d5e5bfa7c9"
 MIGRATION = "0012_published_generations"
 TABLE = "data.published_generations"
 

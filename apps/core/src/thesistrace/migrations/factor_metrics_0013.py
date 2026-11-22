@@ -11,8 +11,8 @@ from thesistrace._postgres import PostgresDatabase
 from thesistrace._postgres.schema import _fingerprint
 from thesistrace.migrations.published_generations_0012 import target_schemas as previous_schemas
 
-SOURCE = "c65ed0a6ef96bce1e5c68c9cf403734a189199d5b3f72adf09edfc6f0d6cfc55"
-TARGET = "dfd56e342014b7f494fe352464e738f9693fbeb8fc39bd8ab97fc046f49ac810"
+SOURCE = "2d562a275413e8e7d179994bba747d92acf459b765868d75411f83d5e5bfa7c9"
+TARGET = "b10b6368c51d51f66197cb26c4be94b98ab723a99b858e2ed6f5f4b3436f6cd4"
 MIGRATION = "0013_factor_metric_horizons"
 CONSTRAINT = "runs_key_metrics_check"
 

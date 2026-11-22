@@ -49,6 +49,7 @@ from thesistrace.data.lifecycle import (
     collection_is_active,
     lock_data_lifecycle,
     mounted_data_mutation_lock,
+    record_publication,
     release_generation_candidate,
 )
 from thesistrace.data.source import DataSource, DataSourceError, refresh_collection_plan
@@ -1747,11 +1748,12 @@ class DataRefreshService:
                 transaction, claim, expected_manifest=expected_manifest
             ):
                 with self._heads.resolved_descriptor_candidate(expected_manifest) as candidate:
-                    self._heads.compare_and_swap_pointer_resolved(
+                    published = self._heads.compare_and_swap_pointer_resolved(
                         expected_generation_manifest_sha256=expected_manifest,
                         candidate=candidate,
                         benchmark_snapshot_sha256=benchmark_snapshot_sha256,
                     )
+                record_publication(transaction, expected_manifest, published)
             _complete_operation(
                 transaction,
                 claim,

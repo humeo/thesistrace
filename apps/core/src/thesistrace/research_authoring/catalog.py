@@ -266,7 +266,11 @@ class ResearchCatalog:
         if requested_ref is not None and snapshot is None:
             code = "CURSOR_EXPIRED" if query.cursor else "DATA_REF_UNAVAILABLE"
             raise ResearchOperationError(code, "Requested dataset is unavailable")
-        data_ref = None if snapshot is None else snapshot.generation_manifest_sha256
+        data_ref = (
+            None
+            if snapshot is None
+            else (snapshot.publication_ref or snapshot.generation_manifest_sha256)
+        )
         available = (
             set()
             if snapshot is None

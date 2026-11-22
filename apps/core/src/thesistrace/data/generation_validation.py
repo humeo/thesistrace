@@ -73,6 +73,20 @@ def validate_canonical_generation(canonical: Mapping[str, object]) -> None:
             raise GenerationValidationError("Canonical Base Pool membership is invalid")
         base_by_session[session] = set(member_ids)
 
+    if "first_trades" in canonical:
+        from datetime import datetime, time
+        from zoneinfo import ZoneInfo
+
+        sessions = set(canonical["research_calendar"])
+        for first in canonical["first_trades"]:
+            stamp = datetime.fromisoformat(first["first_trade_at"])
+            if stamp.tzinfo is None:
+                raise GenerationValidationError("First trade lacks an exchange timestamp")
+            local = stamp.astimezone(ZoneInfo("Asia/Shanghai"))
+            if (local.date().isoformat() != first["session"] or first["session"] not in sessions
+                    or first["instrument_id"] not in listed_to_by_instrument
+                    or not time(9, 30) <= local.time() <= time(15)):
+                raise GenerationValidationError("First trade lies outside its market coordinate")
     states = _rows(canonical, "trading_states")
     state_by_position = _unique_positions(states, "session", "Canonical Trading State")
     if (

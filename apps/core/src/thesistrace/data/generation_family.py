@@ -231,6 +231,23 @@ CORE_MARKET_FAMILY_SPECS = (
 # The order remains the persisted Generation order used by the immutable
 # 2026-08-13 manifests. Industry is optional, but when present it occupies its
 # established position before the Field Catalog.
+@dataclass(frozen=True)
+class FirstTradeCoverage:
+    kind: str = "first-trade-observations"
+
+    def build(self, canonical, calendar):
+        dates = [row["session"] for row in canonical["first_trades"]]
+        return {"kind": self.kind, "start": min(dates), "end": max(dates),
+                "observation_count": len(dates)}
+
+    def validate(self, coverage):
+        return _validated_range_coverage(coverage, self.kind, "observation_count")
+
+
+FIRST_TRADE_FAMILY_SPEC = DatasetFamilySpec(
+    "equity.first_trade", "equity-first-trade", ("first_trades",), FirstTradeCoverage()
+)
+
 DAILY_BASIC_FAMILY_SPEC = DatasetFamilySpec(
     "equity.daily_basic", "equity-daily-basic",
     ("daily_basic", "daily_basic_sessions"), CollectedDailyBasicCoverage(),
@@ -241,6 +258,7 @@ NON_FINANCIAL_FAMILY_SPECS = (
     INDUSTRY_FAMILY_SPEC,
     CORE_MARKET_FAMILY_SPECS[-1],
     DAILY_BASIC_FAMILY_SPEC,
+    FIRST_TRADE_FAMILY_SPEC,
 )
 
 

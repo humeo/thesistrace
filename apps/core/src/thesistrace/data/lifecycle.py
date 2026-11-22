@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
@@ -25,22 +26,28 @@ _OWNER_KINDS = {
 }
 
 
-def _record_publication(
-    tx: PostgresTransaction, former_ref: str | None, published: DatasetHeadPointer,
-) -> None:
-    # A successful compare-and-swap certifies both the expected Head and its replacement.
-    for ref in dict.fromkeys((former_ref, published.generation_manifest_sha256)):
-        if ref is not None:
-            tx.execute(
-                "INSERT INTO data.published_generations(manifest_sha256,benchmark_snapshot_sha256) "
-                "VALUES (%s,%s) ON CONFLICT (manifest_sha256) DO NOTHING",
-                (
-                    ref,
-                    published.benchmark_snapshot_sha256
-                    if ref == published.generation_manifest_sha256
-                    else None,
-                ),
-            )
+def _data_ref(tx, generation, benchmark):
+    first = tx.execute(
+        "SELECT benchmark_snapshot_sha256 FROM data.published_generations WHERE manifest_sha256=%s",
+        (generation,),
+    ).fetchone()
+    if first is None or first["benchmark_snapshot_sha256"] == benchmark:
+        return generation
+    # A benchmark-only publication creates a distinct research snapshot of the same market data.
+    return sha256(f"{generation}.{benchmark or 'none'}".encode("ascii")).hexdigest()
+
+
+def record_publication(tx, former_ref, published):
+    generation = published.generation_manifest_sha256
+    if former_ref and former_ref != generation:
+        tx.execute("INSERT INTO data.published_generations(manifest_sha256) VALUES (%s) "
+                   "ON CONFLICT DO NOTHING", (former_ref,))
+    ref = _data_ref(tx, generation, published.benchmark_snapshot_sha256)
+    tx.execute(
+        "INSERT INTO data.published_generations(manifest_sha256,source_market_sha256,"
+        "benchmark_snapshot_sha256) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
+        (ref, generation if ref != generation else None, published.benchmark_snapshot_sha256),
+    )
 
 
 class DataLifecycleError(RuntimeError):
@@ -126,27 +133,23 @@ class DatasetLifecycle:
                     return pointer
         raise DataLifecycleError("Dataset Head changed repeatedly during inspection")
 
-    def was_published(self, generation_ref: str) -> bool:
+    def snapshot_publication(self, ref=None):
         with self._database.transaction() as tx:
             lock_data_lifecycle(tx)
-            return tx.execute(
-                "SELECT 1 FROM data.published_generations WHERE manifest_sha256 = %s",
-                (generation_ref,),
-            ).fetchone() is not None or self._is_current(generation_ref)
-
-    def benchmark_for_generation(self, generation_ref: str) -> str | None:
-        with self._database.transaction() as tx:
-            row = tx.execute(
-                "SELECT benchmark_snapshot_sha256 FROM data.published_generations "
-                "WHERE manifest_sha256=%s",
-                (generation_ref,),
-            ).fetchone()
-            if row is not None:
-                return row["benchmark_snapshot_sha256"]
+            if ref is not None:
+                row = tx.execute(
+                    "SELECT COALESCE(source_market_sha256,manifest_sha256) AS market, "
+                    "benchmark_snapshot_sha256 AS benchmark FROM data.published_generations "
+                    "WHERE manifest_sha256=%s", (ref,),
+                ).fetchone()
+                if row is not None:
+                    return ref, row["market"], row["benchmark"]
             head = self._heads.current_pointer()
-            if head and head.generation_manifest_sha256 == generation_ref:
-                return head.benchmark_snapshot_sha256
-            return None
+            if head is None:
+                return None
+            market, benchmark = head.generation_manifest_sha256, head.benchmark_snapshot_sha256
+            current = _data_ref(tx, market, benchmark)
+            return (current, market, benchmark) if ref in (None, current) else None
 
     def published_through(self, generation_ref: str, ids: list[str] | None) -> list[str]:
         with self._database.transaction() as tx:
@@ -388,7 +391,7 @@ class DatasetLifecycle:
                     prepared_at=prepared_at,
                     benchmark_snapshot_sha256=benchmark_snapshot_sha256,
                 )
-                _record_publication(transaction, expected_generation_manifest_sha256, head)
+                record_publication(transaction, expected_generation_manifest_sha256, head)
                 transaction.execute(
                     """
                     UPDATE data.generation_candidates
@@ -447,7 +450,7 @@ class DatasetLifecycle:
                         prepared_at=prepared_at,
                         benchmark_snapshot_sha256=benchmark_snapshot_sha256,
                     )
-                    _record_publication(transaction, expected_generation_manifest_sha256, head)
+                    record_publication(transaction, expected_generation_manifest_sha256, head)
                     if financial_publication_key is not None:
                         receipt = transaction.execute(
                             """
