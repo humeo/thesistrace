@@ -88,6 +88,10 @@ def archive_track(tx, pub, track, apply, verification, settings):
     for item in checkpoints:
         ref = PublishedRef(item["manifest_sha256"], "daily-track.checkpoint", item["provenance"])
         verify_objects(tx, pub, ref)
+        if item["data_generation_id"] != ref.provenance.get("data_generation_id"):
+            raise ValueError(
+                f"Tracking {track['id']} checkpoint data generation differs from publication"
+            )
         bundle = pub.read_selected_in_transaction(tx, ref, frozenset({"checkpoint"}))
         checkpoint = decode_compressed_json(bundle.payloads["checkpoint"])
         if (

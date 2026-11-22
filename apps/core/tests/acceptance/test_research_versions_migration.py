@@ -309,6 +309,23 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                     upgrade.migrate(db, pub, settings)
                 verify_schemas(db, upgrade.previous_schemas())
                 s3.upload_file(str(archive / key), restored_bucket, key)
+                with db.transaction() as tx:
+                    tx.execute(
+                        "UPDATE daily_tracks.session_checkpoints SET data_generation_id=%s "
+                        "WHERE manifest_sha256=%s",
+                        ("0" * 64, advanced_ref),
+                    )
+                for apply in (False, True):
+                    with pytest.raises(ValueError, match="checkpoint data generation"):
+                        upgrade.migrate(db, pub, settings, apply=apply)
+                    verify_schemas(db, upgrade.previous_schemas())
+                with db.transaction() as tx:
+                    tx.execute(
+                        "UPDATE daily_tracks.session_checkpoints SET "
+                        "data_generation_id=provenance->>'data_generation_id' "
+                        "WHERE manifest_sha256=%s",
+                        (advanced_ref,),
+                    )
                 assert upgrade.migrate(db, pub, settings)["status"] == "validated"
                 with db.transaction() as tx:
                     tx.execute(
