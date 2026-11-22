@@ -7,7 +7,7 @@ test("public history excludes framework tool activity while preserving authored 
   const turnId = "turn-1";
   const entries: ChatTimelineEntry[] = [
     { createdAt, turnId, entryId: "user-1", kind: "user_input", payload: { content: "Explain render_a2ui", inputId: "input-1", source: "prompt" } },
-    { createdAt, turnId, entryId: "tool-1", kind: "tool_activity", payload: { name: "get_research_context", status: "complete" } },
+    { createdAt, turnId, entryId: "tool-1", kind: "tool_activity", payload: { name: "list_research_folders", status: "complete" } },
     { createdAt, turnId, entryId: "tool-2", kind: "tool_activity", payload: { name: "render_a2ui", status: "complete" } },
     { createdAt, turnId, entryId: "outcome-1", kind: "turn_outcome", payload: { status: "completed" } },
   ];

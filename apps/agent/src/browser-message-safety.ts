@@ -145,8 +145,8 @@ export function safeBrowserMessages(messages: readonly Message[]): readonly Mess
         content: marker?.resource === undefined
           ? projectSafeToolResult(message.content, failed)
           : projectSafeToolResult({
-              run_id: marker.resource.id,
-              status: marker.resource.status,
+              experiment_id: marker.resource.id,
+              state: marker.resource.status,
             }, failed),
         id: safeToolResultMessageId(message.toolCallId),
         role: "tool",

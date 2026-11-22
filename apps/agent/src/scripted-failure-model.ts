@@ -25,7 +25,7 @@ export function scriptedFailureStream(options: LanguageModelV3CallOptions) {
   const user = latestUserText(options);
   const text = user?.text;
   if (text === SCRIPTED_TIMELINE_PROMPT && user !== undefined) {
-    const reads = toolObservations(options, user.index).filter((item) => item.name === "get_research_context").length;
+    const reads = toolObservations(options, user.index).filter((item) => item.name === "list_research_folders").length;
     return parts([
       textStart,
       { ...textDelta, delta: ["Checking.", "Read the context.", "Finished."][reads] ?? "Finished." },
@@ -35,7 +35,7 @@ export function scriptedFailureStream(options: LanguageModelV3CallOptions) {
     ]);
   }
   if (text === SCRIPTED_MULTI_STEP_OUTPUT_PROMPT && user !== undefined) {
-    const contextInspected = toolObservations(options, user.index).some((item) => item.name === "get_research_context");
+    const contextInspected = toolObservations(options, user.index).some((item) => item.name === "list_research_folders");
     const id = contextInspected ? "scripted-output-after-tool" : "scripted-output-before-tool";
     const word = contextInspected ? "bravo" : "alpha";
     return parts([
@@ -50,7 +50,7 @@ export function scriptedFailureStream(options: LanguageModelV3CallOptions) {
       },
     ]);
   }
-  if (text === SCRIPTED_FAILURE_AFTER_ADMISSION_PROMPT && toolObservations(options, 0).some((item) => item.name === "submit_research_run" && typeof item.output.run_id === "string")) {
+  if (text === SCRIPTED_FAILURE_AFTER_ADMISSION_PROMPT && toolObservations(options, 0).some((item) => item.name === "run_experiment" && typeof item.output.experiment_id === "string")) {
     throw new DOMException("private-after-admission-canary", "TimeoutError");
   }
   if (text === SCRIPTED_LONG_TOOL_LOOP_PROMPT || text === SCRIPTED_FAILURE_AFTER_TOOL_PROMPT) {

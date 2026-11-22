@@ -13,8 +13,8 @@ export function scriptedCodeModeDecision(options: LanguageModelV3CallOptions): S
   if (observed) return { kind: "text", text: observed.output.success === true
     ? "Compared 2 authenticated reads in one program." : "Code Mode did not complete." };
   return { kind: "tool", name: CODE_MODE_TOOL_NAME, input: { code: user.text.startsWith("[scripted-code-mode-stop]")
-    ? 'await external_get_research_context({}); while (true) {}'
-    : 'console.log("private-code-mode-console-canary"); const rows = await Promise.all([external_get_research_context({}), external_lookup_catalog({kinds: ["field"]})]); return {readCount: rows.length};',
+    ? 'await external_list_research_folders({}); while (true) {}'
+    : 'console.log("private-code-mode-console-canary"); const rows = await Promise.all([external_list_research_folders({}), external_lookup_catalog({kinds: ["field"]})]); return {readCount: rows.length};',
   } };
 }
 
@@ -26,7 +26,7 @@ export function scriptedCodeModeCall(call: Readonly<{ name: string; input: Recor
 }
 
 export function scriptedReadCall(toolCallId: string) {
-  const call = scriptedCodeModeCall({ name: "get_research_context", input: {} });
+  const call = scriptedCodeModeCall({ name: "list_research_folders", input: {} });
   return { type: "tool-call" as const, toolCallId, toolName: call.name, input: JSON.stringify(call.input) };
 }
 

@@ -34,31 +34,31 @@ def main():
                 score = 30 - index if index < 64 else None
                 tx.execute("INSERT INTO research_runs.run_ownership(researcher_id,run_id) "
                            "VALUES (%s,%s)", (request["researcher_id"], run_id))
+                period = {"from": template["requested_start_date"].isoformat(),
+                          "to": template["requested_end_date"].isoformat()}
+                metric = {"key": {"id": "total_return", "version": "1", "period": period},
+                          "value": score / 100 if score is not None else None, "unit": "ratio",
+                          "reason": "no_valid_sessions" if score is None else None}
                 tx.execute("""INSERT INTO research_runs.runs(
                     researcher_id,id,folder_id,name,requested_start_date,requested_end_date,
                     status,immutable_input,created_at,result_manifest_sha256,result_provenance,
-                    key_metrics)
+                    report_metrics)
                     VALUES (%s,%s,%s,%s,%s,%s,'succeeded',%s,%s,%s,%s,%s)""",
                     (request["researcher_id"], run_id, template["folder_id"],
                      f"固定策略 {index + 1:02d}", template["requested_start_date"],
                      template["requested_end_date"], Jsonb(template["immutable_input"]),
                      "2026-01-01T00:00:00Z" if index < 10 else "2026-02-01T00:00:00Z",
                      template["result_manifest_sha256"], Jsonb(template["result_provenance"]),
-                     Jsonb({"research_kind": "strategy_backtest", "sharpe": score,
-                            "annualized_excess_return": None if score is None else score / 100,
-                            "maximum_drawdown": 0.1})))
+                     Jsonb([metric])))
                 if index < 10:
                     expected.append(run_id)
-                    expected_rows.append({"name": f"固定策略 {index + 1:02d}", "sharpe": score,
-                        "annualized_excess_return": score / 100, "maximum_drawdown": 0.1,
+                    expected_rows.append({"name": f"固定策略 {index + 1:02d}", "total_return": score / 100,
                         "start_date": template["requested_start_date"].isoformat(),
                         "end_date": template["requested_end_date"].isoformat()})
             # Keep the real template available for selected detail reads, but
             # it must not displace any of the ten fixed ranking candidates.
-            tx.execute("UPDATE research_runs.runs SET key_metrics=%s WHERE id=%s",
-                       (Jsonb({"research_kind": "strategy_backtest", "sharpe": -100,
-                               "annualized_excess_return": -1, "maximum_drawdown": 0.5}),
-                        request["run_id"]))
+            tx.execute("UPDATE research_runs.runs SET report_metrics=%s WHERE id=%s",
+                       (Jsonb([{**metric, "value": -1, "reason": None}]), request["run_id"]))
         print(json.dumps({"expected_ids": expected, "expected_rows": expected_rows,
                           "total_count": 66}))
     finally:

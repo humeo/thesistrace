@@ -12,8 +12,8 @@ describe("safe Tool result marker", () => {
     const marker = projectSafeToolResult({
       hypothesis: "must-not-cross-browser-boundary",
       replayed: false,
-      run_id: "run_0123456789abcdef0123",
-      status: "queued",
+      experiment_id: "run_0123456789abcdef0123",
+      state: "queued",
     }, false);
 
     expect(parseSafeToolResult(marker)).toEqual({
@@ -30,17 +30,17 @@ describe("safe Tool result marker", () => {
 
   it("handles adapted, serialized, and nested JSON Tool results", () => {
     for (const value of [
-      { success: true, result: { id: "run_0123456789abcdef0123", status: "succeeded", private: "private-code-result" }, logs: [] },
-      { id: "run_0123456789abcdef0123", status: "succeeded" },
-      JSON.stringify({ run_id: "run_0123456789abcdef0123", status: "running" }),
+      { success: true, result: { experiment_id: "run_0123456789abcdef0123", state: "succeeded", private: "private-code-result" }, logs: [] },
+      { experiment_id: "run_0123456789abcdef0123", state: "succeeded" },
+      JSON.stringify({ experiment_id: "run_0123456789abcdef0123", state: "running" }),
       {
         type: "json",
-        value: { run_id: "run_0123456789abcdef0123", status: "failed" },
+        value: { experiment_id: "run_0123456789abcdef0123", state: "failed" },
       },
       {
         structuredContent: {
-          run_id: "run_0123456789abcdef0123",
-          status: "cancelled",
+          experiment_id: "run_0123456789abcdef0123",
+          state: "cancelled",
         },
       },
     ]) {
@@ -63,16 +63,16 @@ describe("safe Tool result marker", () => {
 
   it("fails closed for malformed identifiers, statuses, marker fields, and failures", () => {
     expect(projectSafeToolResult({
-      run_id: "run_private/path",
-      status: "queued",
+      experiment_id: "run_private/path",
+      state: "queued",
     }, false)).toBe(SAFE_TOOL_COMPLETED);
     expect(projectSafeToolResult({
-      run_id: "run_0123456789abcdef0123",
-      status: "private-worker-state",
+      experiment_id: "run_0123456789abcdef0123",
+      state: "private-worker-state",
     }, false)).toBe(SAFE_TOOL_COMPLETED);
     expect(projectSafeToolResult({
-      run_id: "run_0123456789abcdef0123",
-      status: "queued",
+      experiment_id: "run_0123456789abcdef0123",
+      state: "queued",
     }, true)).toBe(SAFE_TOOL_FAILED);
     expect(parseSafeToolResult(JSON.stringify({
       outcome: "completed",

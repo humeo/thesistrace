@@ -94,13 +94,13 @@ describe("per-Run MCP lifecycle", () => {
   });
 
   it("keeps admission issues available as a recoverable Tool rejection", async () => {
-    const issues = [{ field: "formula", code: "UNKNOWN_IDENTIFIER", message: "Unknown Alpha identifier" }];
+    const issues = [{ path: "/plan/task/signal/expression", code: "UNKNOWN_IDENTIFIER", message: "Unknown Alpha identifier" }];
     const run = await fixtureRun(async () => adaptedCoreResult({
       _meta: { [TOOL_OUTCOME_META_KEY]: "failed" }, content: [], isError: true,
-      structuredContent: { outcome: "rejected", issues, replayed: false },
+      structuredContent: { error: { code: "INVALID_PLAN", issues, retryable: false } },
     }));
     await expect(run.tools.fixture.execute?.({}, toolOptions("rejected"))).resolves.toMatchObject({
-      outcome: "rejected", issues, replayed: false,
+      error: { code: "INVALID_PLAN", issues, retryable: false },
       [DURABLE_TOOL_OUTCOME_FIELD]: DURABLE_TOOL_FAILURE,
     });
     expect(run.toolFailure("rejected")).toEqual({ code: "TOOL_REJECTION", fatal: false });

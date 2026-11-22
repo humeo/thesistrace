@@ -6,9 +6,9 @@ describe("MCP service check", () => {
   it("returns discovered tools and releases transport without executing tools", async () => {
     let closed = false;
     const execute = vi.fn(async () => { throw Error("must not execute research"); });
-    const tools = { get_research_context: { id: "get_research_context", description: "Research context", execute } } as DiscoveredMcpTools;
+    const tools = { list_research_folders: { id: "list_research_folders", description: "Research context", execute } } as DiscoveredMcpTools;
     const result = await checkMcpConnection(async () => ({ tools, close: async () => { closed = true; }, hasFatalToolFailure: () => false, toolFailure: () => undefined }), new Headers());
-    expect(result.tools).toEqual([{ name: "get_research_context", description: "Research context" }]);
+    expect(result.tools).toEqual([{ name: "list_research_folders", description: "Research context" }]);
     expect(closed).toBe(true);
     expect(execute).not.toHaveBeenCalled();
   });

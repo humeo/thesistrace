@@ -56,7 +56,7 @@ const messages: MastraDBMessage[] = [{
   id: "complete-tool", threadId: "session", resourceId: "owner", role: "assistant",
   createdAt: new Date("2026-09-07T00:00:00Z"), content: { format: 2, parts: [{
     type: "tool-invocation", toolInvocation: { state: "result", toolCallId: "read-1",
-      toolName: "get_research_run_result", args: { run_id: "run_exact", cursor: "cursor_exact" },
+      toolName: "read_result", args: { run_id: "run_exact", cursor: "cursor_exact" },
       result: { content: "evidence ".repeat(30_000), next_cursor: "tail_cursor_exact" },
     },
   }] },

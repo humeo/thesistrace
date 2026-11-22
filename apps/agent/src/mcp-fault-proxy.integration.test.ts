@@ -48,7 +48,7 @@ it.each(["pass", "hold"])("does not enqueue a late upstream response into a rele
     }, { timeout: 5_000 }).toBe(true);
     await setMode("hold");
     response = fetch(`${origin}/mcp`, { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_research_context", arguments: {} } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_research_folders", arguments: {} } }),
       signal: AbortSignal.timeout(2_000) });
     void response.catch(() => undefined);
     await received;

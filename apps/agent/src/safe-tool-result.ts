@@ -81,14 +81,10 @@ export function parseSafeToolResult(value: unknown): SafeToolResult | null {
 function readResearchRunResource(value: unknown): SafeResearchRunResource | undefined {
   const payload = unwrapToolResult(value);
   if (!isRecord(payload)) return undefined;
-  const status = payload.status;
-  const id = typeof payload.run_id === "string"
-    ? payload.run_id
-    : typeof payload.id === "string"
-      ? payload.id
-      : undefined;
+  const status = payload.state;
+  const id = payload.experiment_id;
   if (
-    id === undefined
+    typeof id !== "string"
     || !RESEARCH_RUN_ID_PATTERN.test(id)
     || typeof status !== "string"
     || !RESEARCH_RUN_STATUSES.has(status)

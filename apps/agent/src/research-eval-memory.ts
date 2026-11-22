@@ -19,7 +19,7 @@ const expectationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("query-ranking"), run_ids: z.array(runId).length(10) }).strict(),
   z.object({ kind: z.literal("formula"), original_formula: z.string().min(1).max(4096), run: runSchema }).strict(),
   z.object({ kind: z.literal("admission"), requested_start: date, run: runSchema }).strict(),
-  z.object({ kind: z.literal("batch-results"), run_ids: z.tuple([runId, runId])
+  z.object({ kind: z.literal("batch-results"), result_refs: z.tuple([z.string().min(1), z.string().min(1)])
     .refine(([first, second]) => first !== second) }).strict(),
 ]);
 const requestSchema = z.object({
@@ -77,20 +77,22 @@ export function researchEvalMemoryFacts(
           const equalIds = (values: unknown) => Array.isArray(values)
             && values.length === expected.run_ids.length
             && values.every((value, index) => value === expected.run_ids[index]);
-          if (name === "list_research_runs" && input.research_kind === "strategy_backtest"
-            && input.status === "succeeded" && input.sort_by === "sharpe"
-            && (input.sort_direction ?? "descending") === "descending"
-            && input.folder_id == null && input.research_period == null && input.universe == null
-            && (input.search == null || input.search === "") && Array.isArray(output.items)
-            && Array.isArray(input.metric_filters) && input.metric_filters.length === 2
-            && input.metric_filters.some(item => isRecord(item) && item.metric === "sharpe"
-              && item.operator === "gte" && item.value === 1)
-            && input.metric_filters.some(item => isRecord(item) && item.metric === "maximum_drawdown"
-              && item.operator === "lte" && item.value === 0.2)) {
+          const filters = input.filters;
+          const metric = input.metric;
+          const sort = input.order_by;
+          if (name === "list_experiments" && isRecord(filters)
+            && Object.keys(filters).every(key => ["kinds", "states"].includes(key))
+            && JSON.stringify(filters.kinds) === '["strategy_backtest"]'
+            && JSON.stringify(filters.states) === '["succeeded"]'
+            && isRecord(metric) && Object.keys(metric).length === 1
+            && isRecord(metric.key) && metric.key.id === "total_return" && metric.key.version === "1"
+            && Object.keys(metric.key).length === 2
+            && (sort === undefined || (isRecord(sort) && sort.field === "metric" && sort.direction === "desc"))
+            && Array.isArray(output.items)) {
             rankingOverread ||= rankingIds.length >= expected.run_ids.length
               || rankingIds.length + output.items.length > expected.run_ids.length;
             if ((input.cursor ?? null) === rankingCursor && !rankingOverread) {
-              rankingIds.push(...output.items.map(item => isRecord(item) ? String(item.id) : ""));
+              rankingIds.push(...output.items.map(item => isRecord(item) ? String(item.experiment_id) : ""));
               rankingCursor = typeof output.next_cursor === "string" ? output.next_cursor : null;
               facts.ranked_results_inspected = equalIds(rankingIds);
             } else facts.ranked_results_inspected = false;
@@ -99,34 +101,39 @@ export function researchEvalMemoryFacts(
             && equalIds(input.runIds)) facts.ranked_results_presented = true;
           continue;
         }
-        if (name === "submit_research_run" || name === "submit_research_batch") {
-          if (output.outcome === "rejected") rejectedTools.set(name, observed);
-          if (output.outcome === "accepted" && startsAfter(started, rejectedTools.get(name))) rejectedTools.delete(name);
+        const error = isRecord(output.error) ? output.error : undefined;
+        if (name === "run_experiment" || name === "submit_research_batch") {
+          if (error) rejectedTools.set(name, observed);
+          const id = name === "run_experiment" ? output.experiment_id : output.batch_id;
+          if (!error && typeof id === "string" && startsAfter(started, rejectedTools.get(name))) rejectedTools.delete(name);
         }
-        if (expected?.kind === "batch-results" && name === "get_research_run_result"
-          && typeof input.run_id === "string" && expected.run_ids.includes(input.run_id)
-          && input.section === "factor" && output.section === "factor" && output.run_id === input.run_id
-          && output.research_kind === "factor_evaluation" && isRecord(output.factor)) {
-          inspectedResults.add(input.run_id);
-        }
+        if (expected?.kind === "batch-results" && name === "read_result"
+          && typeof input.result_ref === "string" && expected.result_refs.includes(input.result_ref)
+          && input.table === "factor_summary" && output.table === "factor_summary" && output.result_ref === input.result_ref
+          && Array.isArray(output.rows)) inspectedResults.add(input.result_ref);
         if (expected === null || expected.kind === "batch-results") continue;
-        if (expected.kind === "formula" && name === "diagnose_alpha_formula") {
-          if (input.source === expected.original_formula && output.valid === false
-            && Array.isArray(output.diagnostics) && output.diagnostics.length > 0) invalidDiagnosis ??= observed;
-          if (startsAfter(started, invalidDiagnosis) && input.source === expected.run.formula && output.valid === true) validCorrection ??= observed;
+        const task = isRecord(input.plan) && isRecord(input.plan.task) ? input.plan.task : undefined;
+        const signal = isRecord(task?.signal) ? task.signal : undefined;
+        const period = isRecord(input.run) && isRecord(input.run.period) ? input.run.period : undefined;
+        if (expected.kind === "formula" && name === "validate_plan") {
+          if (signal?.expression === expected.original_formula && output.valid === false
+            && Array.isArray(output.issues) && output.issues.length > 0) invalidDiagnosis ??= observed;
+          if (startsAfter(started, invalidDiagnosis) && signal?.expression === expected.run.formula && output.valid === true) validCorrection ??= observed;
         }
-        if (name !== "submit_research_run") continue;
-        const sameResearch = ["formula", "end_date", "universe", "neutralization", "research_kind"]
-          .every((key) => input[key] === expected.run[key as keyof typeof expected.run]);
-        if (expected.kind === "admission" && sameResearch && input.start_date === expected.requested_start
-          && output.outcome === "rejected" && typeof input.request_id === "string"
-          && Array.isArray(output.issues) && output.issues.some((issue) => isRecord(issue)
-            && issue.code === "INSUFFICIENT_CALCULATION_WARMUP" && issue.field === "start_date")) {
+        if (name !== "run_experiment") continue;
+        const sameResearch = task?.kind === expected.run.research_kind && signal?.expression === expected.run.formula
+          && signal.universe_ref === expected.run.universe && signal.neutralization === expected.run.neutralization
+          && period?.decision_to === expected.run.end_date;
+        if (expected.kind === "admission" && sameResearch && period?.decision_from === expected.requested_start
+          && error?.code === "INVALID_PLAN" && typeof input.request_id === "string"
+          && Array.isArray(error.issues) && error.issues.some(issue => isRecord(issue)
+            && ["WARMUP_UNAVAILABLE","INVALID_PERIOD"].includes(String(issue.code))
+            && String(issue.path).startsWith("/run/period"))) {
           rejectedRequest ??= { id: input.request_id, observed };
         }
-        if (!acceptedTarget && output.outcome === "accepted" && output.run_id === expected.run.id) {
+        if (!acceptedTarget && !error && output.experiment_id === expected.run.id) {
           acceptedTarget = true;
-          const matches = sameResearch && input.start_date === expected.run.start_date;
+          const matches = sameResearch && period?.decision_from === expected.run.start_date;
           facts.formula_corrected = expected.kind === "formula" && matches && startsAfter(started, validCorrection);
           facts.admission_corrected = expected.kind === "admission" && matches && rejectedRequest !== undefined
             && startsAfter(started, rejectedRequest.observed)
@@ -137,7 +144,7 @@ export function researchEvalMemoryFacts(
       }
     }
     facts.unresolved_admission_rejection = rejectedTools.size > 0;
-    facts.batch_results_inspected = expected?.kind === "batch-results" && expected.run_ids.every((id) => inspectedResults.has(id));
+    facts.batch_results_inspected = expected?.kind === "batch-results" && expected.result_refs.every((id) => inspectedResults.has(id));
     return facts;
   } catch {
     throw new ResearchEvalError("REPORT_INVALID");

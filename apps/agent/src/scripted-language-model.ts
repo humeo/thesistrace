@@ -453,7 +453,7 @@ function scriptedTool(
   }
   const tool = options.tools?.find((candidate) => (
     candidate.type === "function"
-    && candidate.name === "get_research_context"
+    && candidate.name === "list_research_folders"
     && (!Array.isArray(candidate.inputSchema.required)
       || candidate.inputSchema.required.length === 0)
   ));

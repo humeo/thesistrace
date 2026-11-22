@@ -29,29 +29,29 @@ export function scriptedContextStream(options: LanguageModelV3CallOptions): { st
   if (user.text.startsWith("[scripted-context-recovery]") || user.text.startsWith("[scripted-context-recovery-fails]")) {
     const restored = instructions.includes("Scripted context checkpoint.");
     if (restored && user.text.startsWith("[scripted-context-recovery]")) return stream("The complete replacement answer uses the compacted Session.", "stop");
-    return stream("This is the retained partial answer.", "length", [{ name: "get_research_context", input: {} }]);
+    return stream("This is the retained partial answer.", "length", [{ name: "list_research_folders", input: {} }]);
   }
   if (user.text.startsWith("[scripted-context-tool-batch]")) {
     const observed = toolObservations(options, user.index);
     const pending: Array<{ name: string; input: Record<string, unknown> }> = [];
-    for (const name of ["get_research_context", "lookup_catalog"]) {
+    for (const name of ["list_research_folders", "lookup_catalog"]) {
       if (!options.tools?.some(tool => tool.type === "function" && tool.name === name)) throw new Error("SCRIPTED_CONTEXT_TOOL_MISSING");
       const pages = observed.filter(result => result.name === name);
       if (!pages.length) pending.push({ name, input: {} });
       else if (pages.length === 1) {
         const output = pages[0]!.output;
-        const collection = name === "get_research_context" ? output.folders : output;
+        const collection = output;
         if (!isRecord(collection)) throw new Error("SCRIPTED_CONTEXT_PAGE_INVALID");
         const cursor = collection.next_cursor;
-        if (typeof cursor === "string") pending.push({ name, input: { [name === "get_research_context" ? "folder_cursor" : "cursor"]: cursor } });
+        if (typeof cursor === "string") pending.push({ name, input: { cursor: cursor } });
       }
     }
     return pending.length ? stream("", "tool-calls", pending)
       : stream("I read bounded Core folder and catalog pages, continued their cursors after compaction, and retained any further-page indicators.", "stop");
   }
   if (!user.text.startsWith("[scripted-context-normal]")) return undefined;
-  if (!options.tools?.some(tool => tool.type === "function" && tool.name === "get_research_context")) throw new Error("SCRIPTED_CONTEXT_TOOL_MISSING");
-  if (!toolObservations(options, user.index).some(result => result.name === "get_research_context")) return stream("", "tool-calls", [{ name: "get_research_context", input: {} }]);
+  if (!options.tools?.some(tool => tool.type === "function" && tool.name === "list_research_folders")) throw new Error("SCRIPTED_CONTEXT_TOOL_MISSING");
+  if (!toolObservations(options, user.index).some(result => result.name === "list_research_folders")) return stream("", "tool-calls", [{ name: "list_research_folders", input: {} }]);
   return stream("I continued after compaction and read the current Core research context.", "stop");
 }
 

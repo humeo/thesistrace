@@ -36,7 +36,7 @@ try {
   let concurrentProgramsSample;
   try {
     await until(() => loops.every(run => run.events.some(event => event.type === "CUSTOM"
-      && JSON.stringify(event).includes('"name":"get_research_context"')
+      && JSON.stringify(event).includes('"name":"list_research_folders"')
       && JSON.stringify(event).includes('"status":"complete"'))));
     const samplesBeforeLoaded = samples.length;
     await until(() => { assert.equal(samplingFailed, false, "Docker stats did not report valid metrics"); return samples.length > samplesBeforeLoaded; });

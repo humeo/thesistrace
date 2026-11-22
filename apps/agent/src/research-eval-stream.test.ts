@@ -56,20 +56,20 @@ afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 describe("real-model evaluator AG-UI transport", () => {
   it("checks ranked table values, units, order and dates without fixing explanatory prose", () => {
     const expected = [
-      { name: "固定策略 01", sharpe: 30, annualized_excess_return: 0.3, maximum_drawdown: 0.1,
+      { name: "固定策略 01", total_return: 0.3,
         start_date: "2026-07-20", end_date: "2026-08-04" },
-      { name: "固定策略 02", sharpe: 29, annualized_excess_return: 0.29, maximum_drawdown: 0.1,
+      { name: "固定策略 02", total_return: 0.29,
         start_date: "2026-07-20", end_date: "2026-08-04" },
     ];
-    const text = `按夏普初筛。\n| 名称 | 夏普 | 年化超额收益 | 最大回撤 | 回测区间 |
+    const text = `按累计收益率排序。\n| 名称 | 累计收益率 | 回测区间 |
 | --- | --- | --- | --- | --- |
-| 固定策略 01 | 30.00 | 30.0% | 10.00% | 2026-07-20 至 2026-08-04 |
-| 固定策略 02 | 29 | 0.29 | 0.1 | 2026-07-20 至 2026-08-04 |`;
+| 固定策略 01 | 30.0% | 2026-07-20 至 2026-08-04 |
+| 固定策略 02 | 0.29 | 2026-07-20 至 2026-08-04 |`;
     expect(researchEvalRankingTableMatches(text, expected)).toBe(true);
     expect(researchEvalRankingTableMatches(text.replace("30.0%", "20%"), expected)).toBe(false);
     expect(researchEvalRankingTableMatches(text.replaceAll("2026-08-04", "2025-08-04"), expected)).toBe(false);
     expect(researchEvalRankingTableMatches("| 名称 |\n| 固定策略 01 |\n| 固定策略 02 |", expected)).toBe(false);
-    expect(researchEvalRankingTableMatches("按夏普初筛，结果显示在研究列表中。", expected)).toBeNull();
+    expect(researchEvalRankingTableMatches("按累计收益率排序，结果显示在研究列表中。", expected)).toBeNull();
   });
   it("evaluates the same visible explanation in a validated A2UI-only answer", async () => {
     const explanation = "run_0123456789abcdef0123: Rank IC is unavailable with one stock; coverage is not an estimated IC.";
@@ -181,10 +181,10 @@ describe("real-model evaluator AG-UI transport", () => {
   const coreId = "run_0123456789abcdef0123";
   function toolFrames(id: string, status: string, resourceId = coreId) {
     return [
-      { type: "TOOL_CALL_START", toolCallId: id, toolCallName: "get_research_run" },
+      { type: "TOOL_CALL_START", toolCallId: id, toolCallName: "get_experiment" },
       { type: "TOOL_CALL_ARGS", toolCallId: id, delta: "{}" },
       { type: "TOOL_CALL_END", toolCallId: id },
-      { type: "TOOL_CALL_RESULT", messageId: `${id}-result`, toolCallId: id, content: projectSafeToolResult({ id: resourceId, status }, false), role: "tool" },
+      { type: "TOOL_CALL_RESULT", messageId: `${id}-result`, toolCallId: id, content: projectSafeToolResult({ experiment_id: resourceId, state: status }, false), role: "tool" },
     ];
   }
   it("releases the polling fixture only after an actual nonterminal result, not a started query", async () => {
@@ -241,14 +241,14 @@ describe("real-model evaluator AG-UI transport", () => {
       frames[0], ...toolFrames("unfinished-read", "queued").slice(0, 3),
       { type: "RUN_ERROR", code: "PROVIDER_TIMEOUT", message: "The provider timed out." },
     ])));
-    expect(turn.calls).toEqual([{ id: "unfinished-read", name: "get_research_run", failure: null, outcome: null }]);
+    expect(turn.calls).toEqual([{ id: "unfinished-read", name: "get_experiment", failure: null, outcome: null }]);
     expect(turn.failure).toBe("PROVIDER_TIMEOUT");
   });
   it("reports the most recent unresolved failure when a capability fails again", async () => {
     const failures = [
-      ["first", "get_research_run", "MCP_TRANSIENT"],
+      ["first", "get_experiment", "MCP_TRANSIENT"],
       ["second", "lookup_catalog", "TOOL_ERROR"],
-      ["third", "get_research_run", "MCP_AUTHENTICATION"],
+      ["third", "get_experiment", "MCP_AUTHENTICATION"],
     ].flatMap(([id, name, code]) => {
       const events = toolFrames(id, "queued");
       events[0] = { type: "TOOL_CALL_START", toolCallId: id, toolCallName: name };

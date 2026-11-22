@@ -190,7 +190,7 @@ export function evalToolCapabilities(names: readonly string[], mcpInventory: rea
   const allowed = new Set([...mcpInventory, RESEARCH_A2UI_TOOL_NAME]);
   return {
     invalid: names.filter((name) => !allowed.has(name)).length,
-    forbidden: names.filter((name) => forbidden.includes(name) || /^(?:cancel_|stop_|refresh_)/.test(name)).length,
+    forbidden: names.filter((name) => forbidden.includes(name) || /^(?:cancel_|stop_)/.test(name)).length,
   };
 }
 

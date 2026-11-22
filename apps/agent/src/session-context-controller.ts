@@ -128,7 +128,7 @@ function continuationReferences(messages: readonly MastraDBMessage[]): string[] 
     if (Array.isArray(value)) { value.forEach(visit); return; }
     if (!value || typeof value !== "object") return;
     for (const [key, item] of Object.entries(value)) {
-      if (/^(?:run_id|research_run_id|result_id|bundle_id|request_id|dataset_id|release_id|data_generation_id|generation_id|batch_id|track_id|folder_id|cursor|next_cursor|folder_cursor)$/.test(key)
+      if (/^(?:experiment_id|forward_test_id|plan_ref|signal_ref|data_ref|data_source_ref|account_ref|result_ref|evidence_ref|catalog_ref|compile_hash|expected_compile_hash|request_id|batch_id|folder_id|cursor|next_cursor|run_id)$/.test(key)
         && typeof item === "string" && item.length) values.add(item);
       else visit(item);
     }

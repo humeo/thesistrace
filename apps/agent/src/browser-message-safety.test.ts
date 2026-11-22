@@ -33,7 +33,7 @@ describe("browser message safety", () => {
             result: { private: "private-tool-result" },
             state: "result",
             toolCallId: "context-between-texts",
-            toolName: "get_research_context",
+            toolName: "list_research_folders",
           } },
           { type: "step-start" },
           { type: "text", text: "The context is available." },
@@ -53,7 +53,7 @@ describe("browser message safety", () => {
     const durable = projectDurableUiMessages([{
       id: "00000000-0000-4000-8000-000000000901", role: "assistant", content: "",
       parts: [{ type: "tool-invocation", toolInvocation: {
-        args: {}, state: "result", toolCallId: "safe-call", toolName: "get_research_context",
+        args: {}, state: "result", toolCallId: "safe-call", toolName: "list_research_folders",
         result: { code, [DURABLE_TOOL_OUTCOME_FIELD]: DURABLE_TOOL_FAILURE },
       } }],
     }]);
@@ -69,7 +69,7 @@ describe("browser message safety", () => {
       id: assistantId,
       role: "assistant",
       toolCalls: [{
-        function: { arguments: "{}", name: "submit_research_run" },
+        function: { arguments: "{}", name: "run_experiment" },
         id: "provider-call-1",
         type: "function",
       }],
@@ -87,7 +87,7 @@ describe("browser message safety", () => {
       id: assistantId,
       role: "assistant",
       toolCalls: [{
-        function: { arguments: "{}", name: "submit_research_run" },
+        function: { arguments: "{}", name: "run_experiment" },
         id: "provider-call-1",
         type: "function",
       }],
@@ -112,7 +112,7 @@ describe("browser message safety", () => {
       id: assistantId,
       role: "assistant",
       toolCalls: [{
-        function: { arguments: "{}", name: "get_research_context" },
+        function: { arguments: "{}", name: "list_research_folders" },
         id: "provider-call-before-text",
         type: "function",
       }],
@@ -300,8 +300,8 @@ describe("browser message safety", () => {
       content: JSON.stringify({
         formula: "private-formula",
         replayed: false,
-        run_id: "run_0123456789abcdef0123",
-        status: "queued",
+        experiment_id: "run_0123456789abcdef0123",
+        state: "queued",
       }),
       messageId: "raw-result-message",
       role: "tool",
@@ -330,12 +330,12 @@ describe("browser message safety", () => {
           args: { request_id: "private-request-id" },
           result: {
             private_worker: "private-worker",
-            run_id: "run_0123456789abcdef0123",
-            status: "succeeded",
+            experiment_id: "run_0123456789abcdef0123",
+            state: "succeeded",
           },
           state: "result",
           toolCallId: "detail-call",
-          toolName: "get_research_run",
+          toolName: "get_experiment",
         },
         type: "tool-invocation",
       }],
@@ -392,7 +392,7 @@ describe("browser message safety", () => {
             errorText: "private-tool-error",
             state: "output-error",
             toolCallId: "provider-call-3",
-            toolName: "diagnose_alpha_formula",
+            toolName: "validate_plan",
           },
           type: "tool-invocation",
         }],
@@ -420,7 +420,7 @@ describe("browser message safety", () => {
         toolCalls: [{
           function: {
             arguments: "{}",
-            name: "diagnose_alpha_formula",
+            name: "validate_plan",
           },
           id: "provider-call-3",
           type: "function",
@@ -449,7 +449,7 @@ describe("browser message safety", () => {
           },
           state: "result",
           toolCallId: "provider-call-4",
-          toolName: "get_research_context",
+          toolName: "list_research_folders",
         },
         type: "tool-invocation",
       }],
