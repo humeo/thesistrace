@@ -81,11 +81,11 @@ class ErrorResponse(BaseModel):
     def from_code(
         cls, code: ErrorCode, message: str, *, path: str | None = None,
         issues: list[Issue] | None = None, retry_after_ms: int | None = None,
-        trace_id: str | None = None,
+        trace_id: str | None = None, missing_input: MissingInput | None = None,
     ) -> Self:
         return cls(error=BusinessError(
             code=code, message=message, retryable=code == "TEMPORARILY_UNAVAILABLE",
-            path=path, issues=issues or [], retry_after_ms=retry_after_ms, trace_id=trace_id,
+            path=path, issues=issues or [], retry_after_ms=retry_after_ms, trace_id=trace_id, missing_input=missing_input,
         ))
 
 
@@ -93,9 +93,9 @@ class ResearchOperationError(ValueError):
     """An expected refusal of a research operation, with public diagnostic facts."""
 
     def __init__(self, code: ErrorCode, message: str, *, path: str | None = None,
-                 issues: list[Issue] | None = None):
+                 issues: list[Issue] | None = None, missing_input: MissingInput | None = None):
         super().__init__(message)
         self.response = ErrorResponse.from_code(
-            code, message, path=path, issues=issues,
+            code, message, path=path, issues=issues, missing_input=missing_input,
             retry_after_ms=2000 if code == "TEMPORARILY_UNAVAILABLE" else None,
         )

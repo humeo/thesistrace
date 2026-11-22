@@ -100,7 +100,7 @@ from thesistrace.research_authoring.experiments import (
     ExperimentReceipt,
 )
 from thesistrace.research_authoring.plans import PlanRequest, PlanValidation
-from thesistrace.research_contract import input_field_names, shared_rest_tool
+from thesistrace.research_contract import input_field_names, owner_rest_input_fields, shared_rest_tool
 from thesistrace.research_errors import (
     ErrorResponse,
     ResearchOperationError,
@@ -519,6 +519,7 @@ def create_app(
             "IDEMPOTENCY_CONFLICT": 409, "COMPILE_HASH_MISMATCH": 409, "STATE_CONFLICT": 409,
             "SELECTION_REQUIRED": 409, "CURSOR_EXPIRED": 410, "ROW_TOO_LARGE": 413,
             "QUOTA_EXCEEDED": 429, "TEMPORARILY_UNAVAILABLE": 503,
+            "INPUT_NOT_READY": 409, "EXECUTION_FAILED": 500,
         }
         return JSONResponse(status_code=status_codes[error.response.error.code],
                             content=error.response.model_dump(mode="json"))
@@ -528,37 +529,14 @@ def create_app(
         request: Request,
         error: RequestValidationError,
     ):
-        research_tools = {
-            "/api/catalog/entries": "lookup_catalog",
-            "/api/research-plans/validate": "validate_plan",
-            "/api/experiments": "list_experiments" if request.method == "GET" else "run_experiment",
-        }
-        tool = research_tools.get(request.url.path)
-        if request.url.path.startswith("/api/forward-tests"):
-            tool = (
-                "get_forward_test"
-                if request.url.path != "/api/forward-tests"
-                else "list_forward_tests"
-                if request.method == "GET"
-                else "start_forward_test"
-            )
-        if request.url.path.startswith("/api/research-folders"):
-            tool = "list_research_folders"
-        if request.url.path == "/api/research-batches":
-            tool = "submit_research_batch" if request.method == "POST" else "list_research_batches"
-        if request.url.path.startswith("/api/research-batches/"):
-            tool = "cancel_research_batch" if request.method == "POST" else "get_research_batch"
-        if request.url.path.startswith("/api/experiments/"):
-            tool = "cancel_experiment" if request.method == "POST" else "get_experiment"
-        if request.url.path.startswith("/api/evidence/"):
-            tool = "read_evidence"
-        if request.url.path.startswith("/api/results/"):
-            tool = "read_result"
+        tool = shared_rest_tool(request.method, request.url.path)
+        route_path = getattr(request.scope.get("route"), "path", "")
+        owner_fields = owner_rest_input_fields(request.method, route_path)
         if tool == "submit_research_batch":
             response = invalid_batch_input(error.body, error.errors()[0]["loc"][1:])
             return JSONResponse(status_code=422, content=response.model_dump(mode="json"))
-        if tool:
-            known = input_field_names(tool) | {"ref"}
+        if tool or owner_fields is not None:
+            known = (input_field_names(tool) | {"ref"}) if tool else owner_fields
             parts = error.errors()[0]["loc"][1:]
             path = json_pointer([p if isinstance(p, int) or p in known else "*" for p in parts])
             return JSONResponse(status_code=422, content=ErrorResponse.from_code(

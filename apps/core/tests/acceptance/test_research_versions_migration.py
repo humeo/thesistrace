@@ -144,6 +144,19 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                     "holdings_count": 1,
                     "selection_every_sessions": 5,
                 }
+                delayed_accumulation = {
+                    **add_to_position,
+                    "request_id": "archived-tracked-accumulation",
+                    "end_date": SESSIONS[1],
+                    "program": {
+                        "source": (
+                            "from quantgrove import target_weights\n"
+                            "def decide(data, account, state):\n"
+                            f"    weight = 0.4 if data.session < {SESSIONS[2]!r} else 1.0\n"
+                            "    return target_weights({data.candidates[0]: weight})\n"
+                        )
+                    },
+                }
                 for value in (
                     factor,
                     strategy,
@@ -151,6 +164,7 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                     final_buy,
                     add_to_position,
                     weekly_portfolio,
+                    delayed_accumulation,
                 ):
                     cmd = TypeAdapter(ResearchRunSubmissionCommand).validate_python(value)
                     ids.append(runtime.research_runs.admit(owner, cmd).id)
@@ -169,7 +183,21 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                 runtime.daily_tracks.stop(
                     owner, stopped.id, StopDailyTrackCommand(request_id="stop-before-upgrade")
                 )
+                accumulated = runtime.research_runs.start_tracking(
+                    owner, ids[6], StartTrackingCommand(request_id="old-advanced-accumulation")
+                )
+                from thesistrace.daily_track.models import RefreshDailyTrackCommand
+
+                runtime.daily_tracks.refresh(
+                    owner, accumulated.id, RefreshDailyTrackCommand(request_id="advance-old-track")
+                )
+                assert runtime.daily_tracks.process_next()
                 with db.transaction() as tx:
+                    advanced_ref = tx.execute(
+                        "SELECT manifest_sha256 FROM daily_tracks.session_checkpoints "
+                        "WHERE track_id=%s AND boundary_session=%s",
+                        (accumulated.id, SESSIONS[3]),
+                    ).fetchone()["manifest_sha256"]
                     results = [
                         tx.execute(
                             "SELECT result_manifest_sha256 as ref,status FROM research_runs.runs "
@@ -190,7 +218,7 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                         "UPDATE publication.payload_retention SET published_at=published_at "
                         "-interval '10 days',expires_at=expires_at-interval '10 days' "
                         "WHERE manifest_sha256=ANY(%s)",
-                        ([refs[3], refs[4]],),
+                        ([refs[3], refs[4], advanced_ref],),
                     )
                 pg_backup = tmp_path / "research-source.sql"
                 container = subprocess.check_output(
@@ -319,6 +347,12 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
             old_position = rest.get("/api/results/" + refs[4] + "/tables/terminal_holdings").json()
             assert old_position["rows"][0]["values"]["sellable_shares"] == 100, old_position
             assert old_position["rows"][0]["values"]["shares"] > 100
+            advanced_holdings = rest.get(
+                "/api/results/" + advanced_ref + "/tables/terminal_holdings"
+            ).json()
+            advanced_position = advanced_holdings["rows"][0]["values"]
+            assert advanced_position["sellable_shares"] == 100, advanced_position
+            assert advanced_position["shares"] > 100
             periodic = rest.get("/api/experiments/" + ids[5], params={"include_plan": True}).json()
             assert periodic["plan"]["task"]["strategy"]["schedule"] == {
                 "at": "after_close",

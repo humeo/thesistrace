@@ -78,6 +78,17 @@ def owner_rest_contracts():
 
 
 @cache
+def owner_rest_input_fields(method: str, route: str) -> frozenset[str] | None:
+    for op in _contract()["x-acceptance"]["owner_rest_only"].values():
+        if op["rest"] == f"{method} {route}":
+            schema = op["inputSchema"]
+            if "$ref" in schema:
+                schema = _contract()["$defs"][schema["$ref"].removeprefix("#/$defs/")]
+            return frozenset(schema.get("properties", {})) | frozenset(op.get("header_args", {}))
+    return None
+
+
+@cache
 def input_validator(name: str) -> Draft202012Validator:
     return Draft202012Validator(tool_schema(name, "inputSchema"), format_checker=FormatChecker())
 

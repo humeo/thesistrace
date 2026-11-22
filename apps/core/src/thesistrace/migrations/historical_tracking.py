@@ -125,6 +125,7 @@ def archive_track(tx, pub, track, apply, verification, settings):
         else:
             replay_fills = partial(
                 tracking_segments, settings, track, item, previous_checkpoint, previous_date,
+                [row["session"] for row in observations],
             )
 
         settlement_ref = ref

@@ -14,11 +14,11 @@ from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, ConfigDict, RootModel, model_validator
 
 from thesistrace._paging import CollectionPagination, InvalidPageCursor, PageCapacityError
-from thesistrace.publication import Publication, PublicationUnavailableError
+from thesistrace.publication import Publication, PublicationVerificationError
 from thesistrace.publication.payload_retention import PayloadRetention
 from thesistrace.research_access import ResearchActor, ResearchScope
 from thesistrace.research_contract import validate_tool_input
-from thesistrace.research_errors import ResearchOperationError, ResourceId
+from thesistrace.research_errors import MissingInput, ResearchOperationError, ResourceId
 from thesistrace.research_run.factor_result import read_factor_daily_page
 from thesistrace.research_run.factor_samples import read_partition
 from thesistrace.research_run.models import FrozenResearchPlan
@@ -212,7 +212,7 @@ class ResearchResults:
     def read(self, actor: ResearchActor, query: ResultQuery | EvidenceQuery) -> ResultRead:
         try:
             return self._read(actor, query)
-        except (OperationalError, PoolTimeout, PublicationUnavailableError) as error:
+        except (OperationalError, PoolTimeout, PublicationVerificationError) as error:
             raise ResearchOperationError(
                 "TEMPORARILY_UNAVAILABLE", "Result storage is unavailable"
             ) from error
@@ -250,7 +250,7 @@ class ResearchResults:
             plan_ref, plan = record["origin"]["plan_ref"], record["origin"]["plan"]
         documents = self._runs.result_documents(result_ref)
         if documents.source.provenance != record["result_provenance"]:
-            raise ValueError("Published result does not match the owning record")
+            raise PublicationVerificationError("Published result does not match the owning record")
         record.update(plan_ref=plan_ref, data_ref=documents.data_ref, source=documents.source)
         bundle = self._publication.read_selected(documents.header, frozenset({"research_report"}))
         report = json.loads(bundle.payloads["research_report"].content)
@@ -424,16 +424,6 @@ class ResearchResults:
             for row in rows:
                 key = [row[name] for name in primary_key]
                 if (after is None or key > after) and _matches(row, filters):
-                    if (
-                        name == "terminal_holdings"
-                        and "sellable_shares" in selection
-                        and row["sellable_shares"] is None
-                    ):
-                        raise ResearchOperationError(
-                            "INPUT_NOT_READY",
-                            "Archived settlement quantity cannot be verified",
-                            path="/select",
-                        )
                     projected = DataRow(values={k: row[k] for k in selection})
                     if (
                         name in {"factor_daily_stats", "portfolio_daily_account"}
@@ -447,7 +437,19 @@ class ResearchResults:
 
         identity = {"result_ref": result_ref, "table": name}
         if not evidence:
-            return page(rows_for, {"view": "rows", **identity})
+            result = page(rows_for, {"view": "rows", **identity})
+            if name == "terminal_holdings" and "sellable_shares" in selection:
+                if any(r["values"]["sellable_shares"] is None for r in result.root["rows"]):
+                    raise ResearchOperationError(
+                        "INPUT_NOT_READY",
+                        "Archived settlement quantity cannot be verified",
+                        path="/select",
+                        missing_input=MissingInput(
+                            session=date.fromisoformat(report["account_snapshot"]["as_of"][:10]),
+                            catalog_id="execution_events",
+                        ),
+                    )
+            return result
         metadata = {
             **identity,
             "evidence_ref": query.evidence_ref,

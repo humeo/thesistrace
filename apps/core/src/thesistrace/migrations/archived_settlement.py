@@ -9,7 +9,7 @@ from thesistrace.daily_track.execution import (
     TrackingExecutionError,
     TrackingExecutionRequest,
 )
-from thesistrace.data.generation_store import GenerationStoreError, MountedGenerationStore
+from thesistrace.data.generation_store import GenerationStoreError
 from thesistrace.publication.serialization import parquet_bytes
 from thesistrace.research_run.execution import (
     ResearchExecutionError,
@@ -45,9 +45,7 @@ def experiment_segments(settings, original, run_id):
         execution.close()
 
 
-def tracking_segments(settings, track, item, predecessor, previous_date):
-    sessions = item["provenance"]["target_sessions"]
-    market = MountedGenerationStore(settings.data_mount).open_admission(item["data_generation_id"])
+def tracking_segments(settings, track, item, predecessor, previous_date, sessions):
     executor = SupervisedTrackingExecutor(
         settings.data_mount,
         execution_memory_bytes=settings.tracking_execution_memory_bytes,
@@ -57,7 +55,7 @@ def tracking_segments(settings, track, item, predecessor, previous_date):
             track_id=track["id"],
             attempt_id="verify_fills",
             data_generation_id=item["data_generation_id"],
-            data_through_session=market.generation.data_through_session,
+            data_through_session=item["provenance"]["data_through_session"],
             origin=track["origin"],
             predecessor=predecessor,
             predecessor_manifest_sha256=item["predecessor_manifest_sha256"],
