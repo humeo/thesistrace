@@ -27,6 +27,7 @@ from test_python_framework_strategy import SESSIONS
 from thesistrace._postgres import PostgresDatabase, initialize_schemas
 from thesistrace._postgres.schema import verify_schemas
 from thesistrace.entrypoints import runtime as services
+from thesistrace.entrypoints import schema as core_schema
 from thesistrace.entrypoints.runtime import core_environment_is_configured
 from thesistrace.migrations import research_versions_0018 as upgrade
 from thesistrace.research_run.models import ResearchRunSubmissionCommand, StartTrackingCommand
@@ -74,6 +75,8 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                 "verify_core_schema",
                 lambda conn: verify_schemas(conn, upgrade.previous_schemas()),
             )
+            old.setattr(core_schema, "verify_core_schema", services.verify_core_schema)
+            core_schema.configure_core_runtime_access(settings.database_url)
             with services.open_core_runtime(settings) as runtime:
                 factor = {
                     "request_id": "archived-factor",
@@ -242,7 +245,6 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                             *inside,
                             "pg_dump",
                             "--no-owner",
-                            "--no-acl",
                             "--extension=pg_trgm",
                             *["--schema=" + s.name for s in upgrade.previous_schemas()],
                             "--schema=thesistrace_meta",
@@ -338,6 +340,12 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                     r["id"] for r in migrated["requires_close_verification"]
                 }, migrated
                 assert upgrade.migrate(db, pub, settings, apply=True)["status"] == "already_current"
+        from thesistrace.research_run.versions import read_documents
+
+        # Exercise exactly the grants installed by the migration before the test app initializes.
+        with db.transaction() as tx:
+            tx.execute("SET LOCAL ROLE core_runtime")
+            assert read_documents(tx, refs[0]).source.manifest_sha256 == refs[0]
         with TestClient(create_initialized_test_app(settings)) as rest:
             stopped_row = rest.get("/api/forward-tests/" + stopped.id).json()
             assert stopped_row["state"] == "stopped" and stopped_row["stop_cutoff"], stopped_row
@@ -392,20 +400,28 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
             assert wrong_source.json()["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
 
             runtime = rest.app.state.core_runtime
-            read_documents = runtime.research_runs.result_documents
+            load_documents = runtime.research_runs.result_documents
 
-            def delete_before_lookup(ref):
-                removed = rest.delete(
-                    "/api/experiments/" + ids[5],
-                    headers={"Idempotency-Key": "remove-during-result-read"},
-                )
-                assert removed.status_code == 204, removed.text
-                return read_documents(ref)
+            for before, run_id, result_ref in [
+                (True, ids[5], refs[5]),
+                (False, rerun.json()["experiment_id"], latest_week["result_ref"]),
+            ]:
+                def delete_during_read(ref):
+                    if not before:
+                        captured = load_documents(ref)
+                    removed = rest.delete(
+                        "/api/experiments/" + run_id,
+                        headers={"Idempotency-Key": f"remove-during-result-read-{run_id}"},
+                    )
+                    assert removed.status_code == 204, removed.text
+                    # Simulate the transaction boundary once, also for the post-read recheck.
+                    monkeypatch.setattr(runtime.research_runs, "result_documents", load_documents)
+                    return load_documents(ref) if before else captured
 
-            monkeypatch.setattr(runtime.research_runs, "result_documents", delete_before_lookup)
-            missing = rest.get("/api/results/" + refs[5])
-            assert missing.status_code == 404, missing.text
-            assert missing.json()["error"]["code"] == "NOT_FOUND"
+                monkeypatch.setattr(runtime.research_runs, "result_documents", delete_during_read)
+                missing = rest.get("/api/results/" + result_ref)
+                assert missing.status_code == 404, missing.text
+                assert missing.json()["error"]["code"] == "NOT_FOUND"
     finally:
         db.close()
         drop_product_schemas(settings)

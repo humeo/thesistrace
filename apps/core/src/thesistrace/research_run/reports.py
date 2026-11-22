@@ -14,7 +14,7 @@ from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, ConfigDict, RootModel, model_validator
 
 from thesistrace._paging import CollectionPagination, InvalidPageCursor, PageCapacityError
-from thesistrace.publication import Publication, PublicationVerificationError
+from thesistrace.publication import Publication, PublicationNotFoundError, PublicationVerificationError
 from thesistrace.publication.payload_retention import PayloadRetention
 from thesistrace.research_access import ResearchActor, ResearchScope
 from thesistrace.research_contract import validate_tool_input
@@ -212,6 +212,9 @@ class ResearchResults:
     def read(self, actor: ResearchActor, query: ResultQuery | EvidenceQuery) -> ResultRead:
         try:
             return self._read(actor, query)
+        except PublicationNotFoundError as error:
+            ref = query.result_ref if isinstance(query, ResultQuery) else query.evidence_ref.partition(".")[2]
+            self._unavailable_or_deleted(ref, error)
         except (OperationalError, PoolTimeout, PublicationVerificationError) as error:
             raise ResearchOperationError(
                 "TEMPORARILY_UNAVAILABLE", "Result storage is unavailable"
@@ -224,6 +227,14 @@ class ResearchResults:
             raise ResearchOperationError(
                 "ROW_TOO_LARGE", "A result row exceeds the page budget"
             ) from error
+
+    def _unavailable_or_deleted(self, ref, error):
+        # Collection may remove a manifest after the owner and version were observed.
+        try:
+            self._runs.result_documents(ref)
+        except (PublicationVerificationError, OperationalError, PoolTimeout) as cause:
+            raise ResearchOperationError("TEMPORARILY_UNAVAILABLE", "Result storage is unavailable") from cause
+        raise ResearchOperationError("TEMPORARILY_UNAVAILABLE", "Result storage is unavailable") from error
 
     def _published(self, actor, result_ref, *, evidence_table=None):
         record = self._runs.published_experiment(actor.researcher_id, result_ref)
@@ -262,10 +273,13 @@ class ResearchResults:
             if self._runs.visible_reference(actor, account_ref):
                 raise ResearchOperationError("REF_KIND_MISMATCH", "Expected an account reference")
             raise ResearchOperationError("NOT_FOUND", "Published account was not found")
-        _, _, ref, report = self._published(actor, result_ref)
-        if "account_snapshot" not in report:
-            raise ResearchOperationError("REF_KIND_MISMATCH", "Expected a strategy account")
-        return report["account_snapshot"], list(_terminal_positions(self._publication, ref))
+        try:
+            _, _, ref, report = self._published(actor, result_ref)
+            if "account_snapshot" not in report:
+                raise ResearchOperationError("REF_KIND_MISMATCH", "Expected a strategy account")
+            return report["account_snapshot"], list(_terminal_positions(self._publication, ref))
+        except PublicationNotFoundError as error:
+            self._unavailable_or_deleted(result_ref, error)
 
     def _read(self, actor: ResearchActor, query: ResultQuery | EvidenceQuery):
         evidence = isinstance(query, EvidenceQuery)

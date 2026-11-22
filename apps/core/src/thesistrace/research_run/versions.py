@@ -31,12 +31,14 @@ def record_result(publication, tx, prepared, data_ref, *, expiring_payloads):
 
 
 def read_documents(tx, public_ref):
-    row = tx.execute(
-        "SELECT header_ref,rows_ref,data_ref FROM research_runs.result_versions "
-        "WHERE public_ref=%s FOR SHARE",
+    documents = tx.execute(
+        "SELECT v.header_ref,v.rows_ref,v.data_ref,m.sha256,m.kind,"
+        "convert_from(m.manifest_bytes,'UTF8')::jsonb->'provenance' AS provenance "
+        "FROM research_runs.result_versions v LEFT JOIN publication.manifests m "
+        "ON m.sha256 IN (v.public_ref,v.header_ref,v.rows_ref) WHERE v.public_ref=%s",
         (public_ref,),
-    ).fetchone()
-    if row is None:
+    ).fetchall()
+    if not documents:
         owner = tx.execute(
             "SELECT 1 FROM research_runs.runs WHERE result_manifest_sha256=%s "
             "UNION ALL SELECT 1 FROM daily_tracks.session_checkpoints WHERE manifest_sha256=%s "
@@ -46,13 +48,11 @@ def read_documents(tx, public_ref):
         if owner:
             raise PublicationVerificationError("Published research documents are missing")
         raise ResearchOperationError("NOT_FOUND", "Published result was not found")
-    refs = {}
-    for item in tx.execute(
-        "SELECT sha256,kind,convert_from(manifest_bytes,'UTF8')::jsonb->'provenance' "
-        "AS provenance FROM publication.manifests WHERE sha256=ANY(%s)",
-        (list({public_ref, row["header_ref"], row["rows_ref"]}),),
-    ):
-        refs[item["sha256"]] = PublishedRef(item["sha256"], item["kind"], item["provenance"])
+    row = documents[0]
+    refs = {
+        item["sha256"]: PublishedRef(item["sha256"], item["kind"], item["provenance"])
+        for item in documents if item["sha256"] is not None
+    }
     if set(refs) != {public_ref, row["header_ref"], row["rows_ref"]}:
         raise PublicationVerificationError("The published research manifest is incomplete")
     for digest in {row["header_ref"], row["rows_ref"]} - {public_ref}:
