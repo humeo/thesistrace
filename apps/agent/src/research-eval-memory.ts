@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { ResearchEvalError } from "./research-eval.js";
 import { CODE_MODE_TOOL_NAME } from "./code-mode-activity.js";
-import { readCodeModeReadThrough } from "./code-mode-read-through.js";
+import { HOST_READ_REFERENCES, readCodeModeReadThrough } from "./code-mode-read-through.js";
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const runId = z.string().regex(/^run_[a-f0-9]{20}$/);
@@ -186,7 +186,19 @@ function readThroughParts(parts: MastraDBMessage["content"]["parts"]): MastraDBM
     const call = part.toolInvocation;
     if (!isRecord(call.result) || call.result.success !== true) return [part];
     const program = readCodeModeReadThrough(call.args);
-    if (!program) return [part];
+    if (!program) {
+      const references = call.result[HOST_READ_REFERENCES];
+      if (!Array.isArray(references)) return [part];
+      return references.flatMap((ref, index) => {
+        if (!isRecord(ref)) return [];
+        const name = typeof ref.experiment_id === "string" && typeof ref.state === "string" ? "get_experiment"
+          : typeof ref.forward_test_id === "string" && typeof ref.result_ref === "string" ? "get_forward_test"
+          : ref.confirmed === true && typeof ref.result_ref === "string" ? "read_result" : null;
+        if (!name) return [];
+        const args = name === "read_result" ? { result_ref: ref.result_ref } : { id: ref.experiment_id ?? ref.forward_test_id };
+        return [{ ...part, toolInvocation: { ...call, toolCallId: `${call.toolCallId}:read:${index}`, toolName: name, args, result: ref } }];
+      });
+    }
     const outputs = program.kind === "batch" ? call.result.result : [call.result.result];
     if (!Array.isArray(outputs) || outputs.length !== program.calls.length) return [part];
     return program.calls.map((read, index) => ({ ...part, toolInvocation: { ...call,

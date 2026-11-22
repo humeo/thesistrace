@@ -23,6 +23,18 @@ describe("Research Code Mode", () => {
     expect(scope.instructions).not.toContain("external_stop_forward_test");
   });
 
+  it("keeps actual resource references when a program calculates the input and returns only a state", async () => {
+    const get = createTool({ id: "get_experiment", description: "Read an experiment", inputSchema: z.object({ id: z.string() }),
+      execute: async ({ id }) => ({ experiment_id: id, state: "succeeded", hypothesis: "private text" }) });
+    const { scope } = fixture({ get_experiment: get });
+    const result = await scope.tools.execute_typescript.execute!({
+      code: 'const id = ["run", "01234567890123456789"].join("_"); const detail = await external_get_experiment({id}); return detail.state;',
+    }, invocation());
+    expect(result).toMatchObject({ success: true, result: "succeeded",
+      "thesistrace/research-reads": [{ experiment_id: "run_01234567890123456789", state: "succeeded" }] });
+    expect(JSON.stringify(result)).not.toContain("private text");
+  });
+
   it("computes across reads with independent call identities and the original request context", async () => {
     const ids: string[] = [];
     const request = new RequestContext();

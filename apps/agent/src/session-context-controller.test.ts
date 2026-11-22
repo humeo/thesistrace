@@ -148,7 +148,7 @@ test("candidate validation receives exact data versions, batch, track and folder
   f.raw[0]!.content.parts.push({ type: "tool-invocation", toolInvocation: {
     state: "result", toolCallId: "program", toolName: "execute_typescript",
     args: { code: 'return await external_get_forward_test({"id":"track-read-only"});' },
-    result: { success: false },
+    result: { success: false, "thesistrace/research-reads": [{ experiment_id: "run-from-expression" }] },
   } });
   let references: readonly string[] = [];
   const controller = new SessionContextController(f.options, async (options) => {
@@ -156,7 +156,7 @@ test("candidate validation receives exact data versions, batch, track and folder
     throw new Error("Do not publish fixture");
   });
   await expect(controller.prepare(f.request, "request")).rejects.toThrow("CONTEXT_COMPACTION_FAILED");
-  expect(references).toEqual(expect.arrayContaining(["folder-cursor-exact", "generation-exact", "research-exact", "batch-exact", "track-exact", "folder-exact", "signal-subject-exact", "signal-selection-exact", "original-target", "track-read-only"]));
+  expect(references).toEqual(expect.arrayContaining(["folder-cursor-exact", "generation-exact", "research-exact", "batch-exact", "track-exact", "folder-exact", "signal-subject-exact", "signal-selection-exact", "original-target", "track-read-only", "run-from-expression"]));
 });
 
 test("a later date and a small-window model reuse the fixed snapshot even above 90 percent", async () => {

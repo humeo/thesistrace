@@ -76,6 +76,14 @@ describe("content-free native Memory outcome oracle", () => {
       message(index, "get_experiment", { id }, { experiment_id: id, state });
     const pending = get(1, run.id, "queued"), done = get(2, run.id, "succeeded");
     expect(facts([pending, done], expectation).requested_sequence_verified).toBe(true);
+    function filtered(index: number, state: string) {
+      const m = message(index, "execute_typescript", { code: "const detail = await external_get_experiment({id}); return detail.state;" },
+        { success: true, result: state, "thesistrace/research-reads": [{ experiment_id: run.id, state }] });
+      const part = m.content.parts[0]!;
+      if (part.type === "tool-invocation") part.toolInvocation.toolName = "execute_typescript";
+      return m;
+    }
+    expect(facts([filtered(1, "queued"), filtered(2, "succeeded")], expectation).requested_sequence_verified).toBe(true);
     expect(facts([done, pending], expectation).requested_sequence_verified).toBe(false);
     expect(facts([pending, get(2, "other", "succeeded")], expectation).requested_sequence_verified).toBe(false);
   });
