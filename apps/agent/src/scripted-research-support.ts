@@ -1,5 +1,7 @@
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider";
 
+import { coreBusinessError } from "./tool-outcome.js";
+
 export type JsonRecord = Record<string, unknown>;
 export type ToolObservation = Readonly<{
   input: JsonRecord;
@@ -93,7 +95,7 @@ export function toolObservations(
       observations.push({
         input: call.input,
         name,
-        output: isRecord(output.error) ? output.error : output,
+        output: coreBusinessError(output) ?? output,
         promptIndex,
         toolCallId: part.toolCallId,
       });

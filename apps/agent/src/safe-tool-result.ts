@@ -1,3 +1,5 @@
+import { coreBusinessError } from "./tool-outcome.js";
+
 const SAFE_TOOL_RESULT_TYPE = "thesistrace.tool-result";
 const SAFE_TOOL_RESULT_VERSION = 1;
 const MAX_RAW_TOOL_RESULT_BYTES = 512 * 1024;
@@ -33,7 +35,7 @@ export function projectSafeToolResult(
   if (failed) {
     const payload = unwrapToolResult(rawResult);
     const marker = parseSafeToolResult(rawResult);
-    const failure = isRecord(payload) && isRecord(payload.error) ? payload.error : payload;
+    const failure = coreBusinessError(payload) ?? payload;
     return encodeMarker({ outcome: "failed", failureCode: marker?.outcome === "failed"
       ? marker.failureCode : toolFailureCode(isRecord(failure) ? failure.code : undefined) });
   }

@@ -51,6 +51,16 @@ describe("safe Tool result marker", () => {
     }
   });
 
+  it("preserves Core and Agent failures when they have different error objects", () => {
+    for (const [value, expected] of [
+      [{ error: { code: "FORBIDDEN", message: "private" } }, "MCP_AUTHENTICATION"],
+      [{ success: false, code: "TOOL_REJECTION", error: { name: "TypeError" } }, "TOOL_REJECTION"],
+      [{ success: false, code: "AGENT_LIMIT", error: { name: "Budget" } }, "AGENT_LIMIT"],
+    ] as const) {
+      expect(parseSafeToolResult(projectSafeToolResult(value, true))?.failureCode).toBe(expected);
+    }
+  });
+
   it("fails closed for malformed identifiers, statuses, marker fields, and failures", () => {
     expect(projectSafeToolResult({
       run_id: "run_private/path",
