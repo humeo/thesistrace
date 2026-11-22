@@ -306,7 +306,7 @@ class ResultEvidence:
                 raise ResearchResultError("Factor Batch evidence order is invalid")
             sessions = self.scope.batch_sessions(ordinal)
             rows = message.get("factor_daily_observations")
-            if not isinstance(rows, list):
+            if not isinstance(rows, Sequence):
                 raise ResearchResultError("Factor Batch observations are invalid")
             values = validate_factor_observations(rows)
             before = (ordinal - 1) * self.scope.plan.chunk_session_count
@@ -321,6 +321,13 @@ class ResultEvidence:
                 raise ResearchResultError("Factor Batch evidence coverage is incomplete")
             if values:
                 self._factor.add(stage(factor_daily_payload(values)), values)
+            if self.scope.input.collect_factor_samples:
+                for sample, bounds in stage_samples(
+                    message.get("factor_samples", ()), values, stage
+                ).values():
+                    part = f"factor_samples.part-{len(self._sample_parts):06d}"
+                    self._sample_parts[part] = sample
+                    self._sample_index.append({"part":part, **bounds})
             self._factor_chunks = ordinal
         elif status == "item_common_input_chunk_succeeded":
             if type(ordinal) is not int or ordinal != len(self._common) + 1:
@@ -336,12 +343,9 @@ class ResultEvidence:
         elif status == "item_strategy_chunk_succeeded":
             if self.scope.input.research_kind != "strategy_backtest":
                 raise ResearchResultError("Strategy evidence requires a Strategy Run")
-            partition = message["strategy_partition"]
-            sessions = tuple(
-                session
-                for session in self.scope.sessions
-                if partition["first_session"] <= session <= partition["last_session"]
-            )
+            sessions = self.scope.batch_sessions(message["chunk_ordinal"])
+            if bool(self.scope.valuation_sessions(sessions)) != bool(message["strategy_partition"]):
+                raise ResearchResultError("Strategy valuation partition is missing or unexpected")
             events = message.get("strategy_events")
             if not isinstance(events, dict) or message.get("holding_sessions") != list(sessions):
                 raise ResearchResultError("Strategy Batch evidence scope is invalid")
@@ -356,6 +360,22 @@ class ResultEvidence:
         else:
             raise ResearchResultError("Batch evidence Kind is invalid")
 
+    def observe_closes(self, source, sessions):
+        if self.scope.input.research_plan is None:
+            return
+        rows = pq.read_table(source, columns=["session", "net_nav"]).to_pylist()
+        if tuple(str(row["session"]) for row in rows) != tuple(sessions):
+            raise ResearchResultError("Strategy valuation sessions differ from the plan")
+        if self._closing_peak is None:
+            self._closing_peak = Decimal(self.scope.input.strategy["initial_cash_cny"])
+        for row in rows:
+            self._closing_nav = Decimal(row["net_nav"]).quantize(Decimal("0.01"))
+            self._closing_peak = max(self._closing_peak, self._closing_nav)
+            self._closing_drawdown = max(
+                self._closing_drawdown,
+                1 - self._closing_nav / self._closing_peak,
+            )
+
     def bind_strategy_partitions(
         self,
         partitions: Sequence[tuple[int, StagedPayload, int, str, str]],
@@ -363,12 +383,13 @@ class ResultEvidence:
         if self.scope.input.research_kind != "strategy_backtest":
             raise ResearchResultError("Strategy partitions require a Strategy Run")
         observations = []
+        valued = self.scope.valuation_sessions(self.scope.sessions)
         offset = 0
         for expected_ordinal, (ordinal, payload, count, first, last) in enumerate(
             partitions,
             start=1,
         ):
-            sessions = self.scope.sessions[offset : offset + count]
+            sessions = valued[offset : offset + count]
             if (
                 type(ordinal) is not int
                 or type(count) is not int
@@ -380,7 +401,7 @@ class ResultEvidence:
                 raise ResearchResultError("Strategy observation partition scope is invalid")
             observations.append((payload, count, first, last))
             offset += count
-        if offset != len(self.scope.sessions):
+        if offset != len(valued):
             raise ResearchResultError("Strategy observation partitions are incomplete")
         self._observations = observations
 
@@ -483,19 +504,8 @@ class ResultEvidence:
                 or row["observation_last_session"].isoformat() != valued[-1]
             ):
                 raise ResearchCheckpointIntegrityError("Checkpoint observation scope is invalid")
-            if self.scope.input.research_plan is not None:
-                if self._closing_peak is None:
-                    self._closing_peak = Decimal(self.scope.input.strategy["initial_cash_cny"])
-                content = bundle.payloads["strategy_daily_observations"].content
-                rows = pq.read_table(
-                    pa.BufferReader(content), columns=["session", "net_nav"]
-                ).to_pylist()
-                for observation in rows:
-                    self._closing_nav = Decimal(observation["net_nav"]).quantize(Decimal("0.01"))
-                    self._closing_peak = max(self._closing_peak, self._closing_nav)
-                    self._closing_drawdown = max(
-                        self._closing_drawdown, 1 - self._closing_nav / self._closing_peak,
-                    )
+            content = bundle.payloads["strategy_daily_observations"].content
+            self.observe_closes(pa.BufferReader(content), valued)
             self._observations.append((staged, len(valued), valued[0], valued[-1]))
         if sessions and self.scope.input.research_kind == "strategy_backtest":
             references = {

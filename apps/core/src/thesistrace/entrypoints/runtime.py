@@ -39,6 +39,7 @@ from thesistrace.publication import (
 from thesistrace.publication.payload_retention import PayloadRetention
 from thesistrace.research_agent.pagination import ResearchAgentPagination
 from thesistrace.research_authoring import ResearchAuthoringService
+from thesistrace.research_authoring.batches import ResearchBatches
 from thesistrace.research_authoring.catalog import ResearchCatalog
 from thesistrace.research_authoring.experiments import ResearchExperiments
 from thesistrace.research_authoring.plans import ResearchPlans
@@ -174,6 +175,7 @@ def core_environment_is_configured(
 class CoreRuntime:
     catalog: ResearchCatalog
     plans: ResearchPlans
+    batches: ResearchBatches
     experiments: ResearchExperiments
     results: ResearchResults
     pagination: ResearchAgentPagination
@@ -323,13 +325,14 @@ def _open_runtime(
         results = ResearchResults(research_runs, publication, pagination,
                                   PayloadRetention(database, publication))
         plans = ResearchPlans(dataset_admission, research_runs.find_definition, results.account)
+        pages = ListSnapshots(database, pagination)
+        experiments = ResearchExperiments(research_runs, plans, pages)
         yield CoreRuntime(
             pagination=pagination,
             catalog=ResearchCatalog(dataset_admission, pagination),
             plans=plans,
-            experiments=ResearchExperiments(
-                research_runs, plans, ListSnapshots(database, pagination)
-            ),
+            experiments=experiments,
+            batches=ResearchBatches(research_batches, experiments, research_runs, database, pages),
             results=results,
             database=database,
             data_overview=data_overview,

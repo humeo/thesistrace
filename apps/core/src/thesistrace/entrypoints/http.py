@@ -97,6 +97,14 @@ from thesistrace.research_agent import (
     ResearchAgentProductionSettings,
     create_research_agent_http_transport,
 )
+from thesistrace.research_authoring.batches import (
+    BatchCancel,
+    BatchCancelReceipt,
+    BatchCommand,
+    BatchDetail,
+    BatchListQuery,
+    BatchReceipt,
+)
 from thesistrace.research_authoring.catalog import CatalogPage, CatalogQuery
 from thesistrace.research_authoring.experiments import (
     ExperimentCommand,
@@ -110,17 +118,8 @@ from thesistrace.research_authoring.reference_models import (
     AuthoringReferenceQuery,
 )
 from thesistrace.research_batch import (
-    ResearchBatchAdmissionCommand,
-    ResearchBatchAdmissionConflict,
     ResearchBatchAdmissionIssue,
-    ResearchBatchAdmissionRejected,
-    ResearchBatchAdmissionRejection,
     ResearchBatchCancelCommand,
-    ResearchBatchCancelConflict,
-    ResearchBatchDetail,
-    ResearchBatchInvalidCursor,
-    ResearchBatchList,
-    ResearchBatchTemporarilyUnavailable,
 )
 from thesistrace.research_contract import input_field_names
 from thesistrace.research_errors import (
@@ -396,7 +395,7 @@ def create_app(
                         alpha_language=alpha_language,
                         research_authoring=runtime.research_authoring,
                         research_runs=runtime.research_runs,
-                        research_batches=runtime.research_batches,
+                        research_batches=runtime.batches,
                         daily_tracks=runtime.daily_tracks,
                     )
                     async with research_agent_transport.session_manager.run():
@@ -565,6 +564,10 @@ def create_app(
             "/api/experiments": "list_experiments" if request.method == "GET" else "run_experiment",
         }
         tool = research_tools.get(request.url.path)
+        if request.url.path == "/api/research-batches":
+            tool = "submit_research_batch" if request.method == "POST" else "list_research_batches"
+        if request.url.path.startswith("/api/research-batches/"):
+            tool = "cancel_research_batch" if request.method == "POST" else "get_research_batch"
         if request.url.path.startswith("/api/experiments/"):
             tool = "cancel_experiment" if request.method == "POST" else "get_experiment"
         if request.url.path.startswith("/api/evidence/"):
@@ -585,14 +588,6 @@ def create_app(
             return JSONResponse(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 content={"code": "OPERATOR_REQUEST_INVALID"},
-            )
-        if request.method == "POST" and request.url.path == "/api/research-batches":
-            rejection = ResearchBatchAdmissionRejection(
-                issues=_batch_admission_validation_issues(error)
-            )
-            return JSONResponse(
-                status_code=422,
-                content=rejection.model_dump(mode="json"),
             )
         return await request_validation_exception_handler(request, error)
 
@@ -1103,88 +1098,55 @@ def create_app(
 
     @app.post(
         "/api/research-batches",
-        response_model=ResearchBatchDetail,
-        status_code=status.HTTP_202_ACCEPTED,
+        status_code=202,
+        response_model=BatchReceipt,
+        responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 429, 503)},
     )
-    def admit_research_batch(
-        request: Request,
-        command: ResearchBatchAdmissionCommand,
-    ) -> ResearchBatchDetail | JSONResponse:
-        try:
-            return _runtime(request).research_batches.admit(_researcher_id(request), command)
-        except ResearchBatchAdmissionConflict as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        except ResearchBatchAdmissionRejected as error:
-            rejection = ResearchBatchAdmissionRejection(issues=error.issues)
-            return JSONResponse(
-                status_code=422,
-                content=rejection.model_dump(mode="json"),
-            )
-        except ResearchBatchTemporarilyUnavailable as error:
-            raise HTTPException(
-                status_code=503,
-                detail="Research Batch admission is temporarily unavailable",
-                headers={"Retry-After": "1"},
-            ) from error
-
-    @app.get("/api/research-batches", response_model=ResearchBatchList)
-    def list_research_batches(
-        request: Request,
-        cursor: str | None = None,
-        limit: int = Query(default=50, ge=1, le=50),
-        active_only: bool = False,
-    ) -> ResearchBatchList:
-        try:
-            return _runtime(request).research_batches.list(
-                _researcher_id(request), cursor=cursor, limit=limit, active_only=active_only
-            )
-        except ResearchBatchInvalidCursor as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
-        except ResearchBatchTemporarilyUnavailable as error:
-            raise HTTPException(
-                status_code=503,
-                detail="Research Batch listing is temporarily unavailable",
-            ) from error
+    def submit_batch(request: Request, command: BatchCommand, actor: SessionActor):
+        return _runtime(request).batches.submit(actor, command)
 
     @app.get(
-        "/api/research-batches/{batch_id}",
-        response_model=ResearchBatchDetail,
+        "/api/research-batches",
+        response_model=ExperimentPage,
+        responses={code: {"model": ErrorResponse} for code in (403, 410, 413, 422, 503)},
     )
-    def get_research_batch(request: Request, batch_id: str) -> ResearchBatchDetail:
+    def list_batches(
+        request: Request,
+        actor: SessionActor,
+        filters: str | None = None,
+        limit: int = 20,
+        cursor: str | None = None,
+    ):
+        args = list_query_arguments(request, None, limit, cursor, filters=filters)
+        if "select" in request.query_params:
+            raise ResearchOperationError("INVALID_INPUT","Unknown batch list parameter")
         try:
-            batch = _runtime(request).research_batches.get(_researcher_id(request), batch_id)
-        except ResearchBatchTemporarilyUnavailable as error:
-            raise HTTPException(
-                status_code=503,
-                detail="Research Batch lookup is temporarily unavailable",
-            ) from error
-        if batch is None:
-            raise HTTPException(status_code=404, detail="Research Batch not found")
-        return batch
+            query = BatchListQuery.model_validate(args)
+        except ValidationError as error:
+            raise ResearchOperationError("INVALID_INPUT", "Invalid batch filter") from error
+        return _runtime(request).batches.list(actor,query)
+
+    @app.get(
+        "/api/research-batches/{id}",
+        response_model=BatchDetail,
+        responses={code: {"model": ErrorResponse} for code in (403, 404, 422, 503)},
+    )
+    def batch_detail(request: Request, id: ResourceId, actor: SessionActor):
+        if request.query_params:
+            raise ResearchOperationError("INVALID_INPUT", "Unknown batch detail parameter")
+        return _runtime(request).batches.get(actor,id)
 
     @app.post(
-        "/api/research-batches/{batch_id}/cancel",
-        response_model=ResearchBatchDetail,
+        "/api/research-batches/{id}/cancel",
+        response_model=BatchCancelReceipt,
+        responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 503)},
     )
-    def cancel_research_batch(
-        request: Request,
-        batch_id: str,
-        command: ResearchBatchCancelCommand,
-    ) -> ResearchBatchDetail:
-        try:
-            batch = _runtime(request).research_batches.cancel(
-                _researcher_id(request), batch_id, command
-            )
-        except ResearchBatchCancelConflict as error:
-            raise HTTPException(status_code=409, detail={"code": error.code}) from error
-        except ResearchBatchTemporarilyUnavailable as error:
-            raise HTTPException(
-                status_code=503,
-                detail="Research Batch cancellation is temporarily unavailable",
-            ) from error
-        if batch is None:
-            raise HTTPException(status_code=404, detail="Research Batch not found")
-        return batch
+    def cancel_batch(
+        request: Request, id: ResourceId, command: ResearchBatchCancelCommand, actor: SessionActor
+    ):
+        return _runtime(request).batches.cancel(
+            actor, BatchCancel(id=id, request_id=command.request_id)
+        )
 
     @app.post("/api/research/diagnostics", response_model=ResearchSpecDiagnostics)
     def diagnose_research_spec(request: Request, spec: ResearchSpec) -> ResearchSpecDiagnostics:

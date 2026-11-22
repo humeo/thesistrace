@@ -1960,6 +1960,26 @@ class MountedGenerationStore:
                     cardinalities.append(int(value[_UNIVERSE_NAMES.index(universe) + 1]))
         return max(cardinalities, default=0)
 
+    def asset_in_universe(self, manifest, universe, asset, sessions):
+        if not sessions:
+            return True
+        root = self._read_family_generation_root(manifest)
+        spec, reference = self._family_table_reference(
+            root,
+            "equity.liquidity_universe",
+            "liquidity_universes",
+        )
+        table = self._open_table_sessions_columnar(
+            spec,
+            reference,
+            selected_sessions=sessions,
+            columns={"session", "universe", "instrument_ids", "status"},
+        )
+        rows = table.filter(pc.equal(table["universe"], universe)).to_pylist()
+        return {row["session"] for row in rows} == sessions and all(
+            row["status"] == "available" and asset in row["instrument_ids"] for row in rows
+        )
+
     def universe_member_union_cardinalities(
         self,
         manifest_sha256: str,

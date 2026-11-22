@@ -49,6 +49,7 @@ class DatasetAdmissionSnapshot:
 
     publication_ref: str | None = None
     first_trade: Callable[[str, str], str | None] | None = None
+    asset_in_universe: Callable[[str, str, set[str]], bool] | None = None
     position_closes: Callable[[str, set[str]], dict] | None = None
     benchmark_closes: Callable[[str, str], dict[str, str]] | None = None
 
@@ -155,6 +156,9 @@ class DatasetAdmissionService:
 
         return DatasetAdmissionSnapshot(
             benchmark_closes=benchmark_closes,
+            asset_in_universe=lambda universe, asset, sessions: self._generations.asset_in_universe(
+                generation, universe, asset, sessions
+            ),
             position_closes=lambda session, assets: self._generations.position_closes(
                 generation, session, assets
             ),

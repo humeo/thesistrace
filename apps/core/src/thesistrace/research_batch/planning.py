@@ -82,7 +82,6 @@ def validate_research_batch_capacity(
         or value.requested_start_date != first.requested_start_date
         or value.requested_end_date != first.requested_end_date
         or value.universe != first.universe
-        or (batch_kind != "independent_strategies" and value.neutralization != first.neutralization)
         for value in inputs[1:]
     ):
         raise ValueError("Research Batch child scope is inconsistent")
@@ -98,7 +97,7 @@ def validate_research_batch_capacity(
     if not research_sessions:
         raise ValueError("Research Batch plan has no Research Sessions")
     context_session_count = max(
-        _MAX_PENDING_ALPHA_SESSIONS,
+        max(value.factor_labels.lookahead for value in inputs),
         max(value.expression_admission.effective_lookback for value in inputs),
         2,
     )
@@ -143,10 +142,13 @@ def validate_research_batch_capacity(
     maximum_daily_universe_cardinality = max(
         value.data_admission.universe_instrument_count for value in inputs
     )
-    pending_alpha_session_count = min(_MAX_PENDING_ALPHA_SESSIONS, len(research_sessions))
+    pending_alpha_session_count = min(
+        max(v.factor_labels.lookahead for v in inputs), len(research_sessions)
+    )
     strategy_holdings = (
         [] if batch_kind == "factor_evaluation" else [
             value.data_admission.universe_instrument_count if value.programs
+            else value.strategy["config"]["policy"].get("k",1) if value.strategy["kind"]=="policy"
             else int(value.strategy["holdings_count"]) for value in inputs if value.strategy
         ]
     )
@@ -170,10 +172,16 @@ def validate_research_batch_capacity(
                 maximum_universe_cardinality=maximum_execution_cardinality,
                 effective_lookback=value.expression_admission.effective_lookback,
                 execution_memory_bytes=execution_memory_bytes,
-                decision_mode=("factor_evaluation" if batch_kind == "factor_evaluation"
-                               else value.strategy["kind"]),
-                python_program_count=(0 if batch_kind == "factor_evaluation"
-                                      else len(value.programs)),
+                decision_mode=(
+                    "factor_evaluation"
+                    if batch_kind == "factor_evaluation"
+                    else "framework"
+                    if value.strategy["kind"] == "policy"
+                    else value.strategy["kind"]
+                ),
+                python_program_count=(
+                    0 if batch_kind == "factor_evaluation" else len(value.programs)
+                ),
             )
             for value in inputs
         )

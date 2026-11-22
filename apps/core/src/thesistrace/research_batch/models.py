@@ -256,6 +256,7 @@ class ResearchBatchScope(BaseModel):
 
 class ResearchBatchStorageScope(ResearchBatchScope):
     data_generation_id: str
+    research_scope: dict | None = None
 
 
 class ResearchBatchItemSummary(BaseModel):

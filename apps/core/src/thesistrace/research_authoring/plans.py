@@ -256,7 +256,7 @@ def _draft(plan, snapshot, entries, resolve_signal) -> CompiledResearch:
     return CompiledResearch(PlanValidation(DraftValidation()))
 
 
-def _signal_locations(task: dict):
+def signal_locations(task: dict):
     if task["kind"] == "factor_evaluation":
         yield "subject", task, "signal", "/plan/task/signal"
         return
@@ -362,7 +362,7 @@ class ResearchPlans:
         fields = set()
         universes = set()
         warmup = 0
-        for name, parent, key, path in _signal_locations(task):
+        for name, parent, key, path in signal_locations(task):
             signal = self._resolve(actor, "signal", parent[key])
             requirements = _check_formula(signal, path, snapshot, run.get("period"))
             warmup = max(warmup, requirements.effective_lookback)

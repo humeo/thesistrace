@@ -46,17 +46,13 @@ from thesistrace.data.models import DataOverview
 from thesistrace.data.overview import DatasetOverviewTemporarilyUnavailable
 from thesistrace.research_agent.models import (
     CancelExperimentInput,
-    CancelResearchBatchInput,
-    CancelResearchBatchOutcome,
     DiagnoseAlphaFormulaInput,
     DiagnoseResearchSpecInput,
     FormulaSource,
     GetDailyTrackInput,
-    GetResearchBatchInput,
     GetResearchContextInput,
     GetResearchRunInput,
     ListDailyTracksInput,
-    ListResearchBatchesInput,
     ListResearchRunsInput,
     RefreshDailyTrackInput,
     RefreshDailyTrackOutcome,
@@ -73,9 +69,6 @@ from thesistrace.research_agent.models import (
     StartDailyTrackOutcome,
     StopDailyTrackInput,
     StopDailyTrackOutcome,
-    SubmitResearchBatchAccepted,
-    SubmitResearchBatchOutcome,
-    SubmitResearchBatchRejected,
     SubmitResearchRunAccepted,
     SubmitResearchRunOutcome,
     SubmitResearchRunRejected,
@@ -91,6 +84,16 @@ from thesistrace.research_agent.result_pages import (
 )
 from thesistrace.research_agent.safe_context import safe_tool_call_context
 from thesistrace.research_agent.validation import input_issues
+from thesistrace.research_authoring.batches import (
+    BatchCancel,
+    BatchCancelReceipt,
+    BatchCommand,
+    BatchDetail,
+    BatchListQuery,
+    BatchQuery,
+    BatchReceipt,
+    ResearchBatches,
+)
 from thesistrace.research_authoring.catalog import (
     CatalogPage,
     CatalogQuery,
@@ -112,17 +115,11 @@ from thesistrace.research_authoring.reference_models import (
     AuthoringTopic,
 )
 from thesistrace.research_batch import (
-    ResearchBatchAdmissionAccepted,
     ResearchBatchAdmissionCommand,
-    ResearchBatchAdmissionConflict,
     ResearchBatchAdmissionOutcome,
     ResearchBatchCancelCommand,
-    ResearchBatchCancelIdempotencyConflict,
-    ResearchBatchCancelStateConflict,
-    ResearchBatchInvalidCursor,
     ResearchBatchList,
     ResearchBatchPollingDetail,
-    ResearchBatchTemporarilyUnavailable,
 )
 from thesistrace.research_batch import (
     ResearchBatchCancelOutcome as DomainResearchBatchCancelOutcome,
@@ -315,7 +312,7 @@ class ResearchAgentModules:
     alpha_language: AlphaAuthoringLanguage
     research_authoring: ResearchAuthoringReader
     research_runs: ResearchRunReader
-    research_batches: ResearchBatchReader
+    research_batches: ResearchBatches
     daily_tracks: DailyTrackReader
 
 
@@ -413,10 +410,18 @@ DESTRUCTIVE_TOOL_ANNOTATIONS = ToolAnnotations(
 )
 
 PUBLIC_RESEARCH_TOOLS = {
-    "run_experiment", "get_experiment", "list_experiments", "cancel_experiment",
-    "lookup_catalog", "validate_plan",
+    "run_experiment",
+    "get_experiment",
+    "list_experiments",
+    "cancel_experiment",
+    "lookup_catalog",
+    "validate_plan",
     "read_result",
     "read_evidence",
+    "submit_research_batch",
+    "list_research_batches",
+    "get_research_batch",
+    "cancel_research_batch",
 }
 
 RESEARCH_AGENT_TOOL_NAMES = frozenset(
@@ -770,8 +775,7 @@ class ResearchAgentCapabilityRegistry:
                     "requires research:read and returns no child Results."
                 ),
                 required_scope=ResearchAgentScope.RESEARCH_READ,
-                input_model=ListResearchBatchesInput,
-                output_model=ResearchBatchList,
+                input_model=BatchListQuery, output_model=ExperimentPage,
                 annotations=READ_ONLY_TOOL_ANNOTATIONS,
                 handler=self.list_research_batches,
             ),
@@ -783,8 +787,7 @@ class ResearchAgentCapabilityRegistry:
                     "returns retry_after_seconds while work remains active."
                 ),
                 required_scope=ResearchAgentScope.RESEARCH_READ,
-                input_model=GetResearchBatchInput,
-                output_model=ResearchBatchPollingDetail,
+                input_model=BatchQuery, output_model=BatchDetail,
                 annotations=READ_ONLY_TOOL_ANNOTATIONS,
                 handler=self.get_research_batch,
             ),
@@ -797,8 +800,7 @@ class ResearchAgentCapabilityRegistry:
                     "retry_after_seconds until terminal cancelled."
                 ),
                 required_scope=ResearchAgentScope.RESEARCH_CANCEL,
-                input_model=CancelResearchBatchInput,
-                output_model=CancelResearchBatchOutcome,
+                input_model=BatchCancel, output_model=BatchCancelReceipt,
                 annotations=DESTRUCTIVE_TOOL_ANNOTATIONS,
                 handler=self.cancel_research_batch,
             ),
@@ -817,8 +819,7 @@ class ResearchAgentCapabilityRegistry:
                     "get_research_batch using retry_after_seconds until terminal."
                 ),
                 required_scope=ResearchAgentScope.RESEARCH_EXECUTE,
-                input_model=ResearchBatchAdmissionCommand,
-                output_model=SubmitResearchBatchOutcome,
+                input_model=BatchCommand, output_model=BatchReceipt,
                 annotations=EFFECTFUL_TOOL_ANNOTATIONS,
                 handler=self.submit_research_batch,
             ),
@@ -1407,89 +1408,17 @@ class ResearchAgentCapabilityRegistry:
             raise ResearchAgentExpectedFailure(ResearchAgentErrorCode.NOT_FOUND)
         return outcome
 
-    def list_research_batches(
-        self,
-        cursor: str | None = None,
-        limit: int = 20,
-    ) -> ResearchBatchList:
-        self._require(ResearchAgentScope.RESEARCH_READ)
-        try:
-            return self._modules.research_batches.list(
-                self._authority.researcher_id,
-                cursor=cursor,
-                limit=limit,
-            )
-        except ResearchBatchInvalidCursor as error:
-            raise ResearchAgentExpectedFailure(ResearchAgentErrorCode.INVALID_INPUT) from error
-        except ResearchBatchTemporarilyUnavailable as error:
-            raise _temporarily_unavailable() from error
+    def list_research_batches(self, **params):
+        return self._modules.research_batches.list(self._authority, BatchListQuery(**params))
 
-    def get_research_batch(self, batch_id: str) -> ResearchBatchPollingDetail:
-        self._require(ResearchAgentScope.RESEARCH_READ)
-        try:
-            batch = self._modules.research_batches.get_polling_detail(
-                self._authority.researcher_id,
-                batch_id,
-            )
-        except ResearchBatchTemporarilyUnavailable as error:
-            raise _temporarily_unavailable() from error
-        if batch is None:
-            raise ResearchAgentExpectedFailure(ResearchAgentErrorCode.NOT_FOUND)
-        return batch
+    def get_research_batch(self, id):
+        return self._modules.research_batches.get(self._authority, id)
 
-    def cancel_research_batch(
-        self,
-        batch_id: str,
-        request_id: str,
-    ) -> CancelResearchBatchOutcome:
-        self._require(ResearchAgentScope.RESEARCH_CANCEL)
-        try:
-            outcome = self._modules.research_batches.cancel_with_outcome(
-                self._authority.researcher_id,
-                batch_id,
-                ResearchBatchCancelCommand(request_id=request_id),
-            )
-        except ResearchBatchCancelIdempotencyConflict as error:
-            raise ResearchAgentExpectedFailure(
-                ResearchAgentErrorCode.IDEMPOTENCY_CONFLICT
-            ) from error
-        except ResearchBatchCancelStateConflict as error:
-            raise ResearchAgentExpectedFailure(ResearchAgentErrorCode.STATE_CONFLICT) from error
-        except ResearchBatchTemporarilyUnavailable as error:
-            raise _temporarily_unavailable() from error
-        if outcome is None:
-            raise ResearchAgentExpectedFailure(ResearchAgentErrorCode.NOT_FOUND)
-        return CancelResearchBatchOutcome(
-            batch_id=outcome.batch.id, status=outcome.batch.status,
-            replayed=outcome.replayed,
-            retry_after_seconds=outcome.retry_after_seconds,
-        )
+    def cancel_research_batch(self, **params):
+        return self._modules.research_batches.cancel(self._authority, BatchCancel(**params))
 
-    def submit_research_batch(self, **command_fields: object) -> BaseModel:
-        self._require(ResearchAgentScope.RESEARCH_EXECUTE)
-        command = TypeAdapter(ResearchBatchAdmissionCommand).validate_python(command_fields)
-        try:
-            outcome = self._modules.research_batches.admit_with_outcome(
-                self._authority.researcher_id,
-                command,
-            )
-        except ResearchBatchAdmissionConflict as error:
-            raise ResearchAgentExpectedFailure(
-                ResearchAgentErrorCode.IDEMPOTENCY_CONFLICT
-            ) from error
-        except ResearchBatchTemporarilyUnavailable as error:
-            raise _temporarily_unavailable() from error
-        if isinstance(outcome, ResearchBatchAdmissionAccepted):
-            return SubmitResearchBatchAccepted(
-                batch_id=outcome.batch.id,
-                status=outcome.batch.status,
-                replayed=outcome.replayed,
-                retry_after_seconds=outcome.retry_after_seconds,
-            )
-        return SubmitResearchBatchRejected(
-            issues=outcome.issues,
-            replayed=outcome.replayed,
-        )
+    def submit_research_batch(self, **params):
+        return self._modules.research_batches.submit(self._authority, BatchCommand(**params))
 
     def submit_research_run(self, **command_fields: object) -> BaseModel:
         self._require(ResearchAgentScope.RESEARCH_EXECUTE)

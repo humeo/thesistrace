@@ -476,8 +476,8 @@ class ResearchBatchService:
                         "item_common_input_chunk_succeeded",
                         "item_strategy_chunk_succeeded",
                     }:
-                        if message.get("status") == "item_strategy_chunk_succeeded":
-                            self._stage_strategy_partition(claim, message)
+                        if message.get("strategy_partition") is not None:
+                            self._stage_strategy_partition(claim, message, evidence[ordinal])
                         evidence[ordinal].append_batch_chunk(
                             message, self._publication,
                             staging_authority=lambda: self._authorize_claim_staging(claim),
@@ -725,7 +725,7 @@ class ResearchBatchService:
         command: ResearchBatchAdmissionCommand,
     ) -> ResearchBatchAdmissionOutcome:
         fingerprint = _admission_fingerprint(command)
-        replay = self._locked_receipt(researcher_id, command.request_id, fingerprint)
+        replay = self.admission_receipt(researcher_id, command.request_id, fingerprint)
         if replay is not None:
             return replay
 
@@ -749,6 +749,18 @@ class ResearchBatchService:
         if issues:
             raise ResearchBatchAdmissionRejected(_deduplicated_issues(issues))
         _validate_duplicate_computation(command, prepared)
+        return self.admit_prepared(
+            researcher_id,
+            command,
+            fingerprint,
+            dataset,
+            [key for key, _ in child_commands],
+            prepared,
+        )
+
+    def admit_prepared(
+        self, researcher_id, command, fingerprint, dataset, keys, prepared, *, research_scope=None
+    ):
         assert dataset is not None
         try:
             capacity = validate_research_batch_capacity(
@@ -783,7 +795,7 @@ class ResearchBatchService:
         ]
 
         batch_id = f"batch_{uuid4().hex[:20]}"
-        scope = _scope(prepared)
+        scope = _scope(prepared).model_copy(update={"research_scope": research_scope})
         with self._database.transaction() as transaction:
             _lock_admission(transaction, researcher_id, command.request_id)
             if _cancel_receipt_exists(transaction, researcher_id, command.request_id):
@@ -824,8 +836,8 @@ class ResearchBatchService:
                 ),
             ).fetchone()
             assert batch_row is not None
-            for ordinal, ((item_key, _), child) in enumerate(
-                zip(child_commands, prepared, strict=True),
+            for ordinal, (item_key, child) in enumerate(
+                zip(keys, prepared, strict=True),
                 start=1,
             ):
                 self._research_runs.admit_prepared_child_in_transaction(
@@ -2540,6 +2552,7 @@ class ResearchBatchService:
         self,
         claim: _ResearchBatchClaim,
         message: Mapping[str, object],
+        evidence: ResultEvidence,
     ) -> None:
         item_ordinal = message.get("item_ordinal")
         descriptor = message.get("strategy_partition")
@@ -2574,6 +2587,8 @@ class ResearchBatchService:
         )
         if path_value != str(expected_path) or not expected_path.is_file():
             raise RuntimeError("Strategy output partition evidence is invalid")
+        sessions = evidence.scope.batch_sessions(chunk_ordinal)
+        evidence.observe_closes(expected_path, evidence.scope.valuation_sessions(sessions))
         staged = self._publication.stage_file(
             expected_path,
             media_type="application/vnd.apache.parquet",
@@ -3723,7 +3738,7 @@ class ResearchBatchService:
             still_referenced=False,
         )
 
-    def _locked_receipt(
+    def admission_receipt(
         self,
         researcher_id: UUID,
         request_id: str,
@@ -4109,7 +4124,7 @@ def _summary_from_row(row: Mapping[str, object]) -> ResearchBatchSummary:
 def _public_scope(value: object) -> ResearchBatchScope:
     stored = ResearchBatchStorageScope.model_validate(value)
     return ResearchBatchScope.model_validate(
-        stored.model_dump(exclude={"data_generation_id"})
+        stored.model_dump(exclude={"data_generation_id", "research_scope"})
     )
 
 

@@ -26,6 +26,10 @@ def install_public_research_schemas(app: FastAPI) -> None:
         document = original()
         components = document["components"]["schemas"]
         for tool, path, method, status in (
+            ("submit_research_batch", "/api/research-batches", "post", "202"),
+            ("get_research_batch", "/api/research-batches/{id}", "get", "200"),
+            ("list_research_batches", "/api/research-batches", "get", "200"),
+            ("cancel_research_batch", "/api/research-batches/{id}/cancel", "post", "200"),
             ("list_experiments", "/api/experiments", "get", "200"),
             ("run_experiment", "/api/experiments", "post", "202"),
             ("read_evidence", "/api/evidence/{ref}", "get", "200"),
@@ -48,12 +52,13 @@ def install_public_research_schemas(app: FastAPI) -> None:
                     response["content"]["application/json"]["schema"] = _component_refs(
                         success if code == status else failure
                     )
-            if tool in {"validate_plan", "run_experiment"}:
+            if tool in {"validate_plan", "run_experiment", "submit_research_batch"}:
                 operation["requestBody"]["content"]["application/json"]["schema"] = _component_refs(
                     arguments
                 )
-            if tool == "list_experiments":
-                fields = arguments["$defs"]["ListExperimentsInput"]["properties"]
+            if tool in {"list_experiments", "list_research_batches"}:
+                key = "ListExperimentsInput" if tool == "list_experiments" else "ListBatchesInput"
+                fields = arguments["$defs"][key]["properties"]
                 for param in operation["parameters"]:
                     field = param["name"]
                     schema = _component_refs(fields[field])

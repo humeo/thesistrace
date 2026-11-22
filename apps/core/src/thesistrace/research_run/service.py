@@ -740,7 +740,7 @@ class ResearchRunService:
                 """
                 UPDATE research_runs.runs
                 SET status = 'succeeded', result_manifest_sha256 = %s,
-                    result_provenance = %s, key_metrics = %s,
+                    result_provenance = %s, key_metrics = %s, report_metrics = %s,
                     failure_reason = NULL, updated_at = now()
                 WHERE researcher_id = %s AND id = %s AND status = 'running'
                   AND execution_owner = 'research_batch' AND execution_fence = %s
@@ -749,6 +749,11 @@ class ResearchRunService:
                     published.manifest_sha256,
                     Jsonb(provenance),
                     Jsonb(key_metrics.model_dump(mode="json")),
+                    Jsonb(
+                        published_metric_values(payloads["research_report"].value)
+                        if "research_report" in payloads
+                        else []
+                    ),
                     claim.researcher_id,
                     claim.run_id,
                     claim.fence,
@@ -895,7 +900,7 @@ class ResearchRunService:
                 """
                 UPDATE research_runs.runs
                 SET status = 'succeeded', result_manifest_sha256 = %s,
-                    result_provenance = %s, key_metrics = %s,
+                    result_provenance = %s, key_metrics = %s, report_metrics = %s,
                     failure_reason = NULL, updated_at = now()
                 WHERE researcher_id = %s AND id = %s AND status = 'running'
                   AND execution_owner = 'research_batch' AND execution_fence = %s
@@ -904,6 +909,11 @@ class ResearchRunService:
                     published.manifest_sha256,
                     Jsonb(provenance),
                     Jsonb(key_metrics.model_dump(mode="json")),
+                    Jsonb(
+                        published_metric_values(payloads["research_report"].value)
+                        if "research_report" in payloads
+                        else []
+                    ),
                     claim.researcher_id,
                     claim.run_id,
                     claim.fence,
@@ -2448,9 +2458,9 @@ class ResearchRunService:
     def published_experiment(self, owner: UUID, ref: str):
         with self._database.transaction() as tx:
             return tx.execute(
-                "SELECT run.id, run.immutable_input, run.result_provenance, attempt.finished_at "
-                "AS published_at FROM research_runs.runs run JOIN research_runs.attempts attempt "
-                "ON attempt.run_id=run.id AND attempt.status='succeeded' "
+                "SELECT run.id, run.immutable_input, run.result_provenance, manifest.created_at "
+                "AS published_at FROM research_runs.runs run JOIN publication.manifests manifest "
+                "ON manifest.sha256=run.result_manifest_sha256 "
                 "WHERE run.researcher_id=%s AND run.result_manifest_sha256=%s "
                 "AND run.immutable_input ? 'research_plan' AND run.status='succeeded'",
                 (owner, ref),

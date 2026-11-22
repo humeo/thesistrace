@@ -19,6 +19,7 @@ from thesistrace.research_authoring.plans import (
     PlanRequest,
     ResearchPlans,
     definition_ref,
+    signal_locations,
 )
 from thesistrace.research_contract import canonical_json_numbers, validate_tool_input
 from thesistrace.research_errors import BusinessError, Issue, ResearchOperationError, ResourceId
@@ -56,6 +57,15 @@ class ExperimentCommand(BaseModel):
     folder_id: ResourceId = DEFAULT_FOLDER_ID
     hypothesis: str | None = None
     name: str | None = None
+
+    def uses_saved_research(self):
+        if self.derived_from or self.run.get("initial_state", {}).get("kind") == "snapshot":
+            return True
+        if "plan_ref" in self.plan:
+            return True
+        return any(
+            "signal_ref" in parent[key] for _, parent, key, _ in signal_locations(self.plan["task"])
+        )
 
     @model_validator(mode="before")
     @classmethod
@@ -196,7 +206,7 @@ class ResearchExperiments:
                 "TEMPORARILY_UNAVAILABLE", "Experiment receipt is unavailable"
             ) from error
         if previous is not None:
-            if command.run.get("initial_state", {}).get("kind") == "snapshot":
+            if command.uses_saved_research():
                 actor.require(ResearchScope.RESEARCH_READ)
             if previous["outcome"]["outcome"] == "rejected":
                 _refuse_admission(
@@ -206,6 +216,40 @@ class ResearchExperiments:
                 )
             stored = FrozenResearchPlan.model_validate(previous["immutable_input"]["research_plan"])
             return ExperimentReceipt.from_frozen(previous["id"], command.request_id, stored, True)
+        executable, frozen, snapshot = self.prepare_execution(actor, command)
+
+        def prepare():
+            return self._runs.prepare_child_admission(
+                owner,
+                executable,
+                dataset=snapshot,
+                research_plan=frozen,
+            )
+
+        try:
+            outcome = self._runs.admit_with_outcome(
+                owner,
+                executable,
+                prepare=prepare,
+                request_fingerprint=fingerprint,
+            )
+        except ResearchRunAdmissionConflict as error:
+            raise ResearchOperationError(
+                "IDEMPOTENCY_CONFLICT", "Request identifies another experiment", path="/request_id"
+            ) from error
+        except ResearchRunTemporarilyUnavailable as error:
+            raise ResearchOperationError(
+                "TEMPORARILY_UNAVAILABLE", "Experiment admission is unavailable"
+            ) from error
+        if isinstance(outcome, ResearchRunAdmissionRejectedOutcome):
+            _refuse_admission(outcome)
+        return ExperimentReceipt.from_frozen(
+            outcome.run.id, command.request_id, frozen, outcome.replayed
+        )
+
+    def prepare_execution(self, actor, command, *, scope_universe=None):
+        """Resolve a member with the same compiler used for an individual experiment."""
+        owner = actor.researcher_id
         compilation = self._plans.compile(
             actor,
             PlanRequest(
@@ -283,7 +327,7 @@ class ResearchExperiments:
                 inputs = compilation.program_input
             else:
                 selection = frozen.resolved_signals.get("selection")
-                signal_input = {"universe": "top3000"}
+                signal_input = {"universe": scope_universe or "top3000"}
                 if selection is not None:
                     signal = selection["definition"]
                     signal_input = {
@@ -297,43 +341,19 @@ class ResearchExperiments:
                 context={"settled_assets": portfolio is not None},
             )
 
-        def prepare():
-            if command.derived_from:
-                origin = command.derived_from
-                if (
-                    origin["kind"] != "experiment"
-                    or self._runs.experiment_row(
-                        owner,
-                        origin["experiment_id"],
-                    )
-                    is None
-                ):
-                    raise ResearchOperationError("NOT_FOUND", "The research origin was not found")
-                actor.require(ResearchScope.RESEARCH_READ)
-            return self._runs.prepare_child_admission(
-                owner, executable, dataset=compilation.snapshot, research_plan=frozen,
-            )
-
-        try:
-            outcome = self._runs.admit_with_outcome(
-                owner,
-                executable,
-                prepare=prepare,
-                request_fingerprint=fingerprint,
-            )
-        except ResearchRunAdmissionConflict as error:
-            raise ResearchOperationError(
-                "IDEMPOTENCY_CONFLICT", "Request identifies another experiment", path="/request_id"
-            ) from error
-        except ResearchRunTemporarilyUnavailable as error:
-            raise ResearchOperationError(
-                "TEMPORARILY_UNAVAILABLE", "Experiment admission is unavailable"
-            ) from error
-        if isinstance(outcome, ResearchRunAdmissionRejectedOutcome):
-            _refuse_admission(outcome)
-        return ExperimentReceipt.from_frozen(
-            outcome.run.id, command.request_id, frozen, outcome.replayed
-        )
+        if command.derived_from:
+            origin = command.derived_from
+            if (
+                origin["kind"] != "experiment"
+                or self._runs.experiment_row(
+                    owner,
+                    origin["experiment_id"],
+                )
+                is None
+            ):
+                raise ResearchOperationError("NOT_FOUND", "The research origin was not found")
+            actor.require(ResearchScope.RESEARCH_READ)
+        return executable, frozen, compilation.snapshot
 
     def get(self, actor: ResearchActor, query: ExperimentQuery) -> ExperimentDetail:
         try:

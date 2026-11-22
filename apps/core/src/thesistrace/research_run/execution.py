@@ -560,15 +560,7 @@ def _calculate_chunks(
         samples = SpoolRows.spool() if immutable_input.collect_factor_samples else None
         final_values: dict[str, object] | None = None
         if research_sessions:
-            fact_instrument_ids = _continuation_instrument_ids(continuation)
-            if (not continuation.get("strategy_state")
-                    and "starting_portfolio" in immutable_input.execution_terms):
-                assets = immutable_input.execution_terms["starting_portfolio"]["positions"]
-                fact_instrument_ids |= assets.keys()
-            if immutable_input.strategy and immutable_input.strategy["kind"] == "policy":
-                policy = immutable_input.strategy["config"]["policy"]
-                if policy["kind"] == "buy_notional":
-                    fact_instrument_ids = fact_instrument_ids | {"equity:" + policy["asset"]}
+            fact_instrument_ids = execution_instruments(immutable_input, continuation)
             first_research_index = calendar.index(research_sessions[0])
             context_session_count = max(
                 immutable_input.expression_admission.effective_lookback,
@@ -593,7 +585,7 @@ def _calculate_chunks(
             data_read_seconds = monotonic() - data_read_started
             calculation_started = monotonic()
             input_started = monotonic()
-            run_input = _kernel_input(
+            run_input = kernel_input(
                 immutable_input,
                 research_data,
                 research_start_session=start_session,
@@ -675,6 +667,21 @@ def _calculate_chunks(
                 "reused_checkpoint": False,
             },
         }
+
+
+def execution_instruments(immutable_input, continuation):
+    fact_instrument_ids = _continuation_instrument_ids(continuation)
+    if (
+        not continuation.get("strategy_state")
+        and "starting_portfolio" in immutable_input.execution_terms
+    ):
+        assets = immutable_input.execution_terms["starting_portfolio"]["positions"]
+        fact_instrument_ids |= assets.keys()
+    if immutable_input.strategy and immutable_input.strategy["kind"] == "policy":
+        policy = immutable_input.strategy["config"]["policy"]
+        if policy["kind"] == "buy_notional":
+            fact_instrument_ids = fact_instrument_ids | {"equity:" + policy["asset"]}
+    return fact_instrument_ids
 
 
 def _continuation_instrument_ids(
@@ -767,7 +774,7 @@ def _selected_research_period(
     return selected[0], selected[-1]
 
 
-def _kernel_input(
+def kernel_input(
     immutable_input: ImmutableRunInput,
     research_data,
     *,
