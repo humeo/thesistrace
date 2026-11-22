@@ -38,10 +38,50 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def _lot_events(day, side, quantities, raw, adjusted, *, take_profit=False):
+    asset = "equity:000001.SZ"
+    return {
+        "strategy_fills": [
+            {
+                "instrument_id": asset,
+                "order_id": "order",
+                "session": day,
+                "side": side,
+                "quantity": quantity,
+                "raw_open": raw,
+                "adjusted_open": adjusted,
+            }
+            for quantity in quantities
+        ],
+        "strategy_adjustments": [],
+        "strategy_framework": [
+            {
+                "decision_session": day,
+                "risk_adjustment": {
+                    "observations": [
+                        {"reason": "take_profit", "instrument_id": asset, "cycle_ended": False}
+                    ]
+                },
+            }
+        ]
+        if take_profit
+        else [],
+    }
+
+
 def test_migration_verifies_signed_lot_at_the_original_precision():
     from copy import deepcopy
 
+    from thesistrace.migrations.archived_lots import FillQuantities
     from thesistrace.migrations.verify_tracking_prefix import verify_terminal_state
+    from thesistrace.research_kernel.numeric import holding_units_after_fill
+
+    proof = FillQuantities(None, builtin_take_profit=False)
+    native = FillQuantities(
+        None, builtin_take_profit=False, units_after_fill=holding_units_after_fill
+    )
+    for book in (proof, native):
+        book.observe(_lot_events("2025-09-02", "buy", [300], "10", "28"))
 
     # 300 shares bought at a raw price of 10 and adjusted price of 28. Both have NAV 3000.
     old = {
@@ -60,8 +100,12 @@ def test_migration_verifies_signed_lot_at_the_original_precision():
     current = deepcopy(old)
     units = "10714285714285714285714285714285714285714285714285714285714285714286e-65"
     current["positions"][0]["adjusted_units"] = units
-    verify_terminal_state(current, old, builtin_take_profit=False)
+    verify_terminal_state(current, old, proof, native)
     assert current["positions"][0]["adjusted_units"] == units
+    incorrect_replay = deepcopy(current)
+    incorrect_replay["positions"][0]["adjusted_units"] = "1e+1"
+    with pytest.raises(ValueError, match="Published positions differs"):
+        verify_terminal_state(incorrect_replay, old, proof, native)
     for field, value in (
         ("execution_shares", 301),
         ("remaining_acquisition_cost_cny", "3000.01"),
@@ -70,10 +114,88 @@ def test_migration_verifies_signed_lot_at_the_original_precision():
         other = deepcopy(old)
         other["positions"][0][field] = value
         with pytest.raises(ValueError, match="Published positions differs"):
-            verify_terminal_state(current, other, builtin_take_profit=False)
+            verify_terminal_state(current, other, proof, native)
     old["decision_state"]["state"]["contract_checksum"] = "different-memory"
     with pytest.raises(ValueError, match="Published decision_state differs"):
-        verify_terminal_state(current, old, builtin_take_profit=False)
+        verify_terminal_state(current, old, proof, native)
+
+
+def test_signed_lot_uses_the_original_operation_order_for_each_parent_order():
+    from decimal import Decimal
+
+    from thesistrace.migrations.archived_lots import FillQuantities
+    from thesistrace.research_kernel.numeric import canonical_decimal
+
+    asset = "equity:000001.SZ"
+    proof = FillQuantities(None, builtin_take_profit=False)
+    proof.observe(_lot_events("2025-09-01", "buy", [100], "10.01", "12.35802458"))
+    assert proof.position_units(asset, 100) == canonical_decimal(
+        Decimal("81.00000072989011646714170882479343")
+    )
+
+    previous = {
+        "positions": [
+            {"instrument_id": asset, "adjusted_units": "249e+2", "execution_shares": 24900}
+        ],
+        "decision_state": {},
+    }
+    proof = FillQuantities(previous, builtin_take_profit=True)
+    proof.observe(_lot_events("2025-09-02", "buy", [300, 1300], "10", "199.8", take_profit=True))
+    baseline = canonical_decimal(Decimal("24980.08008008008008008008008"))
+    assert proof.position_units(asset, 26500) == baseline
+    proof.observe(_lot_events("2025-09-03", "sell", [100], "10", "199.8", take_profit=True))
+    remaining = canonical_decimal(Decimal("24885.81562694770241940053261"))
+    assert proof.position_units(asset, 26400) == remaining
+    assert proof.cycles[asset] == {
+        "baseline_adjusted_units": baseline,
+        "last_adjusted_units": remaining,
+        "executed_reduction_units": canonical_decimal(Decimal("94.26445313237766067954747")),
+    }
+
+
+def test_verify_each_holding_and_take_profit_cycle_even_when_total_equity_matches():
+    from copy import deepcopy
+
+    from thesistrace.migrations.archived_lots import FillQuantities
+    from thesistrace.migrations.verify_tracking_prefix import verify_terminal_state
+    from thesistrace.research_kernel.numeric import holding_units_after_fill
+
+    source = FillQuantities(None, builtin_take_profit=True)
+    target = FillQuantities(
+        None, builtin_take_profit=True, units_after_fill=holding_units_after_fill
+    )
+    assets = ["equity:A", "equity:B"]
+    for asset in assets:
+        events = _lot_events("2025-09-02", "buy", [100], "10", "10", take_profit=True)
+        events["strategy_fills"][0]["instrument_id"] = asset
+        events["strategy_framework"][0]["risk_adjustment"]["observations"][0]["instrument_id"] = (
+            asset
+        )
+        for book in (source, target):
+            book.observe(events)
+    published = {
+        "session": "2025-09-02",
+        "pending_target": None,
+        "positions": [
+            {"instrument_id": a, "execution_shares": 100, "adjusted_units": "1e+2"} for a in assets
+        ],
+        "decision_state": {
+            "mode": "framework",
+            "module_states": {"risk_management": {"take_profit_cycles": deepcopy(source.cycles)}},
+        },
+    }
+    verify_terminal_state(published, published, source, target)
+    invalid = deepcopy(published)
+    invalid["positions"][0]["adjusted_units"] = "1e+1"
+    invalid["positions"][1]["adjusted_units"] = "19e+1"
+    with pytest.raises(ValueError, match="Published positions differs"):
+        verify_terminal_state(invalid, published, source, target)
+    invalid = deepcopy(published)
+    invalid["decision_state"]["module_states"]["risk_management"]["take_profit_cycles"][assets[0]][
+        "baseline_adjusted_units"
+    ] = "2e+2"
+    with pytest.raises(ValueError, match="Published decision_state differs"):
+        verify_terminal_state(invalid, published, source, target)
 
 
 @pytest.mark.usefixtures("paid_pro_quota")

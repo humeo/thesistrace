@@ -19,6 +19,7 @@ from thesistrace.research_kernel.numeric import (
     MAX_INITIAL_CASH_CNY,
     canonical_decimal,
     holding_quantity_context,
+    holding_units_after_fill,
     require_finite_decimal,
 )
 from thesistrace.research_kernel.serialization import canonical_json_bytes
@@ -1496,12 +1497,14 @@ def execute_order(
         )
     if side == "buy":
         raw_notional = money(Decimal(total_quantity) * execution_price)
-        with holding_quantity_context():
-            added_units = Decimal(total_quantity) * raw_open / adjusted_open
         position = positions.get(instrument_id)
+        units_after_buy = holding_units_after_fill(
+            side, units_before, position.execution_shares if position else 0,
+            total_quantity, raw_open, adjusted_open,
+        )
         if position is None:
             positions[instrument_id] = Position(
-                total_quantity, added_units, adjusted_open, money(raw_notional + total_cost),
+                total_quantity, units_after_buy, adjusted_open, money(raw_notional + total_cost),
                 session, 0, None,
             )
         else:
@@ -1509,8 +1512,7 @@ def execute_order(
                 position.remaining_acquisition_cost_cny + raw_notional + total_cost,
             )
             position.execution_shares += total_quantity
-            with holding_quantity_context():
-                position.adjusted_units += added_units
+            position.adjusted_units = units_after_buy
             position.last_adjusted_price = adjusted_open
         gross_cash = money(gross_cash - raw_notional)
         net_cash = money(net_cash - raw_notional - total_cost)
@@ -1518,12 +1520,10 @@ def execute_order(
         position = positions[instrument_id]
         before_shares = position.execution_shares
         with holding_quantity_context():
-            if total_quantity == before_shares:
-                remaining_units = Decimal(0)
-            else:
-                remaining_units = (
-                    position.adjusted_units * (before_shares - total_quantity) / before_shares
-                )
+            remaining_units = holding_units_after_fill(
+                side, position.adjusted_units, before_shares, total_quantity,
+                raw_open, adjusted_open,
+            )
             removed_units = position.adjusted_units - remaining_units
         with accounting_context():
             settlement = removed_units * adjusted_open * execution_factor

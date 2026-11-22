@@ -1,7 +1,7 @@
 """Verify account boundaries by replaying retained inputs with the target engine."""
 
 from copy import deepcopy
-from decimal import Decimal, localcontext
+from decimal import Decimal
 
 from thesistrace.alpha_language import alpha_language
 from thesistrace.data.admission import DatasetAdmissionService
@@ -14,10 +14,12 @@ from thesistrace.research_authoring.plans import (
     ResearchPlans,
     signal_locations,
 )
-from thesistrace.research_kernel.numeric import ACCOUNTING_CONTEXT, canonical_decimal
+from thesistrace.research_kernel.numeric import holding_units_after_fill
 from thesistrace.research_run.execution import ResearchExecutionRequest
 from thesistrace.research_run.service import ResearchRunService
 from thesistrace.research_run.versions import ResearchReferences
+
+from .archived_lots import FillQuantities
 
 
 def _comparable_boundary(key, value):
@@ -36,22 +38,23 @@ def _comparable_boundary(key, value):
     return copied
 
 
-def verify_terminal_state(replayed, published, *, builtin_take_profit):
-    # 0017 stored adjusted quantities at 34 significant digits. Check the signed value
-    # at its original precision, retaining the replay's guard digits for the next run.
-    def check_quantities(actual, signed, fields):
-        for field in fields:
-            if actual[field] != signed[field]:
-                with localcontext(ACCOUNTING_CONTEXT):
-                    actual[field] = canonical_decimal(+Decimal(actual[field]))
-
+def verify_terminal_state(replayed, published, source_lots, target_lots):
+    # Accept a distinct signed quantity only when we can reproduce it from the original
+    # parent-order arithmetic. The target engine's continuation is never rounded here.
     for key in ("positions", "pending_target", "decision_state"):
         actual = _comparable_boundary(key, replayed[key])
         signed = _comparable_boundary(key, published[key])
         if key == "positions" and len(actual) == len(signed):
+            if len(actual) != len(target_lots.holdings) or len(signed) != len(source_lots.holdings):
+                raise ValueError(f"Published positions differs at {published['session']}")
             for current, old in zip(actual, signed, strict=True):
-                check_quantities(current, old, ("adjusted_units",))
-        if key == "decision_state" and builtin_take_profit:
+                asset, shares = current["instrument_id"], current["execution_shares"]
+                original = source_lots.position_units(asset, shares)
+                new = target_lots.position_units(asset, shares)
+                if original != old["adjusted_units"] or new != current["adjusted_units"]:
+                    raise ValueError(f"Published positions differs at {published['session']}")
+                current["adjusted_units"] = original
+        if key == "decision_state" and source_lots.builtin_take_profit:
             current_cycles = (
                 actual.get("module_states", {})
                 .get("risk_management", {})
@@ -62,16 +65,19 @@ def verify_terminal_state(replayed, published, *, builtin_take_profit):
                 .get("risk_management", {})
                 .get("take_profit_cycles", {})
             )
+            if (
+                current_cycles.keys() != target_lots.cycles.keys()
+                or old_cycles.keys() != source_lots.cycles.keys()
+            ):
+                raise ValueError(f"Published {key} differs at {published['session']}")
             for asset in current_cycles.keys() & old_cycles.keys():
-                check_quantities(
-                    current_cycles[asset],
-                    old_cycles[asset],
-                    (
-                        "baseline_adjusted_units",
-                        "last_adjusted_units",
-                        "executed_reduction_units",
-                    ),
-                )
+                for field, original in source_lots.cycles[asset].items():
+                    if (
+                        original != old_cycles[asset][field]
+                        or target_lots.cycles[asset][field] != current_cycles[asset][field]
+                    ):
+                        raise ValueError(f"Published {key} differs at {published['session']}")
+                    current_cycles[asset][field] = original
         if actual != signed:
             raise ValueError(f"Published {key} differs at {published['session']}")
 
@@ -100,7 +106,7 @@ class PrefixVerification:
         )
 
     def interval(
-        self, track_id, owner, public, target, terminal, expected, previous, previous_generation
+        self, track_id, owner, public, target, terminal, expected, previous, previous_record
     ):
         self.rules = public["resolved_rules"]
         plan = deepcopy(public["plan"])
@@ -135,6 +141,21 @@ class PrefixVerification:
         immutable = self.worker.prepare_interval(
             {"id": track_id, "researcher_id": owner, "origin": public}, job, self.capacity
         )
+        risk = immutable.strategy.get("modules", {}).get("risk_management")
+        builtin = (
+            isinstance(risk, dict)
+            and risk.get("kind") == "builtin_risk/v1"
+            and bool(risk.get("take_profit_tiers"))
+        )
+        source_lots = FillQuantities(
+            previous_record["terminal_strategy_state"] if previous_record else None,
+            builtin_take_profit=builtin,
+        )
+        target_lots = FillQuantities(
+            previous["continuation"]["strategy_state"] if previous else None,
+            builtin_take_profit=builtin,
+            units_after_fill=holding_units_after_fill,
+        )
         execution = self.worker.executor.execute(
             ResearchExecutionRequest(
                 track_id,
@@ -143,7 +164,7 @@ class PrefixVerification:
                 immutable,
                 forward_continuation={
                     "state": previous["continuation"],
-                    "data_generation_id": previous_generation,
+                    "data_generation_id": previous_record["data_generation_id"],
                 }
                 if previous
                 else None,
@@ -155,8 +176,22 @@ class PrefixVerification:
         drawdown = Decimal(previous["closing_performance"]["drawdown"] if previous else 0)
         seen = set()
         try:
+            if (
+                previous
+                and target_lots.holdings
+                and previous_record["data_generation_id"] != generation
+            ):
+                target_lots.convert_basis(
+                    compiled.snapshot.position_scale_changes(
+                        previous_record["data_generation_id"],
+                        previous_record["boundary_session"].isoformat(),
+                        set(target_lots.holdings),
+                    )
+                )
             while True:
                 chunk = execution.chunk
+                source_lots.observe(chunk["strategy_events"])
+                target_lots.observe(chunk["strategy_events"])
                 for row in chunk["strategy_daily_observations"]:
                     day = row["session"]
                     if day not in expected:
@@ -185,11 +220,7 @@ class PrefixVerification:
                     break
                 execution.advance(cancel_requested=lambda: False)
             restored = chunk["final_values"]["terminal_strategy_state"]
-            risk = immutable.strategy.get("modules", {}).get("risk_management")
-            verify_terminal_state(
-                restored, terminal, builtin_take_profit=isinstance(risk, dict)
-                and risk.get("kind") == "builtin_risk/v1" and bool(risk.get("take_profit_tiers"))
-            )
+            verify_terminal_state(restored, terminal, source_lots, target_lots)
             if seen != expected.keys():
                 raise ValueError("Replay does not cover every published day")
             inception = public["initial_strategy_state"]["session"]
