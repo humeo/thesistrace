@@ -65,7 +65,8 @@ class ResearchFolderService:
             "'kind',CASE WHEN is_default THEN 'default' WHEN id=%s THEN "
             "'batch_system' ELSE 'regular' END) AS value "
             "FROM research_folders.folders WHERE researcher_id=%s AND "
-            "(id<>%s OR EXISTS(SELECT 1 FROM research_batches.batches WHERE researcher_id=%s)) "
+            "(id<>%s OR EXISTS(SELECT 1 FROM research_batches.batches WHERE researcher_id=%s) "
+            "OR EXISTS(SELECT 1 FROM research_runs.runs WHERE researcher_id=%s AND folder_id=%s)) "
             f"ORDER BY {order}"
         )
         return self.pages.read(
@@ -79,6 +80,8 @@ class ResearchFolderService:
                 actor.researcher_id,
                 BATCH_RESEARCH_FOLDER_ID,
                 actor.researcher_id,
+                actor.researcher_id,
+                BATCH_RESEARCH_FOLDER_ID,
             ],
             page_type=FolderPage,
         )

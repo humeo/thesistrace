@@ -4,7 +4,6 @@ from uuid import uuid4
 import anyio
 import pytest
 from core_runtime import (
-    TEST_RESEARCHER,
     create_initialized_test_app,
     drop_product_schemas,
     isolated_core_settings,
@@ -15,15 +14,14 @@ from research_agent_mcp_runtime import (
     publish_current_data,
     run_research_worker_once,
 )
+from test_core_research_agent_mcp_http import _app, _DeterministicOAuthIssuer
 from test_core_research_agent_mcp_runs import _mcp_client
 from test_momentum_research import momentum_market
 from test_policy_backtest import monthly_cash
 from test_research_plans import momentum
 
-from thesistrace.entrypoints.http import research_session_actor
 from thesistrace.entrypoints.runtime import core_environment_is_configured
 from thesistrace.entrypoints.schema import initialize_core
-from thesistrace.research_access import ResearchActor, ResearchScope
 
 
 @pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
@@ -34,6 +32,17 @@ def test_owner_management_preserves_frozen_research_and_receipts(tmp_path):
     initialize_core(settings.database_url)
     try:
         days = publish_current_data(settings, market=momentum_market())
+        issuer = _DeterministicOAuthIssuer()
+        with TestClient(_app(settings, issuer)) as delegated:
+            for token, expected in [(issuer.issue(), 403), ("invalid", 401)]:
+                res = delegated.post(
+                    "/api/research-folders",
+                    json={"request_id": "denied", "name": "private"},
+                    headers={"Authorization": "Bearer " + token},
+                )
+                assert res.status_code == expected, res.text
+                if expected == 403:
+                    assert res.json()["error"]["code"] == "FORBIDDEN"
         with TestClient(create_initialized_test_app(settings)) as rest:
             anyio.run(_exercise, rest, settings, days, tmp_path)
     finally:
@@ -44,21 +53,14 @@ async def _exercise(rest, settings, days, tmp_path):
     folders = "/api/research-folders"
     create = {"request_id": "create", "name": "候选"}
     delete_key = {"Idempotency-Key": "delete"}
-    async with _mcp_client(settings, tmp_path / "folders.log") as mcp:
+    async with _mcp_client(settings, tmp_path / "folders.log", enable_research_cancel=True) as mcp:
 
         async def read(name, args):
             value = await mcp.call_tool(name, args)
             assert not value.is_error, value.structured_content
             return value.structured_content
 
-        delegate = ResearchActor(
-            subject="agent",
-            researcher_id=TEST_RESEARCHER.researcher_id,
-            scopes=frozenset({ResearchScope.RESEARCH_READ}),
-        )
-        rest.app.dependency_overrides[research_session_actor] = lambda: delegate
-        assert rest.post(folders, json=create).status_code == 403
-        del rest.app.dependency_overrides[research_session_actor]
+        assert rest.post(folders, json={**create, "name": " " + "a" * 200 + " "}).status_code == 422
         default = (await read("list_research_folders", {}))["items"]
         assert default == [{"folder_id": "folder_default", "name": "默认", "kind": "default"}]
         assert rest.delete(folders + "/folder_default", headers=delete_key).status_code == 409
@@ -86,6 +88,13 @@ async def _exercise(rest, settings, days, tmp_path):
         assert_worker_succeeded(run_research_worker_once(settings))
         before = await read("get_experiment", {"id": eid})
         assert before["folder_id"] == "folder_default"
+        moved = rest.patch(
+            path, json={"request_id": "system", "folder_id": "folder_batch_research"}
+        )
+        assert moved.status_code == 200, moved.text
+        visible = await read("list_research_folders", {})
+        assert any(f["kind"] == "batch_system" for f in visible["items"])
+        assert visible == rest.get(folders).json()
         edit = {
             "request_id": "organize",
             "name": "实验一",
@@ -128,6 +137,21 @@ async def _exercise(rest, settings, days, tmp_path):
             deleted = rest.delete(path, headers=delete_key)
             assert (deleted.status_code, deleted.content) == (204, b"")
         assert rest.get(path).status_code == 404
+        assert await read("run_experiment", submit) == {**exp, "replayed": True}
+        conflict = rest.post("/api/experiments", json={**submit, "name": "different"})
+        assert conflict.status_code == 409
+        assert rest.get(path).status_code == 404
+        cancellable = {**submit, "request_id": "cancelled-subject"}
+        cid = (await read("run_experiment", cancellable))["experiment_id"]
+        cancel_request = {"id": cid, "request_id": "cancel-subject"}
+        cancelled = await read("cancel_experiment", cancel_request)
+        cancelled_path = "/api/experiments/" + cid
+        assert (
+            rest.delete(cancelled_path, headers={"Idempotency-Key": "delete-cancelled"}).status_code
+            == 204
+        )
+        replay = rest.post(cancelled_path + "/cancel", json={"request_id": "cancel-subject"})
+        assert replay.json() == {**cancelled, "replayed": True}
         derived = await read(
             "get_experiment", {"id": origin["experiment_id"], "include_plan": True}
         )

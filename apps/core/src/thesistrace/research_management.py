@@ -6,13 +6,22 @@ from typing import Annotated, Literal
 from psycopg import OperationalError
 from psycopg.types.json import Jsonb
 from psycopg_pool import PoolTimeout
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_errors import ResearchOperationError, ResourceId
 
 Name = Annotated[
-    str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=200)
+    str,
+    StringConstraints(strict=True, min_length=1, max_length=200, pattern=r"\S"),
+    AfterValidator(str.strip),
 ]
 Note = Annotated[str, StringConstraints(strict=True, max_length=1024)]
 

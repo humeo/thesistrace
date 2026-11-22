@@ -69,6 +69,18 @@ def migrate(database, *, apply=False):
         if version not in (SOURCE, TARGET):
             raise ValueError("Unsupported management migration source")
         verify_management(tx, target if version == TARGET else source, installed=version == TARGET)
+        # A removed pre-migration child can retain its outcome after its
+        # original report hash was erased. Report every unrecoverable link.
+        missing_ref = "AND own.deleted_result_ref IS NULL" if version == TARGET else ""
+        report["unrecoverable_batch_results"] = tx.execute(
+            "SELECT i.batch_id,i.item_key,i.research_run_id AS experiment_id "
+            "FROM research_batches.items i JOIN research_runs.run_ownership own "
+            "ON (own.researcher_id,own.run_id)=(i.researcher_id,i.research_run_id) "
+            "LEFT JOIN research_runs.runs r ON r.id=i.research_run_id "
+            "WHERE i.outcome='succeeded' AND r.id IS NULL "
+            + missing_ref
+            + " ORDER BY i.batch_id,i.ordinal"
+        ).fetchall()
         if version == TARGET:
             return {**report, "status": "already_current"}
         tx.execute("LOCK TABLE research_runs.runs IN SHARE ROW EXCLUSIVE MODE")

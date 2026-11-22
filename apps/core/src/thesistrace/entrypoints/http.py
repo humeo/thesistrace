@@ -17,6 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 from starlette.routing import Route
 
@@ -97,6 +98,7 @@ from thesistrace.research_agent import (
     ResearchAgentProductionSettings,
     create_research_agent_http_transport,
 )
+from thesistrace.research_agent.http_server import ResearcherBoundTokenVerifier
 from thesistrace.research_authoring.batches import (
     BatchCancel,
     BatchCancelReceipt,
@@ -348,6 +350,11 @@ def create_app(
     selected_monotonic_ns = perf_counter_ns if monotonic_ns is None else monotonic_ns
 
     research_agent_transport = None
+    delegated_tokens = (
+        ResearcherBoundTokenVerifier(research_agent_http.token_verifier)
+        if research_agent_http
+        else None
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -428,6 +435,24 @@ def create_app(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 content={"detail": "Authentication unavailable"},
             )
+        # A delegated credential authenticates the agent on /mcp. It never
+        # grants the browser session authority used by the REST endpoints.
+        scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() == "bearer":
+            try:
+                delegated = (
+                    await delegated_tokens.verify_token(bearer)
+                    if delegated_tokens and bearer
+                    else None
+                )
+            except StarletteHTTPException:
+                return _auth_unavailable_response()
+            if delegated is None:
+                return JSONResponse({"detail": "Authentication required"}, status_code=401)
+            denied = ErrorResponse.from_code(
+                "FORBIDDEN", "This endpoint requires a researcher session"
+            )
+            return JSONResponse(denied.model_dump(mode="json"), status_code=403)
         if request.url.path.startswith("/api/operator/"):
             authorizer = _operator_authorizer(request)
             if authorizer is None:

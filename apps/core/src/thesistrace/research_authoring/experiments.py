@@ -220,6 +220,14 @@ class ResearchExperiments:
                         {**previous["outcome"], "replayed": True}
                     )
                 )
+            archived = previous.get("archived")
+            if archived is not None:
+                return ExperimentReceipt(
+                    experiment_id=previous["id"], request_id=command.request_id, replayed=True,
+                    plan_ref=archived["plan_ref"], signals=archived["signals"],
+                    evidence_policy=archived["evidence_policy"],
+                    poll_after_ms=research_run_retry_after_seconds("queued") * 1000,
+                )
             stored = FrozenResearchPlan.model_validate(previous["immutable_input"]["research_plan"])
             return ExperimentReceipt.from_frozen(previous["id"], command.request_id, stored, True)
         executable, frozen, snapshot = self.prepare_execution(actor, command)

@@ -1871,8 +1871,7 @@ class ResearchRunService:
             lock_publication_mutation(transaction)
             row = transaction.execute(
                 """
-                SELECT status, result_manifest_sha256
-                FROM research_runs.runs
+                SELECT * FROM research_runs.runs
                 WHERE researcher_id = %s AND id = %s AND immutable_input ? 'research_plan'
                 FOR UPDATE
                 """,
@@ -1884,6 +1883,7 @@ class ResearchRunService:
                 raise ResearchOperationError(
                     "STATE_CONFLICT", "Only a terminal experiment can be deleted"
                 )
+            _archive_request_receipts(transaction, researcher_id, row)
             manifest_sha256 = row.get("result_manifest_sha256")
             transaction.execute(
                 "UPDATE research_runs.run_ownership SET deleted_result_ref=%s "
@@ -1978,23 +1978,16 @@ class ResearchRunService:
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                 (f"research_runs.cancel:{researcher_id}:{request_id}",),
             ).fetchone()
-            owned = transaction.execute(
-                """
-                SELECT 1
-                FROM research_runs.runs
-                WHERE researcher_id = %s AND id = %s
-                """,
-                (researcher_id, run_id),
-            ).fetchone()
-            if owned is None:
-                return None
             receipt = transaction.execute(
                 """
                 SELECT request_fingerprint, outcome->>'status' AS state
                 FROM research_runs.cancel_receipts
                 WHERE researcher_id = %s AND request_id = %s
+                UNION ALL
+                SELECT fingerprint, outcome->>'status' FROM research_runs.owner_receipts
+                WHERE researcher_id = %s AND request_id = %s AND operation = 'deleted_cancel'
                 """,
-                (researcher_id, request_id),
+                (researcher_id, request_id, researcher_id, request_id),
             ).fetchone()
             if receipt is not None:
                 if receipt["request_fingerprint"] != fingerprint:
@@ -4050,6 +4043,31 @@ class ResearchRunService:
             )
 
 
+def _archive_request_receipts(tx, owner, row):
+    # A receipt outlives the experiment. Keep only the values needed to replay
+    # the submission and cancellation, with no executable plan or report rows.
+    frozen = FrozenResearchPlan.model_validate(row["immutable_input"]["research_plan"])
+    queued = _summary({**row, "status": "queued", "key_metrics": None, "failure_reason": None})
+    accepted = {
+        "summary": queued.model_dump(mode="json"),
+        "plan_ref": frozen.plan_ref,
+        "signals": frozen.signals,
+        "evidence_policy": frozen.evidence_policy,
+    }
+    tx.execute(
+        """
+        INSERT INTO research_runs.owner_receipts(researcher_id, operation, request_id,
+                                                fingerprint, outcome)
+        SELECT researcher_id, 'deleted_submission', request_id, request_fingerprint, %s
+        FROM research_runs.admission_requests WHERE researcher_id=%s AND run_id=%s
+        UNION ALL
+        SELECT researcher_id, 'deleted_cancel', request_id, request_fingerprint, outcome
+        FROM research_runs.cancel_receipts WHERE researcher_id=%s AND run_id=%s
+        """,
+        (Jsonb(accepted), owner, row["id"], owner, row["id"]),
+    )
+
+
 def _admission_receipt(
     transaction: PostgresTransaction,
     researcher_id: UUID,
@@ -4060,13 +4078,17 @@ def _admission_receipt(
         SELECT request.request_fingerprint, request.outcome,
                run.id,
                run.requested_start_date, run.requested_end_date,
-               run.created_at, run.immutable_input
+               run.created_at, run.immutable_input, NULL::jsonb AS archived
         FROM research_runs.admission_requests AS request
         LEFT JOIN research_runs.runs AS run
           ON (run.researcher_id, run.id) = (request.researcher_id, request.run_id)
         WHERE request.researcher_id = %s AND request.request_id = %s
+        UNION ALL
+        SELECT fingerprint, '{"outcome":"accepted"}'::jsonb, outcome->'summary'->>'id',
+               NULL, NULL, NULL, NULL, outcome FROM research_runs.owner_receipts
+        WHERE researcher_id=%s AND request_id=%s AND operation='deleted_submission'
         """,
-        (researcher_id, request_id),
+        (researcher_id, request_id, researcher_id, request_id),
     ).fetchone()
 
 
@@ -4117,6 +4139,20 @@ def _admission_outcome(
         )
     if stored_outcome.get("outcome") != "accepted" or receipt.get("id") is None:
         raise RuntimeError("ResearchRun accepted receipt is incomplete")
+    archived = receipt.get("archived")
+    if archived is not None:
+        summary = ResearchRunSummary.model_validate(
+            {
+                **archived["summary"],
+                "name": _admission_name(command.name, str(receipt["id"])),
+                "folder_id": command.folder_id,
+            }
+        )
+        return ResearchRunAdmissionAccepted(
+            run=summary,
+            replayed=True,
+            retry_after_seconds=research_run_retry_after_seconds("queued"),
+        )
     # The verified submission and immutable experiment facts are sufficient to
     # reconstruct its receipt, even after it finishes or is moved or renamed.
     return _accepted_admission_outcome(

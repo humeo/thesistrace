@@ -94,7 +94,7 @@ class ResearchAgentHTTPTransport:
     metadata_routes: tuple[BaseRoute, ...]
 
 
-class _ResearcherBoundTokenVerifier:
+class ResearcherBoundTokenVerifier:
     def __init__(self, delegate: TokenVerifier) -> None:
         self._delegate = delegate
 
@@ -188,7 +188,7 @@ def create_research_agent_http_transport(
     protected_app = AuthContextMiddleware(protected_app)
     protected_app = AuthenticationMiddleware(
         protected_app,
-        backend=BearerAuthBackend(_ResearcherBoundTokenVerifier(configuration.token_verifier)),
+        backend=BearerAuthBackend(ResearcherBoundTokenVerifier(configuration.token_verifier)),
     )
     metadata_routes: Sequence[BaseRoute] = create_protected_resource_routes(
         resource_url=configuration.resource_server_url,
