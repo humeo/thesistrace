@@ -34,7 +34,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Written by the host after dispatch, outside the program-controlled result. */
 export const HOST_READ_REFERENCES = "thesistrace/research-reads";
+const resourceId = /^[a-zA-Z0-9][a-zA-Z0-9._~-]{0,127}$/;
 export type ResearchReadReference = {
+  started?: number; finished?: number;
   experiment_id?: string; batch_id?: string; forward_test_id?: string;
   result_ref?: string; evidence_ref?: string; state?: string; confirmed?: true;
 };
@@ -42,7 +44,7 @@ export type ResearchReadReference = {
 export function dispatchedReadReference(name: string, args: unknown): ResearchReadReference | undefined {
   if (!isRecord(args)) return undefined;
   const ref = name === "read_result" ? args.result_ref : name === "read_evidence" ? args.evidence_ref : args.id;
-  if (typeof ref !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(ref)) return undefined;
+  if (typeof ref !== "string" || !resourceId.test(ref)) return undefined;
   switch (name) {
     case "get_experiment": return { experiment_id: ref };
     case "get_research_batch": return { batch_id: ref };
@@ -61,7 +63,7 @@ export function confirmReadReference(reference: ResearchReadReference, result: u
   }
   if (reference.forward_test_id && result.forward_test_id === reference.forward_test_id) {
     if (["active", "blocked", "stopped", "stopping"].includes(String(result.state))) reference.state = String(result.state);
-    if (typeof result.result_ref === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(result.result_ref)) {
+    if (typeof result.result_ref === "string" && resourceId.test(result.result_ref)) {
       reference.result_ref = result.result_ref;
     }
   }

@@ -33,6 +33,12 @@ describe("Research Code Mode", () => {
     expect(result).toMatchObject({ success: true, result: "succeeded",
       "thesistrace/research-reads": [{ experiment_id: "run_01234567890123456789", state: "succeeded" }] });
     expect(JSON.stringify(result)).not.toContain("private text");
+    for (const [id, retained] of [["abc~1", true], ["abc:1", false]] as const) {
+      const page = await scope.tools.execute_typescript.execute!({
+        code: `const detail = await external_get_experiment({id: ${JSON.stringify(id)}}); return detail.state;`,
+      }, invocation());
+      expect("thesistrace/research-reads" in page).toBe(retained);
+    }
   });
 
   it("computes across reads with independent call identities and the original request context", async () => {

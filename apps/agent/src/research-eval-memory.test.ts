@@ -84,6 +84,19 @@ describe("content-free native Memory outcome oracle", () => {
       return m;
     }
     expect(facts([filtered(1, "queued"), filtered(2, "succeeded")], expectation).requested_sequence_verified).toBe(true);
+    function inOneProgram(overlap: boolean) {
+      const m = filtered(1, "succeeded");
+      const part = m.content.parts[0]!;
+      if (part.type === "tool-invocation") part.toolInvocation.result = {
+        success: true, result: "succeeded", "thesistrace/research-reads": [
+          { experiment_id: run.id, state: "queued", started: 1, finished: overlap ? 3 : 2 },
+          { experiment_id: run.id, state: "succeeded", started: overlap ? 2 : 3, finished: 4 },
+        ],
+      };
+      return m;
+    }
+    expect(facts([inOneProgram(false)], expectation).requested_sequence_verified).toBe(true);
+    expect(facts([inOneProgram(true)], expectation).requested_sequence_verified).toBe(false);
     expect(facts([done, pending], expectation).requested_sequence_verified).toBe(false);
     expect(facts([pending, get(2, "other", "succeeded")], expectation).requested_sequence_verified).toBe(false);
   });

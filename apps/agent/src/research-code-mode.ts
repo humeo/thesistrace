@@ -67,6 +67,7 @@ export function createResearchCodeModeHost() {
       let admitted = false;
       let calls = 0, parallel = 0, receivedBytes = 0;
       const waiting: Array<() => void> = [];
+      let readOrder = 0;
       const observedReads: ResearchReadReference[] = [];
       function withReferences<T extends object>(outcome: T) {
         return observedReads.length ? { ...outcome, [HOST_READ_REFERENCES]: [...observedReads] } : outcome;
@@ -174,7 +175,10 @@ export function createResearchCodeModeHost() {
         signal.throwIfAborted();
         parallel++;
         const reference = dispatchedReadReference(name, args);
-        if (reference) observedReads.push(reference);
+        if (reference) {
+          reference.started = ++readOrder;
+          observedReads.push(reference);
+        }
         options.onActivity({ toolCallId: childId, name, status: "running" });
         let failure: McpToolFailure | undefined;
         let bytes: number | undefined;
@@ -200,7 +204,10 @@ export function createResearchCodeModeHost() {
             throw new TypeError(message);
           }
           if (failure?.fatal) throw new AgentRunFailure(failure.code);
-          if (reference && !failure) confirmReadReference(reference, result);
+          if (reference && !failure) {
+            confirmReadReference(reference, result);
+            reference.finished = ++readOrder;
+          }
           return result;
         } catch (error) {
           failure ??= { code: signal.aborted ? fatalCode() ?? "AGENT_RUN_INTERRUPTED" : "TOOL_ERROR", fatal: signal.aborted };

@@ -34,7 +34,8 @@ export const researchEvalMemoryFactsSchema = z.object({
   ranked_results_presented: z.boolean(), requested_sequence_verified: z.boolean(),
 }).strict();
 export type ResearchEvalMemoryFacts = z.infer<typeof researchEvalMemoryFactsSchema>;
-type ModelStep = Readonly<{ message: number; step: number }>;
+type ReadSpan = Readonly<{ program: string; start: number; end: number }>;
+type ModelStep = Readonly<{ message: number; step: number; span?: ReadSpan }>;
 
 /** Private Memory is inspected in place; only closed booleans leave the oracle. */
 export function researchEvalMemoryFacts(
@@ -59,7 +60,8 @@ export function researchEvalMemoryFacts(
     for (const [messageIndex, message] of convertMessages([...messages]).to("Mastra.V2").entries()) {
       if (message.role !== "assistant") continue;
       let markerStep = -1, unmarkedStep = -1;
-      for (const part of readThroughParts(message.content.parts)) {
+      const spans = new Map<string, ReadSpan>();
+      for (const part of readThroughParts(message.content.parts, spans)) {
         if (part.type === "step-start") {
           // Native Memory may omit the first marker. A later marker still
           // starts a new step, not the step containing the initial Tool result.
@@ -71,7 +73,7 @@ export function researchEvalMemoryFacts(
         const step = call.step ?? Math.max(0, markerStep);
         if (!Number.isSafeInteger(step) || step < 0) throw new ResearchEvalError("REPORT_INVALID");
         if (markerStep < 0) unmarkedStep = Math.max(unmarkedStep, step);
-        const observed = { message: messageIndex, step: markerStep < 0 ? step : markerStep };
+        const observed = { message: messageIndex, step: markerStep < 0 ? step : markerStep, span: spans.get(call.toolCallId) };
         if (!starts.has(call.toolCallId)) starts.set(call.toolCallId, { ...observed, step: Math.min(observed.step, step) });
         const started = starts.get(call.toolCallId)!;
         if (call.state !== "result" || !isRecord(call.args) || !isRecord(call.result)) continue;
@@ -182,7 +184,7 @@ export function researchEvalMemoryFacts(
 }
 
 /** Interpret proven read-throughs in place; never rewrite native model history. */
-function readThroughParts(parts: MastraDBMessage["content"]["parts"]): MastraDBMessage["content"]["parts"] {
+function readThroughParts(parts: MastraDBMessage["content"]["parts"], spans: Map<string, ReadSpan>): MastraDBMessage["content"]["parts"] {
   return parts.flatMap(part => {
     if (part.type !== "tool-invocation" || part.toolInvocation.toolName !== CODE_MODE_TOOL_NAME
       || part.toolInvocation.state !== "result") return [part];
@@ -199,7 +201,12 @@ function readThroughParts(parts: MastraDBMessage["content"]["parts"]): MastraDBM
           : ref.confirmed === true && typeof ref.result_ref === "string" ? "read_result" : null;
         if (!name) return [];
         const args = name === "read_result" ? { result_ref: ref.result_ref } : { id: ref.experiment_id ?? ref.forward_test_id };
-        return [{ ...part, toolInvocation: { ...call, toolCallId: `${call.toolCallId}:read:${index}`, toolName: name, args, result: ref } }];
+        const id = `${call.toolCallId}:read:${index}`;
+        if (typeof ref.started === "number" && typeof ref.finished === "number"
+          && Number.isSafeInteger(ref.started) && Number.isSafeInteger(ref.finished) && ref.started > 0 && ref.finished > ref.started) {
+          spans.set(id, { program: call.toolCallId, start: ref.started, end: ref.finished });
+        }
+        return [{ ...part, toolInvocation: { ...call, toolCallId: id, toolName: name, args, result: ref } }];
       });
     }
     const outputs = program.kind === "batch" ? call.result.result : [call.result.result];
@@ -257,8 +264,11 @@ export async function runResearchEvalMemoryOracle(): Promise<void> {
 }
 
 function startsAfter(started: ModelStep, observed: ModelStep | undefined): boolean {
-  return observed !== undefined && (started.message > observed.message
-    || (started.message === observed.message && started.step > observed.step));
+  if (!observed) return false;
+  if (started.message !== observed.message) return started.message > observed.message;
+  if (started.step !== observed.step) return started.step > observed.step;
+  return started.span !== undefined && observed.span !== undefined
+    && started.span.program === observed.span.program && started.span.start > observed.span.end;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
