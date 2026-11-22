@@ -45,46 +45,17 @@ from thesistrace._postgres import PostgresDatabase
 from thesistrace.entrypoints.http import create_app
 from thesistrace.researcher import ResearcherIdentity, ResearcherService
 
-SAFE_STDIO_TOOL_ORDER = (
-    "get_research_context",
-    "get_authoring_reference",
-    "lookup_catalog",
-    "diagnose_alpha_formula",
-    "diagnose_research_spec",
-    "list_research_runs",
-    "get_research_run",
-    "get_research_run_result",
-    "list_daily_tracks",
-    "get_daily_track",
-    "get_daily_track_result",
-    "start_daily_track",
-    "refresh_daily_track",
-    "retry_daily_track",
-    "list_research_batches",
-    "get_research_batch",
-    "submit_research_batch",
-    "submit_research_run",
-)
-SAFE_STDIO_TOOLS = set(SAFE_STDIO_TOOL_ORDER)
 READ_TOOLS = {
-    "diagnose_alpha_formula",
-    "diagnose_research_spec",
-    "lookup_catalog",
-    "get_authoring_reference",
-    "get_research_batch",
-    "get_research_context",
-    "get_research_run",
-    "get_research_run_result",
-    "list_research_batches",
-    "list_research_runs",
+    "lookup_catalog", "list_research_folders", "read_result", "read_evidence",
+    "list_experiments", "get_experiment", "validate_plan",
+    "list_research_batches", "get_research_batch",
 }
-ACTION_TOOLS = READ_TOOLS | {"submit_research_batch", "submit_research_run"}
-DANGEROUS_TOOLS = {
-    "cancel_research_batch",
-    "cancel_experiment",
-    "stop_daily_track",
+ACTION_TOOLS = READ_TOOLS | {"submit_research_batch", "run_experiment"}
+SAFE_STDIO_TOOLS = ACTION_TOOLS | {
+    "refresh_forward_test", "start_forward_test", "list_forward_tests", "get_forward_test",
 }
-RESEARCH_CONTEXT_KEYS = {"authoring_constraints", "authoring_guide", "data_overview", "folders"}
+DANGEROUS_TOOLS = {"cancel_research_batch", "cancel_experiment", "stop_forward_test"}
+FOLDER_PAGE_KEYS = {"items", "next_cursor"}
 FORBIDDEN_TOOL_FRAGMENTS = {
     "data_operator",
     "delete",
@@ -251,13 +222,13 @@ async def _http_before() -> dict[str, object]:
         _require(read_names == READ_TOOLS, "http_discovery_contract")
         context = await _call_tool(
             client,
-            "get_research_context",
+            "list_research_folders",
             {},
             transport="streamable_http",
         )
         context_payload = _successful_content(context, "http_result_contract")
         _require(
-            set(context_payload) == RESEARCH_CONTEXT_KEYS,
+            set(context_payload) == FOLDER_PAGE_KEYS,
             "http_result_contract",
         )
 
@@ -267,32 +238,37 @@ async def _http_before() -> dict[str, object]:
         }
         _require(action_names == ACTION_TOOLS, "http_discovery_contract")
         _assert_no_generic_tools(action_names)
-        submission = await _call_tool(
-            client,
-            "submit_research_run",
-            {
-                "request_id": "image-smoke-mcp-strategy",
-                "folder_id": "folder_default",
-                "name": "Production Image MCP Strategy",
-                "hypothesis": HYPOTHESIS,
-                "start_date": "2026-08-03",
-                "end_date": "2026-08-05",
-                "formula": FORMULA,
-                "universe": "top300",
-                "neutralization": "none",
-                "research_kind": "strategy_backtest",
-                "initial_cash_cny": "100000",
-                "holdings_count": 1,
-                "selection_every_sessions": 1,
-            },
-            transport="streamable_http",
-        )
+        catalog = _successful_content(await _call_tool(
+            client, "lookup_catalog", {"ids": ["close"]}, transport="streamable_http",
+        ), "http_result_contract")
+        signal = {
+            "expression": FORMULA, "universe_ref": "top300", "decision_at": "after_close",
+            "direction": "higher_is_better", "missing": "exclude_and_count", "neutralization": "none",
+        }
+        plan = {
+            "language_version": 1, "catalog_ref": catalog["catalog_ref"],
+            "task": {"kind": "strategy_backtest", "strategy": {
+                "schedule": {"at": "after_close", "every_sessions": 1, "anchor": "first_decision"},
+                "policy": {"kind": "top_k_equal_weight", "score": signal, "k": 1,
+                           "tie_break": "asset_id", "fee_budget": "within_target"},
+                "execution": {"at": "next_open", "market_rules_ref": "cn_a_daily_lots_v1",
+                              "cost_model_ref": "cn_a_commission_3bp_v1"},
+            }},
+        }
+        run = {
+            "period": {"decision_from": "2026-08-03", "decision_to": "2026-08-05"},
+            "data_ref": catalog["data_ref"],
+            "initial_state": {"kind": "cash", "currency": "CNY", "amount": "100000.00"},
+        }
+        submission = await _call_tool(client, "run_experiment", {
+            "request_id": "image-smoke-mcp-strategy", "folder_id": "folder_default",
+            "name": "Production Image MCP Strategy", "hypothesis": HYPOTHESIS,
+            "plan": plan, "run": run,
+        }, transport="streamable_http")
         submitted = _successful_content(submission, "http_submission_contract")
-        _require(submitted.get("outcome") == "accepted", "http_submission_contract")
-        _require(submitted.get("status") == "queued", "http_submission_contract")
-        run_id = submitted.get("run_id")
-        _require(isinstance(run_id, str) and run_id.startswith("run_"), "http_submission_contract")
-
+        _require(submitted.get("state") == "queued", "http_submission_contract")
+        run_id = submitted.get("experiment_id")
+        _require(isinstance(run_id, str) and bool(run_id), "http_submission_contract")
     return {
         "status": "passed",
         "protected_resource_metadata": True,
@@ -312,47 +288,24 @@ async def _http_before() -> dict[str, object]:
 
 async def _http_after(run_id: str) -> dict[str, object]:
     async with _http_mcp_client(ACTION_TOKEN) as client:
-        statuses, available_sections = await _poll_run_until_succeeded(client, run_id)
-        summary_result = await _call_tool(
-            client,
-            "get_research_run_result",
-            {"run_id": run_id, "section": "strategy_summary"},
-            transport="streamable_http",
-        )
-        summary = _successful_content(summary_result, "http_result_contract")
-        first_result = await _call_tool(
-            client,
-            "get_research_run_result",
-            {
-                "run_id": run_id,
-                "section": "strategy_observations",
-                "limit": 1,
-            },
-            transport="streamable_http",
-        )
-        first = _successful_content(first_result, "http_result_contract")
-        first_items = first.get("items")
+        statuses, ref = await _poll_run_until_succeeded(client, run_id)
+        summary = _successful_content(await _call_tool(
+            client, "read_result", {"result_ref": ref}, transport="streamable_http",
+        ), "http_result_contract")
+        _require(summary.get("owner") == {"kind": "experiment", "experiment_id": run_id},
+                 "http_result_contract")
+        available_sections = [entry["name"] for entry in summary["tables"]]
+        _require("portfolio_summary" in available_sections, "http_result_contract")
+        query = {"result_ref": ref, "table": "portfolio_daily_account", "limit": 1}
+        first = _successful_content(await _call_tool(
+            client, "read_result", query, transport="streamable_http",
+        ), "http_result_contract")
         next_page = first.get("next_cursor")
-        _require(isinstance(first_items, list) and len(first_items) == 1, "http_result_contract")
-        _require(isinstance(next_page, str) and next_page, "http_result_contract")
-        second_result = await _call_tool(
-            client,
-            "get_research_run_result",
-            {
-                "run_id": run_id,
-                "section": "strategy_observations",
-                "limit": 1,
-                "cursor": next_page,
-            },
-            transport="streamable_http",
-        )
-        second = _successful_content(second_result, "http_result_contract")
-        second_items = second.get("items")
-        _require(
-            isinstance(second_items, list) and len(second_items) == 1,
-            "http_result_contract",
-        )
-        _require(first_items[0] != second_items[0], "http_result_contract")
+        _require(len(first["rows"]) == 1 and isinstance(next_page, str), "http_result_contract")
+        second = _successful_content(await _call_tool(
+            client, "read_result", {**query, "cursor": next_page}, transport="streamable_http",
+        ), "http_result_contract")
+        _require(len(second["rows"]) == 1 and second["rows"] != first["rows"], "http_result_contract")
         _require(
             len(json.dumps(summary, separators=(",", ":")).encode()) < 256 * 1024,
             "http_result_contract",
@@ -378,41 +331,35 @@ async def _poll_run_until_succeeded(
     run_id: str,
     *,
     timeout_seconds: float = 120,
-) -> tuple[list[str], list[str]]:
+) -> tuple[list[str], str]:
     statuses: list[str] = []
-    available_sections: list[str] | None = None
+    result_ref = None
     deadline = anyio.current_time() + timeout_seconds
     try:
         with anyio.fail_after(timeout_seconds):
             while True:
                 polled = await _call_tool(
                     client,
-                    "get_research_run",
-                    {"run_id": run_id},
+                    "get_experiment",
+                    {"id": run_id},
                     transport="streamable_http",
                 )
                 detail = _successful_content(polled, "http_result_contract")
-                status = detail.get("status")
+                status = detail.get("state")
                 _require(isinstance(status, str), "http_result_contract")
                 if not statuses or statuses[-1] != status:
                     statuses.append(status)
                 if status == "succeeded":
-                    raw_sections = detail.get("available_result_sections")
-                    _require(isinstance(raw_sections, list), "http_result_contract")
-                    available_sections = [str(section) for section in raw_sections]
+                    result_ref = detail.get("result_ref")
+                    _require(isinstance(result_ref, str) and bool(result_ref), "http_result_contract")
                     break
                 _require(status in {"queued", "running"}, "http_result_contract")
-                retry_after = detail.get("retry_after_seconds")
-                _require(
-                    isinstance(retry_after, int | float) and retry_after >= 0,
-                    "http_result_contract",
-                )
                 remaining = max(0.0, deadline - anyio.current_time())
-                await anyio.sleep(min(float(retry_after), remaining))
+                await anyio.sleep(min(0.2, remaining))
     except TimeoutError:
         raise _SmokeFailure("timeout") from None
-    _require(available_sections is not None, "http_result_contract")
-    return statuses, available_sections
+    _require(result_ref is not None, "http_result_contract")
+    return statuses, result_ref
 
 
 async def _stdio() -> dict[str, object]:
@@ -505,8 +452,8 @@ def _raw_stdio_probe() -> dict[str, object]:
         raw_tools = tools_result.get("tools")
         _require(isinstance(raw_tools, list), "stdio_contract")
         names = [tool.get("name") for tool in raw_tools if isinstance(tool, dict)]
-        _require(tuple(names) == SAFE_STDIO_TOOL_ORDER, "stdio_contract")
-        _require(len(set(names)) == len(SAFE_STDIO_TOOL_ORDER), "stdio_contract")
+        _require(set(names) == SAFE_STDIO_TOOLS, "stdio_contract")
+        _require(len(names) == len(SAFE_STDIO_TOOLS), "stdio_contract")
         _assert_no_generic_tools(set(names))
         _record_protocol_envelope(
             transport="stdio",
@@ -518,7 +465,7 @@ def _raw_stdio_probe() -> dict[str, object]:
             transport="stdio",
             direction="request",
             method="tools/call",
-            tool_name="get_research_context",
+            tool_name="list_research_folders",
         )
         context = _raw_stdio_exchange(
             process,
@@ -526,7 +473,7 @@ def _raw_stdio_probe() -> dict[str, object]:
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "tools/call",
-                "params": {"name": "get_research_context", "arguments": {}},
+                "params": {"name": "list_research_folders", "arguments": {}},
             },
         )
         result = context.get("result")
@@ -536,7 +483,7 @@ def _raw_stdio_probe() -> dict[str, object]:
         )
         payload = result.get("structuredContent")
         _require(
-            isinstance(payload, dict) and set(payload) == RESEARCH_CONTEXT_KEYS,
+            isinstance(payload, dict) and set(payload) == FOLDER_PAGE_KEYS,
             "stdio_contract",
         )
         raw_trace_id = result.get("structuredContent", {}).get("trace_id")
@@ -545,7 +492,7 @@ def _raw_stdio_probe() -> dict[str, object]:
             transport="stdio",
             direction="response",
             method="tools/call",
-            tool_name="get_research_context",
+            tool_name="list_research_folders",
             outcome="succeeded",
             trace_id=trace_id,
         )
@@ -585,7 +532,7 @@ def _raw_stdio_probe() -> dict[str, object]:
     _require(len(traces) == 1, "stdio_contract")
     return {
         "status": "passed",
-        "tool_count": len(SAFE_STDIO_TOOL_ORDER),
+        "tool_count": len(SAFE_STDIO_TOOLS),
         "dangerous_tools_absent": sorted(DANGEROUS_TOOLS),
         "context_read": True,
         "protocol_exit_clean": True,
@@ -668,10 +615,10 @@ def _evidence() -> dict[str, object]:
     }
     _require(
         {
-            "get_research_context",
-            "submit_research_run",
-            "get_research_run",
-            "get_research_run_result",
+            "list_research_folders",
+            "run_experiment",
+            "get_experiment",
+            "read_result",
         }
         <= http_tools,
         "protocol_evidence_contract",
@@ -738,7 +685,7 @@ def _assert_graceful_mcp_restart(path: Path) -> None:
     submitted = find_after(
         -1,
         '"component":"research_agent_mcp"',
-        '"tool_name":"submit_research_run"',
+        '"tool_name":"run_experiment"',
     )
     shutting_down = find_after(submitted, "INFO:     Shutting down")
     shutdown_complete = find_after(
@@ -750,7 +697,7 @@ def _assert_graceful_mcp_restart(path: Path) -> None:
     find_after(
         restarted,
         '"component":"research_agent_mcp"',
-        '"tool_name":"get_research_run"',
+        '"tool_name":"get_experiment"',
     )
 
 
@@ -1020,7 +967,7 @@ def _read_object(path: Path) -> dict[str, object]:
 def _read_run_id() -> str:
     value = json.loads(_state_path().read_text())
     run_id = value.get("run_id") if isinstance(value, dict) else None
-    _require(isinstance(run_id, str) and run_id.startswith("run_"), "http_result_contract")
+    _require(isinstance(run_id, str) and bool(run_id), "http_result_contract")
     return run_id
 
 

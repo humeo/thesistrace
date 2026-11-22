@@ -32,13 +32,13 @@ function run(env, ...args) {
   return spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8' });
 }
 
-test('default MCP deployment includes whole-spec diagnosis without destructive permissions', t => {
-  const f = fixture(t);
-  const tools = JSON.parse(f.values.THESISTRACE_MCP_DEPLOYMENT_TOOLS);
-  assert.ok(tools.includes('diagnose_research_spec'));
-  for (const name of ['cancel_experiment', 'cancel_research_batch', 'stop_daily_track']) {
-    assert.ok(!tools.includes(name));
-  }
+test('deploys the research contract and grants only configured actions to the Agent', t => {
+  const { values } = fixture(t);
+  const schema = JSON.parse(readFileSync(resolve(root, 'docs/research-api.schema.json'), 'utf8'));
+  const tools = JSON.parse(values.THESISTRACE_MCP_DEPLOYMENT_TOOLS);
+  assert.deepEqual(tools.toSorted(), Object.keys(schema['x-tools']).toSorted());
+  const scopes = JSON.parse(values.THESISTRACE_MCP_AGENT_SCOPES);
+  assert.deepEqual(scopes.toSorted(), ['research:execute', 'research:read', 'tracking:execute', 'tracking:read']);
 });
 
 test('production init creates independent private credentials and requires explicit deployment inputs', t => {
