@@ -93,6 +93,7 @@ from thesistrace.research_definition import (
 from thesistrace.research_definition import (
     StrategyBacktestSpec as StrategyBacktestSpec,
 )
+from thesistrace.research_errors import ResourceId as ResearchResourceId
 from thesistrace.research_kernel.common_inputs import requires_common_industry
 from thesistrace.research_kernel.common_observations import CommonInputObservation
 from thesistrace.research_kernel.direct_strategy import PythonProgram
@@ -748,11 +749,6 @@ class ResearchRunSummary(BaseModel):
         if self.key_metrics is not None and self.key_metrics.research_kind != self.research_kind:
             raise ValueError("ResearchRun key metrics must match its Research Kind")
         return self
-
-
-ResearchResourceId = Annotated[
-    str, Field(strict=True, min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._~-]*$")
-]
 
 
 class CancelExperimentReceipt(BaseModel):

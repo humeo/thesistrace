@@ -2202,9 +2202,9 @@ def test_inventory_scopes_descriptions_annotations_and_schemas_are_exact() -> No
     canonical = _canonical_contract()
 
     assert sha256(canonical).hexdigest() == (
-        "b0ad11c70d5823aaf4878cb694817dff8a43dafc048fa16d92a5bdc320bdcdc8"
+        "956ac12e4cb11e3a90c9de41e654f02747d5fd45f101edc2383d8574cb4eec32"
     )
-    assert len(canonical) == 342798
+    assert len(canonical) == 381581
 
 
 def test_v1_ingress_limits_are_fixed_and_cover_the_maximum_valid_batch() -> None:
@@ -3128,9 +3128,10 @@ async def _exercise_destructive_cancel_protocol() -> None:
         assert cancel.annotations.destructive_hint is True
         assert cancel.annotations.idempotent_hint is True
         assert cancel.annotations.open_world_hint is False
-        assert cancel.input_schema["additionalProperties"] is False
-        assert set(cancel.input_schema["required"]) == {"id", "request_id"}
-        assert "confirmation_token" not in cancel.input_schema["properties"]
+        arguments = cancel.input_schema["$defs"]["CommandById"]
+        assert arguments["additionalProperties"] is False
+        assert set(arguments["required"]) == {"id", "request_id"}
+        assert "confirmation_token" not in arguments["properties"]
         assert "research:cancel" in (cancel.description or "")
         assert "published" in (cancel.description or "")
 

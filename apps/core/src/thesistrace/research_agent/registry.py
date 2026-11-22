@@ -122,6 +122,7 @@ from thesistrace.research_batch import (
 from thesistrace.research_batch import (
     ResearchBatchCancelOutcome as DomainResearchBatchCancelOutcome,
 )
+from thesistrace.research_contract import standalone_schema, tool_schema
 from thesistrace.research_errors import ErrorResponse
 from thesistrace.research_folder.models import ResearchFolderList
 from thesistrace.research_folder.service import ResearchFolderTemporarilyUnavailable
@@ -325,10 +326,16 @@ class ResearchAgentCapability:
     handler: Callable[..., BaseModel]
 
     def input_schema(self) -> dict[str, object]:
+        if self.name == "cancel_experiment":
+            return tool_schema(self.name, "inputSchema")
         return deepcopy(_model_schema(self.input_model))
 
     def output_schema(self) -> dict[str, object]:
-        return deepcopy(_model_schema(self.output_model | ErrorResponse))  # type: ignore[operator]
+        if self.name == "cancel_experiment":
+            return tool_schema(self.name, "outputSchema")
+        schema = deepcopy(_model_schema(self.output_model | ErrorResponse))  # type: ignore[operator]
+        schema["$defs"].update(standalone_schema({"$ref": "#/$defs/ErrorResponse"})["$defs"])
+        return schema
 
 
 @lru_cache(maxsize=128)

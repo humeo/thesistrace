@@ -1349,6 +1349,7 @@ def create_app(
     @app.post(
         "/api/experiments/{id}/cancel",
         response_model=CancelExperimentReceipt,
+        responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 503)},
     )
     def cancel_experiment(
         request: Request,
