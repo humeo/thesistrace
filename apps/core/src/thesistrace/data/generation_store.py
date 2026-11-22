@@ -1377,7 +1377,7 @@ class MountedGenerationStore:
                     )
                 else:
                     columns = (
-                        {"instrument_id", "board", "listed_to"}
+                        {"instrument_id", "board", "listed_from", "listed_to"}
                         if table_name == "instruments"
                         else {"instrument_id", "active_from", "active_to", "sw2021_l1"}
                     )
@@ -1625,7 +1625,7 @@ class MountedGenerationStore:
                         )
                     else:
                         columns = (
-                            {"instrument_id", "board", "listed_to"}
+                            {"instrument_id", "board", "listed_from", "listed_to"}
                             if table_name == "instruments"
                             else {"instrument_id", "active_from", "active_to", "sw2021_l1"}
                         )

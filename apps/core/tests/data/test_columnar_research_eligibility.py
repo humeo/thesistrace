@@ -24,7 +24,7 @@ def test_research_universe_excludes_members_without_positive_turnover_observatio
             {
                 "instrument_id": [positive, zero, absent],
                 "board": ["main", "main", "main"],
-                "listed_to": ["", "", ""],
+                "listed_from": ["", "", ""], "listed_to": ["", "", ""],
             }
         ),
         _eod_prices=pa.table(
@@ -63,7 +63,7 @@ def test_decimal_fields_follow_the_numeric_execution_contract_bit_exactly() -> N
             {
                 "instrument_id": [instrument_id],
                 "board": ["main"],
-                "listed_to": [""],
+                "listed_from": [""], "listed_to": [""],
             }
         ),
         _eod_prices=pa.table(
@@ -111,7 +111,7 @@ def test_decimal_fields_keep_correct_rounding_when_arrow_cast_selects_adjacent_f
             {
                 "instrument_id": [instrument_id],
                 "board": ["main"],
-                "listed_to": [""],
+                "listed_from": [""], "listed_to": [""],
             }
         ),
         _eod_prices=pa.table(

@@ -35,6 +35,7 @@ def decimal_to_binary64(value: Decimal) -> float:
 class InstrumentProfile:
     board: str
     listed_to: str
+    listed_from: str = ""
 
 
 @dataclass(frozen=True)

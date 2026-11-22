@@ -146,6 +146,7 @@ class _InstrumentProfiles(Mapping[str, InstrumentProfile]):
             raise KeyError(instrument_id)
         result = InstrumentProfile(
             board=str(self._table["board"][position].as_py()),
+            listed_from=str(self._table["listed_from"][position].as_py() or ""),
             listed_to=str(self._table["listed_to"][position].as_py() or ""),
         )
         self._cache[instrument_id] = result

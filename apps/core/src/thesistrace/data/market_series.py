@@ -68,6 +68,7 @@ def align_market_research_data(
         str(row["instrument_id"]): InstrumentProfile(
             board=str(row["board"]),
             listed_to=str(row.get("listed_to", "")),
+            listed_from=str(row.get("listed_from", "")),
         )
         for row in instruments
         if str(row["instrument_id"]) in instrument_ids

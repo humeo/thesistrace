@@ -112,7 +112,7 @@ def evaluate_alpha_matrix(
         value_at=lambda instrument_id, session_index: evaluated[instrument_id][session_index],
         cancellation_check=None,
         common_observations=common_observations,
-        missing_reason=_price_loss(plan, lambda field, asset, lo, hi: [
+        missing_reason=_price_loss(plan, research_data, lambda field, asset, lo, hi: [
             research_data.fields[field].get((day, asset)) for day in calendar[lo:hi]
         ]),
     )
@@ -201,7 +201,7 @@ def _evaluate_columnar_alpha(
     )
     positions = {instrument_id: index for index, instrument_id in enumerate(instruments)}
     missing_reason = _price_loss(
-        plan, lambda field, asset, lo, hi: fields[field][positions[asset], lo:hi],
+        plan, research_data, lambda field, asset, lo, hi: fields[field][positions[asset], lo:hi],
     )
     if neutralization == "none":
         return _compose_unneutralized_columnar_alpha_matrix(
@@ -228,24 +228,39 @@ def _evaluate_columnar_alpha(
     )
 
 
-def _price_loss(plan, history):
-    # A missing output of a mixed formula cannot be attributed to a particular price.
-    price_only = len(plan.field_names) == 1 and plan.field_names[0].startswith("price.")
+def _price_loss(plan, data, history):
+    # Only attribute missing inputs that the expression actually reads. Conditional
+    # and other operators without a proven dependency set keep the general reason.
+    offsets = []
+    for node in plan.nodes:
+        children = [offsets[i] for i in node.inputs]
+        required = None
+        if node.kind == "field" and node.identifier.startswith("price."):
+            required = {0}
+        elif node.kind == "number":
+            required = set()
+        elif all(child is not None for child in children):
+            if node.kind in {"unary", "binary"} or node.identifier == "rank":
+                required = set().union(*children)
+            elif node.identifier in {"delay", "delta", "pct_change"}:
+                periods = plan.nodes[node.inputs[1]].value
+                if periods is not None and int(periods) == periods:
+                    lagged = {int(periods) + i for i in children[0]}
+                    required = lagged if node.identifier == "delay" else lagged | children[0]
+        offsets.append(required)
+    required = offsets[plan.root] if len(plan.field_names) == 1 else None
+
     def reason(asset, index):
-        if not price_only:
+        if not required:
             return "missing_expression"
-        start = index - plan.effective_lookback
-        window = np.asarray(history(plan.field_names[0], asset, max(0, start), index + 1),
-                            dtype=np.float64)
-        if not np.isfinite(window[-1]):
-            return "missing_price"
-        if start < 0:
-            return "insufficient_history"
-        if not np.isfinite(window[0]):
-            earlier = history(plan.field_names[0], asset, 0, start)
-            if not np.isfinite(np.asarray(earlier, dtype=np.float64)).any():
+        for lag in sorted(required):
+            position = index - lag
+            if position < 0 or data.instruments[asset].listed_from > data.sessions[position]:
                 return "insufficient_history"
-        return "missing_price" if not np.isfinite(window).all() else "missing_expression"
+            quote = history(plan.field_names[0], asset, position, position + 1)[0]
+            if quote is None or not math.isfinite(float(quote)):
+                return "missing_price"
+        return "missing_expression"
     return reason
 
 

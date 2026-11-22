@@ -1489,6 +1489,8 @@ def test_factor_daily_coverage_uses_observed_price_and_history_losses():
 
     fixture, run_input = _minimal_alpha_factor_case(formula="rank(pct_change(close, 20))")
     close = fixture.matrices["price.close.adjusted"]
+    for asset in list(fixture.instruments)[:6]:
+        fixture.instruments[asset] = InstrumentProfile("main", "", fixture.sessions[1])
     close[:6, 0] = np.nan
     close[6:10, 20] = np.nan
     close[12:, 21] = np.nan
@@ -1510,3 +1512,33 @@ def test_factor_daily_coverage_uses_observed_price_and_history_losses():
     assert [(d["alpha_candidate_count"], d["alpha_sample_count"], d["sample_count"])
             for d in days] == [(40, 30, 30), (40, 12, 0)]
     assert days[1]["unscored_label_exclusions"] == {"right_censored_by_research_period_end": 28}
+
+def test_momentum_missing_lag_is_the_same_on_every_worker_slice():
+    from thesistrace.research_kernel.alpha import evaluate_columnar_alpha_sessions
+
+    data, inp = _minimal_alpha_factor_case(formula="rank(pct_change(close, 20))")
+    data.matrices["price.close.adjusted"][0, 6:8] = np.nan
+    for source in (data, data.slice_sessions(data.sessions[6:])):
+        observed = evaluate_columnar_alpha_sessions(
+            source, compiled_alpha=inp.compiled_alpha_snapshot(), neutralization="none",
+            cancellation_check=lambda: None, collect_score_losses=True,
+        )
+        row = next(r for r in observed["sessions"] if r["session"] == "s27")
+        assert row["coverage_loss"] == {"missing_price": 1}
+        assert row["score_loss_by_asset"] == {"equity:000.SH": "missing_price"}
+
+
+def test_unreferenced_midwindow_quote_does_not_explain_division_by_zero():
+    from thesistrace.research_kernel.alpha import evaluate_columnar_alpha_sessions
+
+    data, inp = _minimal_alpha_factor_case(formula="1 / pct_change(close, 20)")
+    prices = data.matrices["price.close.adjusted"]
+    prices[:, :] = 100
+    for middle in (100, np.nan):
+        prices[0, 7] = middle
+        matrix = evaluate_columnar_alpha_sessions(
+            data, compiled_alpha=inp.compiled_alpha_snapshot(), neutralization="none",
+            cancellation_check=lambda: None, collect_score_losses=True,
+        )
+        losses = matrix["sessions"][20]["score_loss_by_asset"]
+        assert losses["equity:000.SH"] == "missing_expression"
