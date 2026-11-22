@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import date
+from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
 
 from thesistrace.data.canonical_mapping import (
     CanonicalMappingError,
@@ -16,6 +17,27 @@ UNIVERSE_NAMES = ("top300", "top1000", "top2000", "top3000")
 
 class GenerationValidationError(ValueError):
     pass
+
+
+def validate_first_trades(rows, calendar, instruments) -> None:
+    if not rows:
+        return
+    sessions = set(calendar)
+    identities = set(instruments)
+    seen = set()
+    for row in rows:
+        key = row["session"], row["instrument_id"]
+        try:
+            stamp = datetime.fromisoformat(row["first_trade_at"])
+        except (TypeError, ValueError) as error:
+            raise GenerationValidationError("First trade timestamp is invalid") from error
+        if stamp.tzinfo is None:
+            raise GenerationValidationError("First trade lacks an exchange timestamp")
+        local = stamp.astimezone(ZoneInfo("Asia/Shanghai"))
+        if (key in seen or local.date().isoformat() != key[0] or key[0] not in sessions
+                or key[1] not in identities or not time(9, 30) <= local.time() <= time(15)):
+            raise GenerationValidationError("First trade lies outside its market coordinate")
+        seen.add(key)
 
 
 def validate_canonical_generation(canonical: Mapping[str, object]) -> None:
@@ -73,20 +95,7 @@ def validate_canonical_generation(canonical: Mapping[str, object]) -> None:
             raise GenerationValidationError("Canonical Base Pool membership is invalid")
         base_by_session[session] = set(member_ids)
 
-    if "first_trades" in canonical:
-        from datetime import datetime, time
-        from zoneinfo import ZoneInfo
-
-        sessions = set(canonical["research_calendar"])
-        for first in canonical["first_trades"]:
-            stamp = datetime.fromisoformat(first["first_trade_at"])
-            if stamp.tzinfo is None:
-                raise GenerationValidationError("First trade lacks an exchange timestamp")
-            local = stamp.astimezone(ZoneInfo("Asia/Shanghai"))
-            if (local.date().isoformat() != first["session"] or first["session"] not in sessions
-                    or first["instrument_id"] not in listed_to_by_instrument
-                    or not time(9, 30) <= local.time() <= time(15)):
-                raise GenerationValidationError("First trade lies outside its market coordinate")
+    validate_first_trades(canonical.get("first_trades", ()), calendar, instrument_set)
     states = _rows(canonical, "trading_states")
     state_by_position = _unique_positions(states, "session", "Canonical Trading State")
     if (

@@ -62,6 +62,7 @@ from thesistrace.data.generation_validation import (
     UNIVERSE_NAMES,
     GenerationValidationError,
     validate_canonical_generation,
+    validate_first_trades,
 )
 from thesistrace.data.history_projection import HistoryProjectionCache
 from thesistrace.data.industry_source import validate_industry_membership_codes
@@ -268,6 +269,8 @@ class MountedGenerationStore:
             calendar[-1],
         ):
             raise GenerationStoreError("Streaming Bootstrap Research Calendar is invalid")
+
+        _validate_first_trade_table(static, calendar)
 
         session_specs = tuple(
             spec
@@ -650,6 +653,7 @@ class MountedGenerationStore:
             else:
                 session_manifests[spec.name] = self._read_table_manifest(spec, reference)
 
+        _validate_first_trade_table(static_tables, calendar)
         partition_count = (
             len(calendar) + GENERATION_SESSION_PARTITION_COUNT - 1
         ) // GENERATION_SESSION_PARTITION_COUNT
@@ -2103,6 +2107,20 @@ class MountedGenerationStore:
         normalized = {**normalized, "field_catalog": [
             row for _field_id, row in sorted({**retained_catalog, **refreshed_catalog}.items())
         ]}
+
+        if "first_trades" in normalized:
+            prior = []
+            if _family_reference(predecessor_root, FIRST_TRADE_FAMILY_SPEC.family_id):
+                spec, ref = self._family_table_reference(
+                    predecessor_root, FIRST_TRADE_FAMILY_SPEC.family_id, "first_trades"
+                )
+                prior = self._open_table(spec, ref, predecessor_calendar)
+            normalized = {**normalized, "first_trades": [
+                *(row for row in prior if row["session"] < replace_from_session),
+                *(row for row in normalized["first_trades"]
+                  if row["session"] >= replace_from_session),
+            ]}
+            _validate_first_trade_table(normalized, new_calendar)
 
         table_references: dict[str, dict[str, object]] = {}
         for family_spec in owned_specs:
@@ -4418,6 +4436,14 @@ def _require_sha256(value: object) -> None:
         or any(character not in "0123456789abcdef" for character in value)
     ):
         raise GenerationStoreError("Generation identity is incompatible")
+
+
+def _validate_first_trade_table(tables, calendar):
+    try:
+        validate_first_trades(tables.get("first_trades", ()), calendar,
+                              (row["instrument_id"] for row in tables["instruments"]))
+    except GenerationValidationError as error:
+        raise GenerationStoreError(str(error)) from error
 
 
 def _validate_generation(canonical: Mapping[str, object]) -> None:

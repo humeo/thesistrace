@@ -37,6 +37,45 @@ from thesistrace.data.source import (
 from thesistrace.publication.serialization import ParquetWriterContract, canonical_json_bytes
 
 
+def test_refresh_preserves_first_trade_before_window_and_replaces_within_it(tmp_path):
+    store = MountedGenerationStore(tmp_path)
+    market = _canonical(5)
+    days = market["research_calendar"]
+
+    def first(day, clock):
+        return {"session": day, "instrument_id": "equity:A.SH",
+                "first_trade_at": f"{day}T{clock}:00+08:00"}
+
+    market["first_trades"] = [first(days[0], "10:30"), first(days[2], "10:00")]
+    args = dict(prepared_at=datetime(2026, 8, 9, tzinfo=UTC), source_name="test", source_lineage={})
+    original = store.materialize(market, **args)
+    market["first_trades"] = [first(days[0], "14:00"), first(days[4], "11:00")]
+    changed = store.materialize_refresh(predecessor_manifest_sha256=original.manifest_sha256,
+        replacement_canonical=market, replace_from_session=days[2], **args)
+    assert store.validate_generation(changed.manifest_sha256) == changed
+    assert [store.first_trade(changed.manifest_sha256, "equity:A.SH", d)
+            for d in (days[0], days[2], days[4])] == [
+        first(days[0], "10:30")["first_trade_at"], None, first(days[4], "11:00")["first_trade_at"]
+    ]
+
+
+def test_streaming_first_trade_rejects_cross_date_timestamp(tmp_path):
+    store = MountedGenerationStore(tmp_path)
+    market = _canonical(3)
+    days = market["research_calendar"]
+    static = {k: market[k] for k in ("schema_version", "research_calendar", "instruments",
+                                     "field_catalog")}
+    static["first_trades"] = [{"session": days[2], "instrument_id": "equity:A.SH",
+                             "first_trade_at": f"{days[0]}T02:30:00+08:00"}]
+    stream = CanonicalBootstrapStream(source_name="test", source_lineage={}, static=static,
+        covered_session_range=(days[0], days[-1]), partitions=lambda: iter([
+            CanonicalSessionPartition(sessions=tuple(days), canonical={
+                k: market[k] for k in ("prices", "trading_states", "price_limits", "base_pool",
+                                       "liquidity_universes")})]))
+    with pytest.raises(GenerationStoreError, match="First trade"):
+        store.materialize_bootstrap_stream(stream, prepared_at=datetime(2026, 8, 9, tzinfo=UTC))
+
+
 @pytest.mark.parametrize("include_industry", (True, False))
 def test_streaming_bootstrap_materializes_the_same_generation(
     tmp_path: Path,
