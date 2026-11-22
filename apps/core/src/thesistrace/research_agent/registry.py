@@ -51,6 +51,7 @@ from thesistrace.daily_track.forward import (
     PublicationPage,
     StartForward,
 )
+from thesistrace.daily_track.forward_refresh import RefreshForward, RefreshReceipt
 from thesistrace.daily_track.quota import TrackingSelectionError
 from thesistrace.data.models import DataOverview
 from thesistrace.data.overview import DatasetOverviewTemporarilyUnavailable
@@ -424,6 +425,7 @@ DESTRUCTIVE_TOOL_ANNOTATIONS = ToolAnnotations(
 )
 
 PUBLIC_RESEARCH_TOOLS = {
+    "refresh_forward_test",
     "list_research_folders", "start_forward_test", "list_forward_tests", "get_forward_test",
     "run_experiment",
     "get_experiment",
@@ -533,6 +535,13 @@ class ResearchAgentCapabilityRegistry:
                 output_model=CatalogPage,
                 annotations=READ_ONLY_TOOL_ANNOTATIONS,
                 handler=self.lookup_catalog,
+            ),
+            ResearchAgentCapability(
+                name="refresh_forward_test",
+                description="Advance a tracked strategy through the contiguous published sessions.",
+                required_scope=ResearchAgentScope.TRACKING_EXECUTE,
+                input_model=RefreshForward, output_model=RefreshReceipt,
+                annotations=EFFECTFUL_TOOL_ANNOTATIONS, handler=self.refresh_forward_test,
             ),
             ResearchAgentCapability(
                 name="start_forward_test",
@@ -1147,6 +1156,9 @@ class ResearchAgentCapabilityRegistry:
         return self._modules.experiments.submit(
             self._authority, ExperimentCommand.model_validate(arguments),
         )
+
+    def refresh_forward_test(self, **params):
+        return self._modules.forward_tests.refresh(self._authority, RefreshForward(**params))
 
     def start_forward_test(self, **params):
         return self._modules.forward_tests.start(self._authority, StartForward(**params))

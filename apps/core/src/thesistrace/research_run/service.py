@@ -2454,6 +2454,69 @@ class ResearchRunService:
                 (owner, ref),
             ).fetchone()
 
+    def published_forward(self, owner, result_ref):
+        with self._database.transaction() as tx:
+            return tx.execute(
+                "SELECT t.id,t.origin,c.provenance AS result_provenance,c.created_at AS "
+                "published_at "
+                "FROM daily_tracks.session_checkpoints c JOIN daily_tracks.tracks t ON "
+                "t.id=c.track_id "
+                "WHERE t.researcher_id=%s AND c.manifest_sha256=%s AND t.first_session IS NOT NULL "
+                "AND c.progression_id IS NOT NULL",
+                (owner, result_ref),
+            ).fetchone()
+
+    def forward_report_segments(self, owner, tid, through, start):
+        after_end = None
+        while True:
+            with self._database.transaction() as tx:
+                rows = tx.execute(
+                    "SELECT c.manifest_sha256,c.provenance,c.boundary_session FROM "
+                    "daily_tracks.session_checkpoints c "
+                    "JOIN daily_tracks.tracks t ON t.id=c.track_id WHERE t.researcher_id=%s "
+                    "AND t.id=%s "
+                    "AND c.progression_id IS NOT NULL AND c.boundary_session<=%s AND "
+                    "c.boundary_session>=%s "
+                    "AND (%s::date IS NULL OR c.boundary_session>%s) ORDER BY "
+                    "c.boundary_session LIMIT 32",
+                    (owner, tid, through, start, after_end, after_end),
+                ).fetchall()
+            for row in rows:
+                yield PublishedRef(
+                    manifest_sha256=row["manifest_sha256"],
+                    kind="research.result",
+                    provenance=row["provenance"],
+                )
+            if len(rows) < 32:
+                break
+            after_end = rows[-1]["boundary_session"]
+
+    def forward_input_versions(self, owner, tid, through, start):
+        with self._database.transaction() as tx:
+            with tx.cursor(name="forward_input_versions") as rows:
+                rows.execute(
+                    "SELECT s.day::text AS session, j.provenance->'target'->>'data_ref' AS "
+                    "data_ref, "
+                    "c.created_at AS recorded_at FROM daily_tracks.tracks t JOIN "
+                    "daily_tracks.session_progressions j "
+                    "ON j.track_id=t.id JOIN daily_tracks.session_checkpoints c ON "
+                    "c.progression_id=j.id "
+                    "CROSS JOIN LATERAL unnest(j.target_sessions) AS s(day) "
+                    "WHERE t.researcher_id=%s AND t.id=%s AND c.boundary_session<=%s AND "
+                    "s.day>=%s ORDER BY s.day",
+                    (owner, tid, through, start),
+                )
+                for row in rows:
+                    yield {
+                        "session": row["session"],
+                        "stage": "valuation",
+                        "revision": 1,
+                        "data_ref": row["data_ref"],
+                        "observed_at": row["session"] + "T15:00:00+08:00",
+                        "recorded_at": row["recorded_at"].isoformat(),
+                        "observation_kind": "published_snapshot",
+                    }
+
     def experiment_row(self, researcher_id: UUID, run_id: str):
         row = self._run_row(researcher_id, run_id)
         return row if row and row["immutable_input"].get("research_plan") is not None else None

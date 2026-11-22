@@ -136,5 +136,98 @@
       {"name": "filled_shares", "type": "integer", "unit": "share", "nullable": true, "filter_ops": []},
       {"name": "reason", "type": "string", "unit": null, "nullable": true, "filter_ops": ["eq", "in"]}
     ]
+  },
+  "input_versions": {
+    "name": "input_versions",
+    "kind": "result",
+    "primary_key": [
+      "session",
+      "stage",
+      "revision"
+    ],
+    "default_select": [
+      "session",
+      "stage",
+      "revision",
+      "data_ref",
+      "observed_at",
+      "recorded_at",
+      "observation_kind"
+    ],
+    "columns": [
+      {
+        "name": "session",
+        "type": "date",
+        "unit": null,
+        "nullable": false,
+        "filter_ops": [
+          "eq",
+          "range",
+          "in"
+        ]
+      },
+      {
+        "name": "stage",
+        "type": "string",
+        "unit": null,
+        "nullable": false,
+        "filter_ops": [
+          "eq",
+          "in"
+        ]
+      },
+      {
+        "name": "revision",
+        "type": "integer",
+        "unit": null,
+        "nullable": false,
+        "filter_ops": [
+          "eq",
+          "in"
+        ]
+      },
+      {
+        "name": "data_ref",
+        "type": "string",
+        "unit": null,
+        "nullable": false,
+        "filter_ops": [
+          "eq",
+          "in"
+        ]
+      },
+      {
+        "name": "observed_at",
+        "type": "timestamp",
+        "unit": null,
+        "nullable": false,
+        "filter_ops": [
+          "eq",
+          "range",
+          "in"
+        ]
+      },
+      {
+        "name": "recorded_at",
+        "type": "timestamp",
+        "unit": null,
+        "nullable": false,
+        "filter_ops": [
+          "eq",
+          "range",
+          "in"
+        ]
+      },
+      {
+        "name": "observation_kind",
+        "type": "string",
+        "unit": null,
+        "nullable": false,
+        "filter_ops": [
+          "eq",
+          "in"
+        ]
+      }
+    ]
   }
 }

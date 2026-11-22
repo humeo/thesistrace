@@ -1,0 +1,99 @@
+from datetime import datetime
+
+import anyio
+import pytest
+from core_runtime import create_initialized_test_app, drop_product_schemas, isolated_core_settings
+from fastapi.testclient import TestClient
+from research_agent_mcp_runtime import (
+    assert_worker_succeeded,
+    publish_current_data,
+    run_research_worker_once,
+)
+from test_core_research_agent_mcp_runs import _mcp_client
+from test_momentum_research import momentum_market
+from test_policy_backtest import monthly_cash
+
+from thesistrace.entrypoints.runtime import core_environment_is_configured
+from thesistrace.entrypoints.schema import initialize_core
+from thesistrace.research_authoring.catalog import DATA_SOURCE
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
+def test_manual_refresh_advances_a_fresh_strategy_once_per_session(tmp_path):
+    settings = isolated_core_settings(tmp_path / "data")
+    settings.data_mount.mkdir(parents=True)
+    drop_product_schemas(settings)
+    initialize_core(settings.database_url)
+    try:
+        market = momentum_market()
+        from research_agent_mcp_runtime import field_catalog
+
+        market["field_catalog"] = field_catalog(market["research_calendar"][0])
+        days = publish_current_data(
+            settings, market=market, benchmark_closes={"2025-09-01": "100", "2025-09-02": "101"}
+        )
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            anyio.run(_advance, rest, settings, days, tmp_path)
+    finally:
+        drop_product_schemas(settings)
+
+
+async def _advance(rest, settings, days, tmp_path):
+    runtime = rest.app.state.core_runtime
+    api = "/api/forward-tests"
+    cat = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+    strategy = monthly_cash(cat, days)
+    runtime.forward_tests.clock = lambda: datetime.fromisoformat("2025-09-01T14:59:00+08:00")
+    start = rest.post(
+        api,
+        json={
+            "request_id": "start",
+            "plan": strategy["plan"],
+            "initial_state": strategy["run"]["initial_state"],
+            "data_source_ref": DATA_SOURCE,
+        },
+    )
+    assert start.status_code == 201, start.text
+    tid = start.json()["forward_test_id"]
+    route = api + "/" + tid
+    snapshot = rest.get(route).json()
+    assert snapshot["first_session"] == "2025-09-01" and snapshot["decision_through"] is None
+    async with _mcp_client(settings, tmp_path / "refresh.log") as mcp:
+
+        async def call(name, **args):
+            response = await mcp.call_tool(name, args)
+            assert not response.is_error, response.structured_content
+            return response.structured_content
+
+        assert (await call("list_forward_tests"))["items"][0]["result_ref"] is None
+        for index, day in enumerate(("2025-09-01", "2025-09-02")):
+            runtime.forward_tests.clock = lambda d=day: datetime.fromisoformat(
+                d + "T15:01:00+08:00"
+            )
+            request = {"request_id": "advance-" + day}
+            result = rest.post(route + "/refresh", json=request)
+            assert result.status_code == 200, result.text
+            receipt = result.json()
+            assert receipt["outcome"] == "queued", receipt
+            assert receipt["target"]["from_session"] == receipt["target"]["through_session"] == day
+            assert await call("refresh_forward_test", id=tid, **request) == {
+                **receipt,
+                "replayed": True,
+            }
+            assert (await call("refresh_forward_test", id=tid, request_id="other-" + day))[
+                "outcome"
+            ] == "already_queued"
+            assert_worker_succeeded(run_research_worker_once(settings, role="tracking"))
+            detail = await call("get_forward_test", id=tid)
+            assert detail["decision_through"] == day, detail
+            manifest = await call("read_result", result_ref=detail["result_ref"])
+            assert manifest["owner"] == {"kind": "forward_test", "forward_test_id": tid}
+            assert manifest["account_snapshot"]["cash"] == ("5000.00" if not index else "3999.70")
+            assert manifest["benchmark_baseline"]["level"] == 100
+            assert rest.get("/api/results/" + detail["result_ref"]).json() == manifest
+        assert (
+            rest.post(route + "/refresh", json={"request_id": "caught-up"}).json()["outcome"]
+            == "up_to_date"
+        )
+        reports = await call("get_forward_test", id=tid, view="publications")
+        assert [r["decision_through"] for r in reports["items"]] == ["2025-09-02", "2025-09-01"]

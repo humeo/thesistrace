@@ -123,9 +123,14 @@ def _now():
 
 
 class ForwardTests:
-    def __init__(self, database, plans, pages, quota_policy, *, clock=_now):
+    def __init__(self, database, plans, pages, quota_policy, snapshots, *, clock=_now):
         self.database, self.plans, self.pages = database, plans, pages
-        self.quota_policy, self.clock = quota_policy, clock
+        self.quota_policy, self.clock, self.snapshots = quota_policy, clock, snapshots
+
+    def refresh(self, actor, command):
+        from thesistrace.daily_track.forward_refresh import refresh_forward
+
+        return refresh_forward(self, actor, command)
 
     def start(self, actor, command):
         actor.require(ResearchScope.TRACKING_EXECUTE)
@@ -185,6 +190,9 @@ class ForwardTests:
                 "dependencies": [v.model_dump(mode="json") for v in preview.dependencies],
                 "warmup_sessions": preview.warmup_sessions,
             }
+            origin["evidence_policy"]["tables"].append(
+                {"table": "input_versions", "retention_days": None, "renewable": False}
+            )
             tx.execute(
                 "INSERT INTO "
                 "daily_tracks.tracks(researcher_id,id,status,origin,first_session,created_at) "

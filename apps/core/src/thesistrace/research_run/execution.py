@@ -21,6 +21,7 @@ from thesistrace.research_kernel.research_chunks import (
     AlphaFactorExecutionBinding,
     empty_research_continuation,
     execute_research_chunk,
+    rebind_forward_continuation,
 )
 from thesistrace.research_kernel.strategy_program_runtime import (
     StrategyProgramError,
@@ -74,6 +75,7 @@ class ResearchExecutionRequest:
     data_generation_id: str
     immutable_input: ImmutableRunInput
     resume_from: ResearchExecutionResume | None = None
+    forward_continuation: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -303,6 +305,7 @@ class SupervisedResearchExecutor:
                         "data_mount": str(self._data_mount),
                         "data_generation_id": request.data_generation_id,
                         "immutable_input": request.immutable_input.canonical_value(),
+                        "forward_continuation": request.forward_continuation,
                         "resume_from": (
                             None
                             if request.resume_from is None
@@ -426,6 +429,7 @@ def execute_request_chunks(
             generation_id,
             immutable_input,
             resume_from=resume_from,
+            forward_continuation=value.get("forward_continuation"),
             cancel_requested=cancel_requested,
         )
     except ResearchExecutionCancelled as error:
@@ -465,6 +469,7 @@ def _calculate_chunks(
     immutable_input: ImmutableRunInput,
     *,
     resume_from: ResearchExecutionResume | None,
+    forward_continuation: Mapping[str, object] | None = None,
     cancel_requested: Callable[[], bool],
 ) -> Iterator[dict[str, object]]:
     _require_not_cancelled(cancel_requested)
@@ -495,6 +500,13 @@ def _calculate_chunks(
         if resume_from is None
         else dict(resume_from.continuation)
     )
+    if forward_continuation is not None:
+        if resume_from or "forward_plan_ref" not in immutable_input.execution_terms:
+            raise ResearchExecutionInputInvalid("Unexpected forward strategy boundary")
+        continuation = dict(forward_continuation)
+        prior_day = continuation["strategy_state"]["daily"][-1]["session"]
+        if start_index < 1 or calendar[start_index - 1] != prior_day:
+            raise ResearchExecutionInputInvalid("Forward decision boundary is not consecutive")
     completed_ordinal = 0 if resume_from is None else resume_from.completed_chunk_ordinal
     alpha_factor_binding: AlphaFactorExecutionBinding | None = None
     if completed_ordinal == len(plan.chunks):
@@ -600,6 +612,10 @@ def _calculate_chunks(
                     ),
                     semantic_versions=immutable_input.semantic_versions,
                 )
+                if forward_continuation is not None:
+                    continuation = rebind_forward_continuation(
+                        continuation, run_input, alpha_factor_binding
+                    )
             input_seconds = monotonic() - input_started
             calculation = execute_research_chunk(
                 run_input=run_input,

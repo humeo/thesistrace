@@ -37,6 +37,20 @@ from thesistrace.research_kernel.strategy_program_runtime import (
 from thesistrace.research_kernel.terminal_state_schema import PendingTarget
 
 
+def strategy_contract_checksum(definition):
+    """Bind pending decisions to strategy terms across successive market snapshots."""
+    strategy = definition["strategy"]
+    if "forward_plan_ref" in strategy:
+        # These fields describe the newly admitted market window. The frozen
+        # schedule, program, signal, costs, account basis and plan ref remain bound.
+        window_fields = {"period", "month_starts", "benchmark_levels", "settled_at"}
+        definition = {
+            **definition,
+            "strategy": {key: value for key, value in strategy.items() if key not in window_fields},
+        }
+    return hashlib.sha256(canonical_json_bytes(definition)).hexdigest()
+
+
 def prepare_daily_strategy(
     research_data,
     alpha_matrix,
@@ -47,7 +61,7 @@ def prepare_daily_strategy(
     output_sessions=None,
     first_session_index=0,
 ):
-    checksum = hashlib.sha256(canonical_json_bytes(definition)).hexdigest()
+    checksum = strategy_contract_checksum(definition)
     strategy = definition["strategy"]
     if strategy["mode"] == "policy":
         return _ScheduledPolicy(research_data, strategy, checksum, alpha_matrix)

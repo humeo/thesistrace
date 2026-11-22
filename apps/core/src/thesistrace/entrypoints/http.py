@@ -59,6 +59,7 @@ from thesistrace.daily_track.forward import (
     PublicationPage,
     StartForward,
 )
+from thesistrace.daily_track.forward_refresh import RefreshForward, RefreshReceipt
 from thesistrace.daily_track.models import (
     DailyTrackCommonInputObservationsResultSection,
     DailyTrackCommonInputObservationsResultSectionInput,
@@ -734,6 +735,26 @@ def create_app(
                 path=json_pointer(error.errors()[0]["loc"]),
             ) from error
         return _runtime(request).forward_tests.list(actor, query)
+
+    @app.post(
+        "/api/forward-tests/{id}/refresh",
+        response_model=RefreshReceipt,
+        responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 429, 503)},
+    )
+    def refresh_forward_test(request: Request, id: ResourceId, command: dict, actor: SessionActor):
+        try:
+            if "id" in command:
+                raise ResearchOperationError(
+                    "INVALID_INPUT", "Track ID belongs in the path", path="/id"
+                )
+            args = RefreshForward.model_validate({**command, "id": id})
+        except ValidationError as error:
+            raise ResearchOperationError(
+                "INVALID_INPUT",
+                "Invalid tracking refresh",
+                path=json_pointer(error.errors()[0]["loc"]),
+            ) from error
+        return _runtime(request).forward_tests.refresh(actor, args)
 
     @app.get(
         "/api/forward-tests/{id}",

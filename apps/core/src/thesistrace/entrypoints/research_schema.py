@@ -30,6 +30,7 @@ def install_public_research_schemas(app: FastAPI) -> None:
             ("get_research_batch", "/api/research-batches/{id}", "get", "200"),
             ("list_research_batches", "/api/research-batches", "get", "200"),
             ("cancel_research_batch", "/api/research-batches/{id}/cancel", "post", "200"),
+            ("refresh_forward_test", "/api/forward-tests/{id}/refresh", "post", "200"),
             ("start_forward_test", "/api/forward-tests", "post", "201"),
             ("get_forward_test", "/api/forward-tests/{id}", "get", "200"),
             ("list_forward_tests", "/api/forward-tests", "get", "200"),
@@ -77,6 +78,11 @@ def install_public_research_schemas(app: FastAPI) -> None:
                         param["content"] = {"application/json": {"schema": schema}}
                     else:
                         param["schema"] = schema
+            if tool == "refresh_forward_test":
+                body = _component_refs(arguments["$defs"][arguments["$ref"].rsplit("/", 1)[-1]])
+                body["properties"].pop("id")
+                body["required"].remove("id")
+                operation["requestBody"]["content"]["application/json"]["schema"] = body
             if tool == "lookup_catalog":
                 fields = arguments["$defs"]["LookupCatalogInput"]["properties"]
                 for parameter in operation["parameters"]:

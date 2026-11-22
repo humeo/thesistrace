@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -23,6 +22,7 @@ from thesistrace.research_kernel.common_observations import (
     merge_common_input_sessions,
     record_common_input,
 )
+from thesistrace.research_kernel.daily_strategy import strategy_contract_checksum
 from thesistrace.research_kernel.direct_strategy import PythonProgram
 from thesistrace.research_kernel.exposure import validate_exposure
 from thesistrace.research_kernel.factor import build_forward_labels, evaluate_factor
@@ -331,7 +331,7 @@ class RunInput:
     def validate_strategy_continuation(self, state: Mapping[str, object]) -> None:
         """Bind resumable decisions to the frozen implementation before restoring it."""
         decision = DECISION_STATE_ADAPTER.validate_python(state["decision_state"])
-        checksum = hashlib.sha256(canonical_json_bytes(calculation_definition(self))).hexdigest()
+        checksum = strategy_contract_checksum(calculation_definition(self))
         if state["contract_checksum"] != checksum:
             raise KernelRunError("Strategy continuation differs from the frozen contract")
         if decision.mode == "awaiting_decision" and "schedule" in self.strategy_contract_snapshot():

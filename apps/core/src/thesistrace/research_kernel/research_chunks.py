@@ -1669,6 +1669,19 @@ def _is_sha256(value: object) -> bool:
     )
 
 
+def rebind_forward_continuation(continuation, run_input, binding):
+    if "forward_plan_ref" not in run_input.strategy_contract_snapshot():
+        raise ValueError("A forward continuation requires a registered strategy")
+    prior = validated_research_continuation(continuation, research_kind="strategy_backtest")
+    run_input.validate_strategy_continuation(prior["strategy_state"])
+    prior.update(
+        binding_checksum=binding.checksum,
+        alpha_factor_binding_checksum=binding.checksum,
+        strategy_input_checksum=_strategy_input_checksum(run_input),
+    )
+    return prior
+
+
 def _strategy_input_checksum(run_input: RunInput) -> str:
     encoded = canonical_json_bytes(run_input.strategy_contract_snapshot())
     return hashlib.sha256(encoded).hexdigest()

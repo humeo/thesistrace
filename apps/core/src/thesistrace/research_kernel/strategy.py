@@ -9,7 +9,11 @@ from fractions import Fraction
 from statistics import stdev
 
 from thesistrace.research_kernel.common_inputs import CLOSE_FIELD_ID
-from thesistrace.research_kernel.daily_strategy import decision_due, prepare_daily_strategy
+from thesistrace.research_kernel.daily_strategy import (
+    decision_due,
+    prepare_daily_strategy,
+    strategy_contract_checksum,
+)
 from thesistrace.research_kernel.numeric import (
     ACCOUNTING_CONTEXT,
     MAX_INITIAL_CASH_CNY,
@@ -383,7 +387,7 @@ def _execute_strategy(
     prices = research_data.close_execution_prices if use_close else research_data.execution_prices
     states = research_data.trading_states
     limits = research_data.price_limits
-    contract_checksum = hashlib.sha256(canonical_json_bytes(definition)).hexdigest()
+    contract_checksum = strategy_contract_checksum(definition)
     if continuation is not None and continuation["contract_checksum"] != contract_checksum:
         raise StrategyCalculationError("Continuation differs from Strategy contract")
     pending_target = None if continuation is None else continuation["pending_target"]

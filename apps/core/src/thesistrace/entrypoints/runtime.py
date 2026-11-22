@@ -19,6 +19,7 @@ from thesistrace.benchmark import (
 )
 from thesistrace.daily_track import DailyTrackService, SessionCoordinateRepository
 from thesistrace.daily_track.forward import ForwardTests
+from thesistrace.daily_track.forward_worker import ForwardWorker
 from thesistrace.daily_track.planning import DEFAULT_TRACKING_EXECUTION_MEMORY_BYTES
 from thesistrace.data import (
     DataRefreshService,
@@ -191,6 +192,7 @@ class CoreRuntime:
     research_runs: ResearchRunService
     daily_tracks: DailyTrackService
     forward_tests: ForwardTests
+    forward_worker: ForwardWorker
     daily_track_sessions: SessionCoordinateRepository
     publication: Publication
     readiness: CoreReadiness
@@ -333,11 +335,20 @@ def _open_runtime(
             pagination=pagination,
             catalog=ResearchCatalog(dataset_admission, pagination),
             plans=plans,
+            forward_worker=ForwardWorker(
+                database,
+                experiments,
+                research_runs,
+                publication,
+                settings.data_mount,
+                settings.tracking_execution_memory_bytes,
+            ),
             forward_tests=ForwardTests(
                 database,
                 plans,
                 pages,
                 quota_policy_lookup(os.environ.get("THESISTRACE_AUTH_INTERNAL_ORIGIN")),
+                dataset_admission,
             ),
             experiments=experiments,
             batches=ResearchBatches(research_batches, experiments, research_runs, database, pages),

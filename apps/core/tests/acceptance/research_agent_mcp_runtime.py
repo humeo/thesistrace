@@ -207,14 +207,16 @@ def publish_current_data(
     return sessions
 
 
-def run_research_worker_once(settings: CoreSettings) -> subprocess.CompletedProcess[str]:
+def run_research_worker_once(
+    settings: CoreSettings, *, role: str = "research"
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             sys.executable,
             "-m",
             "thesistrace.entrypoints.worker",
             "--role",
-            "research",
+            role,
             "--once",
         ],
         check=False,

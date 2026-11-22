@@ -227,10 +227,22 @@ class ResearchResults:
 
     def _published(self, actor, result_ref):
         record = self._runs.published_experiment(actor.researcher_id, result_ref)
-        if record is None:
-            raise ResearchOperationError("NOT_FOUND", "Published result was not found")
-        actor.require(ResearchScope.RESEARCH_READ)
-        frozen = FrozenResearchPlan.model_validate(record["immutable_input"]["research_plan"])
+        if record:
+            actor.require(ResearchScope.RESEARCH_READ)
+            frozen = FrozenResearchPlan.model_validate(record["immutable_input"]["research_plan"])
+            record["owner"] = {"kind": "experiment", "experiment_id": record["id"]}
+            plan_ref = frozen.plan_ref
+            plan = frozen.definition
+            data_ref = frozen.run["data_ref"]
+        else:
+            record = self._runs.published_forward(actor.researcher_id, result_ref)
+            if record is None:
+                raise ResearchOperationError("NOT_FOUND", "Published result was not found")
+            actor.require(ResearchScope.TRACKING_READ)
+            record["owner"] = {"kind": "forward_test", "forward_test_id": record["id"]}
+            plan_ref, plan = record["origin"]["plan_ref"], record["origin"]["plan"]
+            data_ref = record["result_provenance"]["data_ref"]
+        record.update(plan_ref=plan_ref, data_ref=data_ref)
         ref = PublishedRef(
             manifest_sha256=result_ref,
             kind="research.result",
@@ -238,7 +250,7 @@ class ResearchResults:
         )
         bundle = self._publication.read_selected(ref, frozenset({"research_report"}))
         report = json.loads(bundle.payloads["research_report"].content)
-        return record, frozen, ref, report
+        return record, plan, ref, report
 
     def account(self, actor, account_ref):
         prefix, _, result_ref = account_ref.partition(".")
@@ -262,7 +274,7 @@ class ResearchResults:
         else:
             result_ref = query.result_ref
             name = query.table
-        record, frozen, ref, report = self._published(actor, result_ref)
+        record, plan, ref, report = self._published(actor, result_ref)
         sample_ref = None
         for descriptor in report["tables"]:
             if descriptor["kind"] == "evidence":
@@ -278,10 +290,10 @@ class ResearchResults:
                 {
                     "view": "manifest",
                     "result_ref": result_ref,
-                    "plan_ref": frozen.plan_ref,
-                    "data_ref": frozen.run["data_ref"],
-                    "owner": {"kind": "experiment", "experiment_id": record["id"]},
-                    "kind": frozen.definition["task"]["kind"],
+                    "plan_ref": record["plan_ref"],
+                    "data_ref": record["data_ref"],
+                    "owner": record["owner"],
+                    "kind": plan["task"]["kind"],
                     "published_at": record["published_at"].isoformat(),
                     "tables": report["tables"],
                     "metrics": report["metrics"],
@@ -321,7 +333,32 @@ class ResearchResults:
             _validate_filter(columns[field], predicate)
         primary_key = table["primary_key"]
 
+        def forward_daily(after):
+            end = record["result_provenance"]["through_session"]
+            start = after[0] if after else report["coverage"]["window"]["from"]
+            for segment in self._runs.forward_report_segments(
+                actor.researcher_id, record["id"], end, start
+            ):
+                local_report = report
+                if segment.manifest_sha256 != ref.manifest_sha256:
+                    bundle = self._publication.read_selected(
+                        segment, frozenset({"research_report"})
+                    )
+                    local_report = json.loads(bundle.payloads["research_report"].content)
+                yield from _portfolio_rows(
+                    self._publication, segment, local_report, name, after, filters
+                )
+
         def rows_for(after):
+            if name == "input_versions":
+                return self._runs.forward_input_versions(
+                    actor.researcher_id,
+                    record["id"],
+                    record["result_provenance"]["through_session"],
+                    after[0] if after else report["coverage"]["window"]["from"],
+                )
+            if name == "portfolio_daily_account" and record["owner"]["kind"] == "forward_test":
+                return forward_daily(after)
             if name in {"portfolio_daily_account", "terminal_holdings"}:
                 return _portfolio_rows(self._publication, ref, report, name, after, filters)
             if name in {"factor_summary", "portfolio_summary"}:
@@ -344,7 +381,7 @@ class ResearchResults:
                             return
 
                 observations = merge(
-                    *(days(h) for h in frozen.definition["task"]["label"]["holding_sessions"]),
+                    *(days(h) for h in plan["task"]["label"]["holding_sessions"]),
                     key=lambda row: (row["session"], row["horizon"]),
                 )
                 return _factor_day_rows(observations, name)
@@ -574,7 +611,9 @@ def _portfolio_rows(publication, ref, report, name, after, filters):
         low, high = max(low, predicate.get("gte", low)), min(high, predicate.get("lte", high))
     if after:
         low = max(low, after[0])
-    previous = Decimal(report["return_baseline"]["net_asset_value"])
+    previous = Decimal(
+        report.get("previous_close_nav", report["return_baseline"]["net_asset_value"])
+    )
     basis = report["benchmark_baseline"]["level"]
     cent = Decimal("0.01")
     if low > high:

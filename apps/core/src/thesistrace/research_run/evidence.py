@@ -366,6 +366,9 @@ class ResultEvidence:
         rows = pq.read_table(source, columns=["session", "net_nav"]).to_pylist()
         if tuple(str(row["session"]) for row in rows) != tuple(sessions):
             raise ResearchResultError("Strategy valuation sessions differ from the plan")
+        self.observe_close_rows(rows)
+
+    def observe_close_rows(self, rows):
         if self._closing_peak is None:
             self._closing_peak = Decimal(self.scope.input.strategy["initial_cash_cny"])
         for row in rows:
@@ -375,6 +378,54 @@ class ResultEvidence:
                 self._closing_drawdown,
                 1 - self._closing_nav / self._closing_peak,
             )
+
+    def append_forward_chunk(self, chunk, publication):
+        ordinal = chunk["ordinal"]
+        sessions = self.scope.checkpoint_sessions(ordinal)
+        if (
+            ordinal != self._checkpoint_count + 1
+            or self.scope.input.research_kind != "strategy_backtest"
+        ):
+            raise ResearchResultError("Unexpected forward strategy chunk")
+        self._checkpoint_count = ordinal
+        common = chunk["common_input_observations"]
+        self.scope.validate_common(common, sessions)
+        if common:
+            staged = publication.stage(common_input_observation_payload(common))
+            self._common.append(self.scope.common_partition(staged, sessions))
+        rows = chunk["strategy_daily_observations"]
+        if tuple(row["session"] for row in rows) != sessions or chunk["holding_sessions"] != list(
+            sessions
+        ):
+            raise ResearchResultError(
+                "Forward observation coverage differs from the accepted target"
+            )
+        if not sessions:
+            return
+        self.observe_close_rows(rows)
+        payload = ParquetRowsPayload(
+            rows=tuple(rows), contract=STRATEGY_DAILY_OBSERVATIONS_CONTRACT
+        )
+        self._observations.append(
+            (publication.stage(payload), len(rows), sessions[0], sessions[-1])
+        )
+        self._holdings.add_segment(
+            list(sessions), chunk["holding_observations"], stage=publication.stage
+        )
+        append_staged_strategy_evidence(
+            self._strategy,
+            publication,
+            chunk["strategy_events"],
+            sessions=sessions,
+            staging_authority=None,
+        )
+
+    def restore_closing_performance(self, previous):
+        self._closing_peak = Decimal(previous["peak"])
+        self._closing_drawdown = Decimal(previous["drawdown"])
+
+    def closing_performance(self):
+        return {"peak": str(self._closing_peak), "drawdown": str(self._closing_drawdown)}
 
     def bind_strategy_partitions(
         self,
