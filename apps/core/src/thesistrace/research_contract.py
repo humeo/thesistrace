@@ -9,6 +9,7 @@ from importlib.resources import files
 
 from jsonschema import Draft202012Validator, FormatChecker
 from pydantic import ValidationError
+from starlette.routing import compile_path
 
 
 @cache
@@ -44,6 +45,28 @@ def standalone_schema(root: dict) -> dict:
 
 def tool_schema(name: str, side: str) -> dict:
     return standalone_schema(_contract()["x-tools"][name][side])
+
+
+@cache
+def _shared_rest_routes():
+    routes = []
+    for operation in _contract()["x-acceptance"]["operations"].values():
+        if "mcp" in operation:
+            method, path = operation["rest"].split(" ", 1)
+            pattern, _, _ = compile_path(path)
+            routes.append((method, pattern, operation["mcp"]))
+    return routes
+
+
+def shared_rest_tool(method, path):
+    return next(
+        (
+            name
+            for verb, pattern, name in _shared_rest_routes()
+            if method == verb and pattern.fullmatch(path)
+        ),
+        None,
+    )
 
 
 def owner_rest_contracts():

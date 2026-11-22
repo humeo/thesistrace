@@ -370,3 +370,59 @@ def test_forward_registration_migration_retries_and_rolls_back(prior_database, t
         )
     assert registration.migrate(db, apply=True)["status"] == "applied"
     assert registration.migrate(db, apply=True)["status"] == "already_current"
+
+
+def test_source_grant_migration_retains_archived_receipts_and_rolls_back(prior_database, tmp_path):
+    from psycopg.errors import UniqueViolation
+    from psycopg.types.json import Jsonb
+
+    from thesistrace.migrations import (
+        experiment_pages_0014,
+        factor_metrics_0013,
+        forward_registration_0016,
+        research_management_0015,
+        source_grants_0017,
+    )
+    from thesistrace.researcher import ResearcherIdentity, ResearcherService
+
+    db = prior_database
+    migrate(db, tmp_path, apply=True)
+    factor_metrics_0013.migrate(db, apply=True)
+    experiment_pages_0014.migrate(db, None, apply=True)
+    research_management_0015.migrate(db, apply=True)
+    forward_registration_0016.migrate(db, apply=True)
+    owner = ResearcherIdentity(
+        researcher_id=uuid4(), email="archive@example.test", display_label="Owner"
+    )
+    ResearcherService(db).bootstrap(owner)
+    with db.transaction() as tx:
+        tx.execute(
+            "INSERT INTO research_runs.owner_receipts(researcher_id,operation,request_id,"
+            "fingerprint,outcome) "
+            "VALUES(%s,'deleted_submission','removed','hash',%s)",
+            (owner.researcher_id, Jsonb({"plan_ref": "original"})),
+        )
+        tx.execute(
+            "INSERT INTO thesistrace_meta.migration_history(id,source_fingerprint,"
+            "target_fingerprint,updated_rows) "
+            "VALUES(%s,'test','test',0)",
+            (source_grants_0017.MIGRATION,),
+        )
+
+    def outcome():
+        with db.transaction() as tx:
+            return tx.execute(
+                "SELECT outcome FROM research_runs.owner_receipts WHERE request_id='removed'"
+            ).fetchone()["outcome"]
+
+    with pytest.raises(UniqueViolation):
+        source_grants_0017.migrate(db, apply=True)
+    assert outcome() == {"plan_ref": "original"}
+    with db.transaction() as tx:
+        tx.execute(
+            "DELETE FROM thesistrace_meta.migration_history WHERE id=%s",
+            (source_grants_0017.MIGRATION,),
+        )
+    assert source_grants_0017.migrate(db, apply=True)["status"] == "applied"
+    assert outcome() == {"plan_ref": "original", "source_grants": [["research:read"]]}
+    assert source_grants_0017.migrate(db, apply=True)["status"] == "already_current"

@@ -16,6 +16,7 @@ from thesistrace.research_authoring.plans import (
     PlanRequest,
     definition_ref,
     exchange_sessions,
+    uses_definition_reference,
 )
 from thesistrace.research_contract import validate_tool_input
 from thesistrace.research_errors import ResearchOperationError, ResourceId
@@ -235,7 +236,15 @@ class ForwardTests:
             }
 
         return ForwardReceipt.model_validate(
-            recorded_write(self.database, actor, "start_forward", None, command, register)
+            recorded_write(
+                self.database,
+                actor,
+                "start_forward",
+                None,
+                command,
+                register,
+                uses_sources=uses_definition_reference(command.plan),
+            )
         )
 
     def stop(self, actor, command):

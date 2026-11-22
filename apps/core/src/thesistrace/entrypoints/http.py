@@ -110,7 +110,7 @@ from thesistrace.research_agent import (
     ResearchAgentProductionSettings,
     create_research_agent_http_transport,
 )
-from thesistrace.research_agent.http_server import ResearcherBoundTokenVerifier
+from thesistrace.research_agent.http_server import ResearcherBoundTokenVerifier, delegated_actor
 from thesistrace.research_authoring.batches import (
     BatchCancel,
     BatchCancelReceipt,
@@ -135,7 +135,7 @@ from thesistrace.research_authoring.reference_models import (
 from thesistrace.research_batch import (
     ResearchBatchAdmissionIssue,
 )
-from thesistrace.research_contract import input_field_names
+from thesistrace.research_contract import input_field_names, shared_rest_tool
 from thesistrace.research_errors import (
     ErrorResponse,
     ResearchOperationError,
@@ -333,7 +333,8 @@ class DataRefreshActionReceipt(BaseModel):
 
 
 def research_session_actor(request: Request) -> ResearchActor:
-    return ResearchActor.owner(_researcher_id(request))
+    delegated = getattr(request.state, "delegated_actor", None)
+    return delegated if delegated is not None else ResearchActor.owner(_researcher_id(request))
 
 
 SessionActor = Annotated[ResearchActor, Depends(research_session_actor)]
@@ -448,8 +449,7 @@ def create_app(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 content={"detail": "Authentication unavailable"},
             )
-        # A delegated credential authenticates the agent on /mcp. It never
-        # grants the browser session authority used by the REST endpoints.
+        # Only the shared research operations accept a scoped agent credential.
         scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
         if scheme.lower() == "bearer":
             try:
@@ -462,11 +462,16 @@ def create_app(
                 return _auth_unavailable_response()
             if delegated is None:
                 return JSONResponse({"detail": "Authentication required"}, status_code=401)
-            denied = ErrorResponse.from_code(
-                "FORBIDDEN", "This endpoint requires a researcher session"
+            tool = shared_rest_tool(request.method, request.url.path)
+            if tool is None or tool not in research_agent_http.deployment_tool_allowlist:
+                denied = ErrorResponse.from_code(
+                    "FORBIDDEN", "Operation unavailable to this credential"
+                )
+                return JSONResponse(denied.model_dump(mode="json"), status_code=403)
+            request.state.delegated_actor = delegated_actor(
+                delegated, research_agent_http.supported_scopes
             )
-            return JSONResponse(denied.model_dump(mode="json"), status_code=403)
-        if request.url.path.startswith("/api/operator/"):
+        elif request.url.path.startswith("/api/operator/"):
             authorizer = _operator_authorizer(request)
             if authorizer is None:
                 return _auth_unavailable_response()
@@ -497,7 +502,7 @@ def create_app(
                 )
             request.state.researcher = researcher
         if request.method in {"POST", "PATCH", "DELETE"}:
-            if request.headers.get("origin") != expected_origin:
+            if scheme.lower() != "bearer" and request.headers.get("origin") != expected_origin:
                 return JSONResponse(
                     status_code=status.HTTP_403_FORBIDDEN,
                     content={"detail": "Origin not allowed"},
@@ -656,8 +661,11 @@ def create_app(
 
     @app.get("/api/catalog/entries", response_model=CatalogPage,
              responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 410, 422, 503)})
-    def lookup_catalog(request: Request, query: Annotated[CatalogQuery, Query()]):
-        return _runtime(request).catalog.lookup(_researcher_id(request), query)
+    def lookup_catalog(
+        request: Request, query: Annotated[CatalogQuery, Query()], actor: SessionActor
+    ):
+        actor.require(ResearchScope.RESEARCH_READ)
+        return _runtime(request).catalog.lookup(actor.researcher_id, query)
 
     @app.post("/api/research-plans/validate", response_model=PlanValidation,
               responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 503)})

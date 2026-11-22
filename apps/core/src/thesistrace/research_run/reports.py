@@ -315,6 +315,8 @@ class ResearchResults:
                 }
             )
         table = next((item for item in report["tables"] if item["name"] == name), None)
+        if evidence and (table is None or table["kind"] != "evidence"):
+            raise ResearchOperationError("NOT_FOUND", "Evidence reference was not published")
         if table is None or table["kind"] != ("evidence" if evidence else "result"):
             raise ResearchOperationError(
                 "INVALID_INPUT", "Result table was not published", path="/table"

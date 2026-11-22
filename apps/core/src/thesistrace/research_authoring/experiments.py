@@ -19,6 +19,7 @@ from thesistrace.research_authoring.plans import (
     PlanRequest,
     ResearchPlans,
     definition_ref,
+    uses_definition_reference,
 )
 from thesistrace.research_contract import canonical_json_numbers, validate_tool_input
 from thesistrace.research_errors import BusinessError, Issue, ResearchOperationError, ResourceId
@@ -56,6 +57,13 @@ class ExperimentCommand(BaseModel):
     folder_id: ResourceId = DEFAULT_FOLDER_ID
     hypothesis: str | None = None
     name: str | None = None
+
+    def uses_sources(self):
+        return bool(
+            self.derived_from
+            or self.run.get("initial_state", {}).get("kind") == "snapshot"
+            or uses_definition_reference(self.plan)
+        )
 
     @model_validator(mode="before")
     @classmethod
@@ -204,7 +212,8 @@ class ResearchExperiments:
         if previous is not None:
             if previous["outcome"]["outcome"] == "rejected":
                 prior = previous["outcome"]
-                actor.require_recorded_sources(prior.get("source_grants", []))
+                if command.uses_sources():
+                    actor.require_recorded_sources(prior["source_grants"])
                 _refuse_admission(
                     ResearchRunAdmissionRejectedOutcome(
                         outcome="rejected", issues=prior["issues"], replayed=True
@@ -212,7 +221,8 @@ class ResearchExperiments:
                 )
             archived = previous.get("archived")
             if archived is not None:
-                actor.require_recorded_sources(archived["source_grants"])
+                if command.uses_sources():
+                    actor.require_recorded_sources(archived["source_grants"])
                 return ExperimentReceipt(
                     experiment_id=previous["id"], request_id=command.request_id, replayed=True,
                     plan_ref=archived["plan_ref"], signals=archived["signals"],
@@ -220,7 +230,8 @@ class ResearchExperiments:
                     poll_after_ms=research_run_retry_after_seconds("queued") * 1000,
                 )
             stored = FrozenResearchPlan.model_validate(previous["immutable_input"]["research_plan"])
-            actor.require_recorded_sources(stored.source_grants)
+            if command.uses_sources():
+                actor.require_recorded_sources(stored.source_grants)
             return ExperimentReceipt.from_frozen(previous["id"], command.request_id, stored, True)
         executable, frozen, snapshot = self.prepare_execution(actor, command)
 

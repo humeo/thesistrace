@@ -508,3 +508,8 @@ CREATE TABLE research_runs.owner_receipts (
     outcome jsonb NOT NULL,
     PRIMARY KEY (researcher_id, operation, request_id)
 );
+
+ALTER TABLE research_runs.owner_receipts ADD CONSTRAINT owner_receipts_source_grants CHECK (
+    operation NOT IN ('deleted_submission','start_forward')
+    OR (outcome ? 'source_grants' AND jsonb_typeof(outcome->'source_grants') = 'array')
+);

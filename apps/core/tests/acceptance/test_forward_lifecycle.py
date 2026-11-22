@@ -5,6 +5,7 @@ import anyio
 import pytest
 from core_runtime import create_initialized_test_app, drop_product_schemas, isolated_core_settings
 from fastapi.testclient import TestClient
+from research_agent_mcp_runtime import assert_worker_succeeded, run_research_worker_once
 from test_core_research_agent_mcp_http import _app, _DeterministicOAuthIssuer, _mcp_client
 from test_forward_refresh import publish_tracking_data
 from test_policy_backtest import monthly_cash
@@ -102,10 +103,64 @@ async def _exercise(rest, delegate, issuer, days, settings):
         }
         child = await call("run_experiment", command)
         assert (await call("run_experiment", command)) == {**child, "replayed": True}
+        assert_worker_succeeded(run_research_worker_once(settings))
         detail = rest.get("/api/experiments/" + child["experiment_id"]).json()
+        assert detail["state"] == "succeeded", detail
+        result = "/api/results/" + detail["result_ref"]
+        account = rest.get(result).json()
+        assert account["account_snapshot"]["cash"] == "5000.00"
+        assert account["return_baseline"] == {
+            "as_of": "2025-09-01T15:00:00+08:00",
+            "net_asset_value": "5000.00",
+        }
+        assert account["benchmark_baseline"]["level"] == 100
+        assert rest.get(result + "/tables/terminal_holdings").json()["rows"] == []
+        denied_history = await mcp.call_tool("read_result", {"result_ref": detail["result_ref"]})
+        assert denied_history.structured_content["error"]["code"] == "FORBIDDEN"
+
         assert detail["derived_from"] == command["derived_from"]
         data = await call(
             "read_result", {"result_ref": refs[-1], "table": "portfolio_daily_account", "limit": 1}
+        )
+        auth = {"Authorization": "Bearer " + token}
+        assert delegate.get("/api/results/" + refs[-1], headers=auth).status_code == 200
+        assert delegate.get(result, headers=auth).status_code == 403
+        assert (
+            delegate.get("/api/evidence/factor_samples." + refs[0], headers=auth).status_code == 404
+        )
+        assert delegate.post("/api/experiments", headers=auth, json=command).json() == {
+            **child,
+            "replayed": True,
+        }
+        evidence_id = "execution_events." + refs[1]
+
+        def retention():
+            with runtime.database.transaction() as tx:
+                return tx.execute(
+                    "SELECT expires_at FROM publication.payload_retention WHERE manifest_sha256=%s",
+                    (refs[1],),
+                ).fetchone()["expires_at"]
+
+        expiry = retention()
+        issuer.replace_grant(token, ("research:read", "research:execute"))
+        revoked = await mcp.call_tool(
+            "read_result",
+            {
+                "result_ref": refs[-1],
+                "table": "portfolio_daily_account",
+                "limit": 1,
+                "cursor": data["next_cursor"],
+            },
+        )
+        rest_revoked = delegate.get(
+            "/api/results/" + refs[-1] + "/tables/portfolio_daily_account",
+            headers=auth,
+            params={"limit": 1, "cursor": data["next_cursor"]},
+        )
+        assert rest_revoked.status_code == 403
+        assert revoked.structured_content["error"]["code"] == "FORBIDDEN"
+        issuer.replace_grant(
+            token, ("tracking:read", "tracking:execute", "tracking:stop", "research:execute")
         )
         restricted = issuer.issue(scopes=("research:read", "research:execute"))
         async with _mcp_client(delegate.app, restricted) as limited:
@@ -119,11 +174,12 @@ async def _exercise(rest, delegate, issuer, days, settings):
                         "cursor": data["next_cursor"],
                     },
                 ),
-                ("read_evidence", {"evidence_ref": "execution_events." + refs[1]}),
+                ("read_evidence", {"evidence_ref": evidence_id}),
                 ("run_experiment", command),
             ]:
                 denied = await limited.call_tool(name, args)
                 assert denied.structured_content["error"]["code"] == "FORBIDDEN"
+        assert retention() == expiry
         runtime.forward_tests.clock = lambda: datetime.fromisoformat("2025-09-04T16:00:00+08:00")
         assert (
             rest.post(path + "/refresh", json={"request_id": "race"}).json()["outcome"] == "queued"

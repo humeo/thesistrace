@@ -269,6 +269,12 @@ def signal_locations(task: dict):
             yield name, policy["signals"], name, path + "/signals/" + name
 
 
+def uses_definition_reference(plan):
+    return "plan_ref" in plan or any(
+        "signal_ref" in parent[key] for _, parent, key, _ in signal_locations(plan["task"])
+    )
+
+
 class ResearchPlans:
     def __init__(self, snapshots: DatasetAdmissionService, find_definition: FindDefinition,
                  read_account: Callable):

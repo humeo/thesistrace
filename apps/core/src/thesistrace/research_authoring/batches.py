@@ -320,14 +320,14 @@ class ResearchBatches:
                     prepared,
                     research_scope={**scope, "period": frozen.run["period"]},
                 )
-            if outcome.replayed:
+            if outcome.replayed and any(child.uses_sources() for child in children):
                 with self.database.transaction() as tx:
                     row = tx.execute(
                         "SELECT scope->'source_grants' AS grants FROM research_batches.batches "
                         "WHERE researcher_id=%s AND id=%s",
                         (owner, outcome.batch.id),
                     ).fetchone()
-                actor.require_recorded_sources(row["grants"] or [])
+                actor.require_recorded_sources(row["grants"])
             return BatchReceipt(
                 request_id=command.request_id,
                 batch_id=outcome.batch.id,
