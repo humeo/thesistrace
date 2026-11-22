@@ -205,6 +205,7 @@ from thesistrace.research_run.result import (
     read_semantic_result_section,
     read_strategy_reporting_bundle,
 )
+from thesistrace.research_run.versions import read_documents, record_result, release_result
 from thesistrace.research_series import OpenTimeUnverifiable
 from thesistrace.researcher.quota import (
     QuotaPolicyLookup,
@@ -770,10 +771,17 @@ class ResearchRunService:
             lock_publication_mutation(transaction)
             authorize_batch(transaction)
             self._validate_batch_owned_run_in_transaction(transaction, claim)
-            published = self._publication.record(
-                transaction, prepared,
-                expiring_payloads=(strategy_event_payload_names(prepared.payload_sha256s)
-                                   | expiring_sample_names(prepared.payload_sha256s)),
+            published = record_result(
+                self._publication,
+                transaction,
+                prepared,
+                claim.immutable_input.research_plan.run["data_ref"]
+                if claim.immutable_input.research_plan
+                else None,
+                expiring_payloads=(
+                    strategy_event_payload_names(prepared.payload_sha256s)
+                    | expiring_sample_names(prepared.payload_sha256s)
+                ),
             )
             updated = transaction.execute(
                 """
@@ -925,10 +933,17 @@ class ResearchRunService:
             lock_publication_mutation(transaction)
             authorize_batch(transaction)
             self._validate_batch_owned_run_in_transaction(transaction, claim)
-            published = self._publication.record(
-                transaction, prepared,
-                expiring_payloads=(strategy_event_payload_names(prepared.payload_sha256s)
-                                   | expiring_sample_names(prepared.payload_sha256s)),
+            published = record_result(
+                self._publication,
+                transaction,
+                prepared,
+                claim.immutable_input.research_plan.run["data_ref"]
+                if claim.immutable_input.research_plan
+                else None,
+                expiring_payloads=(
+                    strategy_event_payload_names(prepared.payload_sha256s)
+                    | expiring_sample_names(prepared.payload_sha256s)
+                ),
             )
             HoldingRetention(self._database, self._publication).record(
                 transaction, unit_id=claim.run_id, researcher_id=claim.researcher_id,
@@ -1991,7 +2006,8 @@ class ResearchRunService:
                     self._track_references_result is not None
                     and self._track_references_result(transaction, manifest_sha256)
                 )
-                self._publication.release_manifest_in_transaction(
+                release_result(
+                    self._publication,
                     transaction,
                     manifest_sha256,
                     still_referenced=still_referenced,
@@ -2498,6 +2514,10 @@ class ResearchRunService:
             result=result,
         )
 
+    def result_documents(self, result_ref):
+        with self._database.transaction() as tx:
+            return read_documents(tx, result_ref)
+
     def published_experiment(self, owner: UUID, ref: str):
         with self._database.transaction() as tx:
             return tx.execute(
@@ -2512,12 +2532,14 @@ class ResearchRunService:
     def published_forward(self, owner, result_ref):
         with self._database.transaction() as tx:
             return tx.execute(
-                "SELECT t.id,t.origin,c.provenance AS result_provenance,c.created_at AS "
+                "SELECT t.id,t.origin,c.boundary_session,c.provenance AS result_provenance,"
+                "c.created_at AS "
                 "published_at "
                 "FROM daily_tracks.session_checkpoints c JOIN daily_tracks.tracks t ON "
                 "t.id=c.track_id "
                 "WHERE t.researcher_id=%s AND c.manifest_sha256=%s AND t.first_session IS NOT NULL "
-                "AND c.progression_id IS NOT NULL",
+                "AND EXISTS(SELECT FROM research_runs.result_versions v WHERE "
+                "v.public_ref=c.manifest_sha256)",
                 (owner, result_ref),
             ).fetchone()
 
@@ -2530,18 +2552,15 @@ class ResearchRunService:
                     "daily_tracks.session_checkpoints c "
                     "JOIN daily_tracks.tracks t ON t.id=c.track_id WHERE t.researcher_id=%s "
                     "AND t.id=%s "
-                    "AND c.progression_id IS NOT NULL AND c.boundary_session<=%s AND "
+                    "AND EXISTS(SELECT FROM research_runs.result_versions v WHERE "
+                    "v.public_ref=c.manifest_sha256) AND c.boundary_session<=%s AND "
                     "c.boundary_session>=%s "
                     "AND (%s::date IS NULL OR c.boundary_session>%s) ORDER BY "
                     "c.boundary_session LIMIT 32",
                     (owner, tid, through, start, after_end, after_end),
                 ).fetchall()
             for row in rows:
-                yield PublishedRef(
-                    manifest_sha256=row["manifest_sha256"],
-                    kind="research.result",
-                    provenance=row["provenance"],
-                )
+                yield row["manifest_sha256"]
             if len(rows) < 32:
                 break
             after_end = rows[-1]["boundary_session"]
@@ -2550,13 +2569,14 @@ class ResearchRunService:
         with self._database.transaction() as tx:
             with tx.cursor(name="forward_input_versions") as rows:
                 rows.execute(
-                    "SELECT s.day::text AS session, j.provenance->'target'->>'data_ref' AS "
+                    "SELECT s.day::text AS session, v.data_ref AS "
                     "data_ref, "
-                    "c.created_at AS recorded_at FROM daily_tracks.tracks t JOIN "
-                    "daily_tracks.session_progressions j "
-                    "ON j.track_id=t.id JOIN daily_tracks.session_checkpoints c ON "
-                    "c.progression_id=j.id "
-                    "CROSS JOIN LATERAL unnest(j.target_sessions) AS s(day) "
+                    "c.created_at AS recorded_at, c.provenance FROM daily_tracks.tracks t JOIN "
+                    "daily_tracks.session_checkpoints c ON c.track_id=t.id "
+                    "JOIN research_runs.result_versions v ON v.public_ref=c.manifest_sha256 "
+                    "LEFT JOIN daily_tracks.session_progressions j ON c.progression_id=j.id "
+                    "CROSS JOIN LATERAL unnest(COALESCE(j.target_sessions,"
+                    "ARRAY[c.boundary_session])) AS s(day) "
                     "WHERE t.researcher_id=%s AND t.id=%s AND c.boundary_session<=%s AND "
                     "s.day>=%s ORDER BY s.day",
                     (owner, tid, through, start),
@@ -2567,7 +2587,12 @@ class ResearchRunService:
                         "stage": "valuation",
                         "revision": 1,
                         "data_ref": row["data_ref"],
-                        "observed_at": row["session"] + "T15:00:00+08:00",
+                        "observed_at": row["session"]
+                        + (
+                            "T15:00:00+08:00"
+                            if "advance_id" in row["provenance"]
+                            else "T09:30:00+08:00"
+                        ),
                         "recorded_at": row["recorded_at"].isoformat(),
                         "observation_kind": "published_snapshot",
                     }
@@ -3978,10 +4003,17 @@ class ResearchRunService:
         with self._database.transaction() as transaction:
             lock_publication_mutation(transaction)
             self._validate_current_execution_in_transaction(transaction, claim)
-            published = self._publication.record(
-                transaction, prepared,
-                expiring_payloads=(strategy_event_payload_names(prepared.payload_sha256s)
-                                   | expiring_sample_names(prepared.payload_sha256s)),
+            published = record_result(
+                self._publication,
+                transaction,
+                prepared,
+                claim.immutable_input.research_plan.run["data_ref"]
+                if claim.immutable_input.research_plan
+                else None,
+                expiring_payloads=(
+                    strategy_event_payload_names(prepared.payload_sha256s)
+                    | expiring_sample_names(prepared.payload_sha256s)
+                ),
             )
             if holding_prepared is not None:
                 HoldingRetention(self._database, self._publication).record(

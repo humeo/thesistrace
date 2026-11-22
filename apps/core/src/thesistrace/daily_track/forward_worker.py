@@ -23,6 +23,7 @@ from thesistrace.research_run.execution import (
 from thesistrace.research_run.planning import ResearchChunkCapacityError
 from thesistrace.research_run.reporting import report_tables
 from thesistrace.research_run.service import ResearchRunAdmissionRejected
+from thesistrace.research_run.versions import record_result
 from thesistrace.strategy_evidence import strategy_event_payload_names
 
 
@@ -175,7 +176,7 @@ class ForwardWorker:
                 return True
         return False
 
-    def _prepare(self, track, job, capacity):
+    def prepare_interval(self, track, job, capacity):
         origin = track["origin"]
         plan = deepcopy(origin["plan"])
         for name, parent, key, _ in signal_locations(plan["task"]):
@@ -185,7 +186,7 @@ class ForwardWorker:
             request_id=job["id"],
             plan=plan,
             run={
-                "initial_state": origin["initial_state"],
+                "initial_state": origin["calculation_initial_state"],
                 "data_ref": target["data_ref"],
                 "period": {
                     "decision_from": target["from_session"],
@@ -226,7 +227,7 @@ class ForwardWorker:
             raise ResearchExecutionError(error.issues[0].message) from error
 
     def _execute(self, track, job, previous, capacity, emit):
-        immutable = self._prepare(track, job, capacity)
+        immutable = self.prepare_interval(track, job, capacity)
         if immutable.execution_plan.estimated_peak_bytes > capacity:
             raise TrackingCapacity(immutable.execution_plan.estimated_peak_bytes)
 
@@ -271,11 +272,18 @@ class ForwardWorker:
                     report["previous_close_nav"] = previous["closing_nav"]
                     baseline = previous["benchmark_baseline"]
                     report["benchmark_baseline"] = baseline
-                    basis = baseline["level"]
+                    basis = baseline["level"] if baseline else None
+                    report["return_baseline"] = previous["return_baseline"]
                     last = report["benchmark_levels"].get(job["target_end_session"].isoformat())
                     start = track["first_session"].isoformat()
                     for metric in report["summary"]:
                         metric["period_from"] = start
+                        if metric["metric_id"] == "total_return":
+                            amount = Decimal(report["return_baseline"]["net_asset_value"])
+                            nav = Decimal(
+                                chunk["final_values"]["terminal_strategy_state"]["net_nav"]
+                            )
+                            metric["value"] = float(nav / amount - 1)
                         if metric["metric_id"] == "benchmark_return":
                             metric["value"] = (
                                 float(Decimal(last) / Decimal(str(basis)) - 1)
@@ -321,12 +329,17 @@ class ForwardWorker:
                         or locked["execution_fence"] != track["execution_fence"]
                     ):
                         raise ResearchExecutionCancelled("Tracking publication was fenced")
-                    ref = self.publication.record(
-                        tx, prepared, expiring_payloads=strategy_event_payload_names(payloads)
+                    ref = record_result(
+                        self.publication,
+                        tx,
+                        prepared,
+                        job["provenance"]["target"]["data_ref"],
+                        expiring_payloads=strategy_event_payload_names(payloads),
                     )
                     state = {
                         "continuation": chunk["continuation"],
                         "closing_performance": evidence.closing_performance(),
+                        "return_baseline": report["return_baseline"],
                         "benchmark_baseline": report["benchmark_baseline"],
                         "closing_nav": chunk["final_values"]["terminal_strategy_state"][
                             "last_daily_observation"

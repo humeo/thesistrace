@@ -513,3 +513,10 @@ ALTER TABLE research_runs.owner_receipts ADD CONSTRAINT owner_receipts_source_gr
     operation NOT IN ('deleted_submission','start_forward')
     OR (outcome ? 'source_grants' AND jsonb_typeof(outcome->'source_grants') = 'array')
 );
+
+CREATE TABLE research_runs.result_versions (
+    public_ref text PRIMARY KEY REFERENCES publication.manifests(sha256) ON DELETE CASCADE,
+    header_ref text NOT NULL REFERENCES publication.manifests(sha256),
+    rows_ref text NOT NULL REFERENCES publication.manifests(sha256),
+    data_ref text NOT NULL
+);

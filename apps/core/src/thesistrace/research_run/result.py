@@ -253,6 +253,13 @@ def result_publication_payloads(
         "strategy_summary": JsonPayload(copy.deepcopy(result["strategy_summary"])),
         "terminal_strategy_state": JsonPayload(terminal_state),
     }
+    payloads.update(portfolio_table_payloads(observations, positions))
+    return payloads
+
+
+def portfolio_table_payloads(observations, positions):
+    """Partition the published account and holdings tables with the same writer contract."""
+    payloads = {}
     partitions: list[dict[str, object]] = []
     for partition_index, start in enumerate(
         range(0, len(observations), RESULT_DAILY_PARTITION_SESSION_COUNT)

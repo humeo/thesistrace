@@ -14,7 +14,7 @@ from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, ConfigDict, RootModel, model_validator
 
 from thesistrace._paging import CollectionPagination, InvalidPageCursor, PageCapacityError
-from thesistrace.publication import Publication, PublicationUnavailableError, PublishedRef
+from thesistrace.publication import Publication, PublicationUnavailableError
 from thesistrace.publication.payload_retention import PayloadRetention
 from thesistrace.research_access import ResearchActor, ResearchScope
 from thesistrace.research_contract import validate_tool_input
@@ -239,7 +239,6 @@ class ResearchResults:
             record["owner"] = {"kind": "experiment", "experiment_id": record["id"]}
             plan_ref = frozen.plan_ref
             plan = frozen.definition
-            data_ref = frozen.run["data_ref"]
         else:
             record = self._runs.published_forward(actor.researcher_id, result_ref)
             if record is None:
@@ -249,16 +248,13 @@ class ResearchResults:
             actor.require_source(ResearchScope.TRACKING_READ)
             record["owner"] = {"kind": "forward_test", "forward_test_id": record["id"]}
             plan_ref, plan = record["origin"]["plan_ref"], record["origin"]["plan"]
-            data_ref = record["result_provenance"]["data_ref"]
-        record.update(plan_ref=plan_ref, data_ref=data_ref)
-        ref = PublishedRef(
-            manifest_sha256=result_ref,
-            kind="research.result",
-            provenance=record["result_provenance"],
-        )
-        bundle = self._publication.read_selected(ref, frozenset({"research_report"}))
+        documents = self._runs.result_documents(result_ref)
+        if documents.source.provenance != record["result_provenance"]:
+            raise ValueError("Published result does not match the owning record")
+        record.update(plan_ref=plan_ref, data_ref=documents.data_ref, source=documents.source)
+        bundle = self._publication.read_selected(documents.header, frozenset({"research_report"}))
         report = json.loads(bundle.payloads["research_report"].content)
-        return record, plan, ref, report
+        return record, plan, documents.rows, report
 
     def account(self, actor, account_ref):
         prefix, _, result_ref = account_ref.partition(".")
@@ -288,7 +284,7 @@ class ResearchResults:
         for descriptor in report["tables"]:
             if descriptor["kind"] == "evidence":
                 sample_ref = f"{descriptor['name']}.{result_ref}"
-                retention = self._retention.describe(ref)
+                retention = self._retention.describe(record["source"])
                 descriptor.update(
                     evidence_ref=sample_ref,
                     availability=retention["status"] if retention else "not_recorded",
@@ -345,28 +341,31 @@ class ResearchResults:
         primary_key = table["primary_key"]
 
         def forward_daily(after):
-            end = record["result_provenance"]["through_session"]
+            end = record["boundary_session"].isoformat()
             start = after[0] if after else report["coverage"]["window"]["from"]
             for segment in self._runs.forward_report_segments(
                 actor.researcher_id, record["id"], end, start
             ):
                 local_report = report
-                if segment.manifest_sha256 != ref.manifest_sha256:
+                segment_ref = ref
+                if segment != result_ref:
+                    documents = self._runs.result_documents(segment)
+                    segment_ref = documents.rows
                     bundle = self._publication.read_selected(
-                        segment, frozenset({"research_report"})
+                        documents.header, frozenset({"research_report"})
                     )
                     local_report = json.loads(bundle.payloads["research_report"].content)
                 for row in _portfolio_rows(
-                    self._publication, segment, local_report, name, after, filters
+                    self._publication, segment_ref, local_report, name, after, filters
                 ):
-                    yield {**row, "source_evidence": f"execution_events.{segment.manifest_sha256}"}
+                    yield {**row, "source_evidence": f"execution_events.{segment}"}
 
         def rows_for(after):
             if name == "input_versions":
                 return self._runs.forward_input_versions(
                     actor.researcher_id,
                     record["id"],
-                    record["result_provenance"]["through_session"],
+                    record["boundary_session"].isoformat(),
                     after[0] if after else report["coverage"]["window"]["from"],
                 )
             if name == "portfolio_daily_account" and record["owner"]["kind"] == "forward_test":
@@ -451,6 +450,8 @@ class ResearchResults:
 
         if table["availability"] != "available":
             return empty(table["availability"])
+
+        ref = record["source"]
 
         def read_detail(tx):
             def payload(part):
@@ -605,11 +606,12 @@ def _portfolio_rows(publication, ref, report, name, after, filters):
             yield {
                 "asset": stock.removeprefix("equity:"),
                 "shares": row["execution_shares"],
-                "sellable_shares": row["execution_shares"]
-                - report["locked_shares"].get(stock, 0),
+                "sellable_shares": row["execution_shares"] - report["locked_shares"].get(stock, 0),
                 "as_of": snapshot_at,
                 "close_value": f"{value:.2f}"
-                if value is not None and snapshot_at == report["last_valued_at"]
+                if value is not None
+                and report["valuation_basis"] == "session_close"
+                and snapshot_at == report["last_valued_at"]
                 else None,
             }
         return
@@ -626,7 +628,7 @@ def _portfolio_rows(publication, ref, report, name, after, filters):
     previous = Decimal(
         report.get("previous_close_nav", report["return_baseline"]["net_asset_value"])
     )
-    basis = report["benchmark_baseline"]["level"]
+    basis = (report["benchmark_baseline"] or {}).get("level")
     cent = Decimal("0.01")
     if low > high:
         return

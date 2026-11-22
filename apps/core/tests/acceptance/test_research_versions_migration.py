@@ -1,0 +1,330 @@
+"""Restore a source-release backup and read the published identities over both transports."""
+
+import subprocess
+from dataclasses import replace
+from datetime import datetime
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import anyio
+import boto3
+import pytest
+from core_runtime import (
+    TEST_RESEARCHER,
+    create_initialized_test_app,
+    drop_product_schemas,
+    isolated_core_settings,
+)
+from fastapi.testclient import TestClient
+from psycopg.errors import RaiseException
+from pydantic import TypeAdapter
+from research_agent_mcp_runtime import field_catalog, publish_current_data
+from test_core_current_head_research_run_execution import _canonical
+from test_core_research_agent_mcp_runs import _mcp_client
+from test_python_direct_strategy import command as direct_command
+from test_python_framework_strategy import SESSIONS
+
+from thesistrace._postgres import PostgresDatabase, initialize_schemas
+from thesistrace._postgres.schema import verify_schemas
+from thesistrace.entrypoints import runtime as services
+from thesistrace.entrypoints.runtime import core_environment_is_configured
+from thesistrace.migrations import research_versions_0018 as upgrade
+from thesistrace.research_run.models import ResearchRunSubmissionCommand, StartTrackingCommand
+from thesistrace.researcher import ResearcherService
+
+pytestmark = pytest.mark.skipif(
+    not core_environment_is_configured(), reason="isolated runtime required"
+)
+
+
+@pytest.mark.usefixtures("paid_pro_quota")
+def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_path, monkeypatch):
+    settings = isolated_core_settings(tmp_path / "market")
+    settings.data_mount.mkdir(parents=True)
+    drop_product_schemas(settings)
+    db = PostgresDatabase(settings.database_url)
+    db.open()
+    try:
+        initialize_schemas(db, upgrade.previous_schemas())
+        ResearcherService(db).bootstrap(TEST_RESEARCHER)
+        market = _canonical(SESSIONS[:4], price_offset=0, available_field_id="price.close.adjusted")
+        for row, (opening, closing) in zip(
+            market["prices"], [(10, 10), (10, 12), (9, 12.5), (10, 10)], strict=True
+        ):
+            for key, value in dict(
+                open=opening, close=closing, high=max(opening, closing), low=min(opening, closing)
+            ).items():
+                row[key + "_raw"] = format(value, ".4f")
+                row[key + "_adj"] = format(value, ".8f")
+        for limit in market["price_limits"]:
+            limit.update(upper="20.0000", lower="5.0000")
+        market["field_catalog"] = field_catalog(SESSIONS[0])
+        publish_current_data(settings, market=market)
+        owner = TEST_RESEARCHER.researcher_id
+        with monkeypatch.context() as old:
+            old.setattr(
+                services,
+                "verify_core_schema",
+                lambda conn: verify_schemas(conn, upgrade.previous_schemas()),
+            )
+            with services.open_core_runtime(settings) as runtime:
+                factor = {
+                    "request_id": "archived-factor",
+                    "folder_id": "folder_default",
+                    "name": "Original factor",
+                    "research_kind": "factor_evaluation",
+                    "formula": "close",
+                    "universe": "top300",
+                    "neutralization": "none",
+                    "start_date": SESSIONS[0],
+                    "end_date": SESSIONS[2],
+                }
+                strategy = direct_command("archived-program")
+                strategy["program"] = {
+                    "source": "def decide(data, account, state):\n    return None\n"
+                }
+                ids = []
+                invested = {
+                    **direct_command("archived-invested"),
+                    "initial_cash_cny": "1000",
+                    "costs": dict.fromkeys(
+                        (
+                            "commission_rate_all_in",
+                            "commission_min_cny",
+                            "stamp_duty_sell_rate",
+                            "transfer_fee_rate",
+                            "slippage_bps",
+                        ),
+                        "0",
+                    ),
+                }
+                for value in (factor, strategy, invested):
+                    cmd = TypeAdapter(ResearchRunSubmissionCommand).validate_python(value)
+                    ids.append(runtime.research_runs.admit(owner, cmd).id)
+                    assert runtime.research_runs.process_next()
+                tracking = runtime.research_runs.start_tracking(
+                    owner, ids[1], StartTrackingCommand(request_id="archive-track")
+                )
+                blocked = runtime.research_runs.start_tracking(
+                    owner, ids[2], StartTrackingCommand(request_id="old-invested-track")
+                )
+                with db.transaction() as tx:
+                    results = [
+                        tx.execute(
+                            "SELECT result_manifest_sha256 as ref,status FROM research_runs.runs "
+                            "WHERE id=%s",
+                            (i,),
+                        ).fetchone()
+                        for i in ids
+                    ]
+                    checkpoint = tx.execute(
+                        "SELECT manifest_sha256 FROM daily_tracks.session_checkpoints "
+                        "WHERE track_id=%s",
+                        (tracking.id,),
+                    ).fetchone()["manifest_sha256"]
+                assert all(row["status"] == "succeeded" for row in results)
+                refs = [r["ref"] for r in results]
+                pg_backup = tmp_path / "research-source.sql"
+                container = subprocess.check_output(
+                    [
+                        "docker",
+                        "ps",
+                        "--filter",
+                        "publish=" + str(urlsplit(settings.database_url).port),
+                        "--filter",
+                        "label=com.docker.compose.service=postgres",
+                        "--format",
+                        "{{.ID}}",
+                    ],
+                    text=True,
+                ).split()
+                assert len(container) == 1
+                inside = ["docker", "exec", "-i", container[0]]
+                with pg_backup.open("wb") as dump:
+                    subprocess.run(
+                        [
+                            *inside,
+                            "pg_dump",
+                            "--no-owner",
+                            "--no-acl",
+                            "--extension=pg_trgm",
+                            *["--schema=" + s.name for s in upgrade.previous_schemas()],
+                            "--schema=thesistrace_meta",
+                            "-U",
+                            "thesistrace_owner",
+                            "thesistrace",
+                        ],
+                        check=True,
+                        stdout=dump,
+                    )
+                assert pg_backup.stat().st_size > 1000
+                s3 = boto3.client(
+                    "s3",
+                    endpoint_url=settings.s3_endpoint_url,
+                    region_name=settings.s3_region,
+                    aws_access_key_id=settings.s3_access_key_id,
+                    aws_secret_access_key=settings.s3_secret_access_key,
+                )
+                restored_bucket = "restored-research-" + uuid4().hex
+                s3.create_bucket(Bucket=restored_bucket)
+                archive = tmp_path / "objects"
+                for page in s3.get_paginator("list_objects_v2").paginate(Bucket=settings.s3_bucket):
+                    for item in page["Contents"]:
+                        key = item["Key"]
+                        blob = archive / key
+                        blob.parent.mkdir(parents=True, exist_ok=True)
+                        s3.download_file(settings.s3_bucket, key, str(blob))
+                        s3.upload_file(str(blob), restored_bucket, key)
+                drop_product_schemas(settings)
+                with pg_backup.open("rb") as dump:
+                    subprocess.run(
+                        [
+                            *inside,
+                            "psql",
+                            "-X",
+                            "-q",
+                            "--set",
+                            "ON_ERROR_STOP=on",
+                            "-U",
+                            "thesistrace_owner",
+                            "thesistrace",
+                        ],
+                        check=True,
+                        stdin=dump,
+                        capture_output=True,
+                    )
+                from thesistrace.publication import Publication
+
+                settings = replace(settings, s3_bucket=restored_bucket)
+                pub = Publication(db, s3, bucket=restored_bucket)
+                assert upgrade.migrate(db, pub, settings)["status"] == "validated"
+                with db.transaction() as tx:
+                    tx.execute(
+                        "CREATE FUNCTION thesistrace_meta.abort_versions() RETURNS trigger "
+                        "LANGUAGE plpgsql "
+                        "AS $$ BEGIN RAISE EXCEPTION 'test interruption'; END $$"
+                    )
+                    tx.execute(
+                        "CREATE TRIGGER stop_versions BEFORE UPDATE ON "
+                        "thesistrace_meta.schema_contract "
+                        "FOR EACH ROW EXECUTE FUNCTION thesistrace_meta.abort_versions()"
+                    )
+                with pytest.raises(RaiseException, match="test interruption"):
+                    upgrade.migrate(db, pub, settings, apply=True)
+                verify_schemas(db, upgrade.previous_schemas())
+                with db.transaction() as tx:
+                    assert (
+                        tx.execute(
+                            "SELECT to_regclass('research_runs.result_versions') AS result"
+                        ).fetchone()["result"]
+                        is None
+                    )
+                    assert not tx.execute(
+                        "SELECT FROM research_runs.runs WHERE immutable_input ? 'research_plan'"
+                    ).fetchall()
+                    tx.execute("DROP TRIGGER stop_versions ON thesistrace_meta.schema_contract")
+                migrated = upgrade.migrate(db, pub, settings, apply=True)
+                assert migrated["status"] == "applied" and [
+                    r["id"] for r in migrated["requires_close_verification"]
+                ] == [blocked.id], migrated
+                assert upgrade.migrate(db, pub, settings, apply=True)["status"] == "already_current"
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            anyio.run(
+                _read_both, rest, settings, tmp_path, ids, refs, tracking.id, checkpoint, blocked.id
+            )
+    finally:
+        db.close()
+        drop_product_schemas(settings)
+
+
+async def _read_both(rest, settings, tmp_path, ids, refs, track_id, checkpoint, blocked_id):
+    async with _mcp_client(settings, tmp_path / "migration-mcp.log") as mcp:
+        for run_id, ref in zip(ids, refs, strict=True):
+            detail = rest.get("/api/experiments/" + run_id).json()
+            assert detail["result_ref"] == ref and detail["state"] == "succeeded", detail
+            manifest = rest.get("/api/results/" + ref).json()
+            response = await mcp.call_tool("read_result", {"result_ref": ref})
+            assert not response.is_error, response.structured_content
+            assert response.structured_content == manifest
+        assert manifest["valuation_basis"] == "post_open" and manifest["benchmark_baseline"] is None
+        history = rest.get("/api/results/" + refs[1] + "/tables/portfolio_daily_account").json()
+        assert [r["values"]["net_asset_value"] for r in history["rows"]] == ["100000.00"] * 3
+        evidence = rest.get("/api/evidence/factor_samples." + refs[0]).json()
+        assert evidence["availability"] == "not_recorded"
+        versions = rest.get(
+            "/api/forward-tests/" + track_id, params={"view": "publications"}
+        ).json()
+        assert [v["result_ref"] for v in versions["items"]] == [checkpoint]
+        track_report = await mcp.call_tool("read_result", {"result_ref": checkpoint})
+        assert track_report.structured_content["account_snapshot"]["cash"] == "100000.00"
+        runtime = rest.app.state.core_runtime
+        runtime.forward_tests.clock = lambda: datetime.fromisoformat(
+            SESSIONS[3] + "T16:00:00+08:00"
+        )
+        advance = rest.post(
+            "/api/forward-tests/" + track_id + "/refresh", json={"request_id": "after-upgrade"}
+        ).json()
+        assert advance["outcome"] == "queued", advance
+        assert runtime.forward_worker.process_next(
+            capacity=settings.tracking_execution_memory_bytes
+        )
+        now = rest.get("/api/forward-tests/" + track_id).json()
+        assert now["decision_through"] == SESSIONS[3], now
+        published = rest.get("/api/results/" + now["result_ref"]).json()
+        assert published["valuation_basis"] == "session_close"
+        assert published["account_snapshot"]["cash"] == "100000.00"
+        assert published["return_baseline"]["as_of"] == SESSIONS[2] + "T15:00:00+08:00"
+        assert rest.get("/api/results/" + checkpoint).json() == track_report.structured_content
+        old = rest.get("/api/forward-tests/" + blocked_id).json()
+        assert old["state"] == "blocked" and old["decision_through"] == SESSIONS[2]
+        assert old["blocked_reason"]["missing_input"]["session"] == SESSIONS[2]
+        waiting = rest.post(
+            "/api/forward-tests/" + blocked_id + "/refresh", json={"request_id": "verify-block"}
+        ).json()
+        assert waiting["outcome"] == "waiting_for_data" and not waiting["reason"]["retryable"]
+        details = rest.get("/api/experiments/" + ids[2], params={"include_plan": "true"}).json()
+        start = rest.post(
+            "/api/experiments",
+            json={
+                "request_id": "same-strategy-at-close",
+                "plan": {"plan_ref": details["plan_ref"]},
+                "run": details["run"],
+            },
+        )
+        assert start.status_code == 202, start.text
+        assert runtime.research_runs.process_next()
+        latest = rest.get("/api/experiments/" + start.json()["experiment_id"]).json()
+        assert latest["state"] == "succeeded", latest
+        for ref, clock, expected, ret, loss in (
+            (refs[2], "post_open", ["1000.00", "900.00"], -0.1, 0.1),
+            (latest["result_ref"], "session_close", ["1200.00", "1250.00"], 0.25, 0),
+        ):
+            manifest = rest.get("/api/results/" + ref).json()
+            assert manifest["valuation_basis"] == clock
+            assert manifest["account_snapshot"]["as_of"].endswith(
+                "09:30:00+08:00" if clock == "post_open" else "15:00:00+08:00"
+            )
+            result = await mcp.call_tool(
+                "read_result",
+                {
+                    "result_ref": ref,
+                    "table": "portfolio_daily_account",
+                    "where": {"session": {"gte": SESSIONS[1]}},
+                    "select": ["net_asset_value"],
+                },
+            )
+            assert not result.is_error, result.structured_content
+            assert [
+                r["values"]["net_asset_value"] for r in result.structured_content["rows"]
+            ] == expected
+            summary = rest.get("/api/results/" + ref + "/tables/portfolio_summary").json()
+            metrics = {r["values"]["metric_id"]: r["values"]["value"] for r in summary["rows"]}
+            assert metrics["total_return"] == pytest.approx(ret) and metrics[
+                "max_drawdown"
+            ] == pytest.approx(loss)
+            last = rest.get("/api/results/" + ref + "/tables/terminal_holdings").json()["rows"][0][
+                "values"
+            ]
+            assert last["shares"] == 100 and last["close_value"] == (
+                "1250.00" if clock == "session_close" else None
+            )

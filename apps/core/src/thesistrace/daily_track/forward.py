@@ -20,6 +20,7 @@ from thesistrace.research_authoring.plans import (
 from thesistrace.research_contract import validate_tool_input
 from thesistrace.research_errors import ResearchOperationError, ResourceId
 from thesistrace.research_management import owner_write, recorded_write
+from thesistrace.research_run.versions import release_result
 from thesistrace.researcher.quota import QuotaPolicyUnavailable
 
 MARKET = ZoneInfo("Asia/Shanghai")
@@ -203,6 +204,7 @@ class ForwardTests:
                     key: value["signal_ref"] for key, value in compilation.resolved_signals.items()
                 },
                 "initial_state": command.initial_state,
+                "calculation_initial_state": command.initial_state,
                 "data_source_ref": command.data_source_ref,
                 "evidence_policy": evidence_policy(plan["task"], {}),
                 "dependencies": [v.model_dump(mode="json") for v in preview.dependencies],
@@ -302,9 +304,7 @@ class ForwardTests:
             tx.execute("DELETE FROM daily_tracks.tracks WHERE id=%s", (track_id,))
             for ref in refs:
                 # Each manifest contains the owning track and advance in its hashed provenance.
-                self.publication.release_manifest_in_transaction(
-                    tx, ref["manifest_sha256"], still_referenced=False
-                )
+                release_result(self.publication, tx, ref["manifest_sha256"], still_referenced=False)
             return {}
 
         owner_write(self.database, actor, "delete_forward", track_id, command, change)
@@ -326,7 +326,8 @@ class ForwardTests:
                 "daily_tracks.session_checkpoints c "
                 "JOIN daily_tracks.tracks t ON t.id=c.track_id WHERE t.id=%s "
                 "AND t.researcher_id=%s "
-                "AND c.progression_id IS NOT NULL ORDER BY c.created_at DESC,c.manifest_sha256",
+                "AND EXISTS(SELECT FROM research_runs.result_versions v WHERE "
+                "v.public_ref=c.manifest_sha256) ORDER BY c.created_at DESC,c.manifest_sha256",
                 params=[query.id, actor.researcher_id],
                 page_type=ForwardPage,
             )

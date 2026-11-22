@@ -165,6 +165,8 @@ def refresh_forward(service, actor, command):
                 "reason": reason,
             }
 
+        if track["missing_input"] and not track["missing_input"]["retryable"]:
+            return receipt("waiting_for_data", "blocked", reason=track["missing_input"])
         if last and last["state"] in {"queued", "running"}:
             return receipt("already_queued", target=last["target"])
         if last and last["state"] == "blocked":
