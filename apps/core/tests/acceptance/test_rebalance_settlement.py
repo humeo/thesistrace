@@ -222,5 +222,5 @@ async def _verify_rotation(rest, settings, days, case, tmp_path):
                         "net_asset_value": nav,
                         "positions_value": f"{Decimal(nav) - Decimal(cash):.2f}",
                         "fees": fee,
-                        "daily_return": pytest.approx(float(Decimal(nav) / base - 1)),
+                        "daily_return": pytest.approx(float(Decimal(nav) / base - 1), rel=0, abs=1e-12),
                     }
