@@ -253,6 +253,7 @@ class ColumnarResearchData:
     _industries: pa.Table
     _family_values: pa.Table | None
     _field_columns: Mapping[str, str]
+    first_trade_loader: Callable | None = field(default=None, repr=False, compare=False)
     strategy_history_loader: Callable | None = field(default=None, repr=False, compare=False)
     strategy_common_loader: Callable | None = field(default=None, repr=False, compare=False)
 
@@ -379,6 +380,9 @@ class ColumnarResearchData:
     def industries(self) -> Mapping[tuple[str, str], str]:
         return _IndustryMembership(self._industries)
 
+    def first_trade_times(self, session, assets):
+        return self.first_trade_loader(session, assets) if self.first_trade_loader else {}
+
     def snapshot(self) -> ColumnarResearchData:
         return self
 
@@ -476,6 +480,7 @@ class ColumnarResearchData:
             _industries=self._industries,
             _family_values=family_values,
             _field_columns=self._field_columns,
+            first_trade_loader=self.first_trade_loader,
             strategy_history_loader=self.strategy_history_loader,
             strategy_common_loader=self.strategy_common_loader,
         )

@@ -37,6 +37,7 @@ from thesistrace.research_run.supervised_child import (
     SupervisedChildTransport,
     enforce_cancellation_deadline,
 )
+from thesistrace.research_series import OpenTimeUnverifiable
 from thesistrace.strategy_event_wire import SpoolRows
 
 ExecutionEvent = Callable[[dict[str, object]], None]
@@ -446,6 +447,8 @@ def execute_request_chunks(
             "status": "failed", "category": "strategy_program", "message": str(error),
             "program_failure_code": error.code,
         }
+    except OpenTimeUnverifiable as error:
+        yield {"status": "failed", "category": "open_time_unverifiable", "message": str(error)}
     except KernelRunError as error:
         yield {"status": "failed", "category": "calculation", "message": str(error)}
     except MemoryError:
@@ -841,6 +844,8 @@ def _chunk_from_response(
             raise ResearchExecutionInsufficientWarmup(message)
         if category == "invalid_input":
             raise ResearchExecutionInputInvalid(message)
+        if category == "open_time_unverifiable":
+            raise OpenTimeUnverifiable(message)
         if category == "calculation":
             raise ResearchExecutionCalculationFailed(message)
         if category == "strategy_program":

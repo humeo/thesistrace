@@ -203,6 +203,7 @@ from thesistrace.research_run.result import (
     read_semantic_result_section,
     read_strategy_reporting_bundle,
 )
+from thesistrace.research_series import OpenTimeUnverifiable
 from thesistrace.researcher.quota import (
     QuotaPolicyLookup,
     QuotaPolicyUnavailable,
@@ -4563,6 +4564,10 @@ def _chunk_completes_phase(
 
 
 def _failure_policy(error: Exception) -> _FailurePolicy:
+    if isinstance(error, OpenTimeUnverifiable):
+        return _FailurePolicy(
+            attempt_reason="OpenTimeUnverifiable", public_reason="OPEN_TIME_UNVERIFIABLE"
+        )
     if isinstance(error, StrategyProgramFailure):
         return _FailurePolicy(
             attempt_reason="StrategyProgramFailure", public_reason=error.public_reason,

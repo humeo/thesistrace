@@ -589,9 +589,7 @@ def _execution_rows(section, raw, report):
     if section == "strategy_targets":
         if target != report["pending_target_id"]:
             return
-        allocation = raw["allocation"] or {}
-        assets = set(allocation.get("instrument_ids", [])) | set(raw["position_limits"])
-        for asset in sorted(assets):
+        for asset in report["pending_assets"]:
             yield {
                 "event_id": target + "." + asset,
                 "decision_id": target,

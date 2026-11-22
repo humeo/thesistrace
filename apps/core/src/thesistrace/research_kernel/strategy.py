@@ -3,6 +3,7 @@ import math
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal, DecimalException, localcontext
 from fractions import Fraction
 from statistics import stdev
@@ -24,6 +25,7 @@ from thesistrace.research_series import (
     ColumnarResearchSeries,
     ExecutionPrice,
     InstrumentProfile,
+    OpenTimeUnverifiable,
     PriceLimit,
     slice_research_sessions,
 )
@@ -485,10 +487,27 @@ def _execute_strategy(
                     for item, maximum in decision.position_limits.items()
                 ):
                     raise StrategyCalculationError("Local target must reduce an actual holding")
+            cutoff = strategy.get("dynamic_cutoff")
+            partial_session = bool(cutoff and cutoff[:10] == session)
+            deferred = set()
+            last_open_at = None
+            if partial_session:
+                assets = set(positions)
+                if pending_target is not None:
+                    assets.update(decision.instrument_ids)
+                phases = research_data.first_trade_times(session, assets)
+                for asset in assets:
+                    if asset not in phases:
+                        raise OpenTimeUnverifiable("The data does not establish the opening time.")
+                observed = {asset: datetime.fromisoformat(stamp) for asset, stamp in phases.items()}
+                cutoff_time = datetime.fromisoformat(cutoff)
+                deferred = {asset for asset, stamp in observed.items() if stamp > cutoff_time}
+                latest = max((t for t in observed.values() if t <= cutoff_time), default=None)
+                last_open_at = latest.astimezone(cutoff_time.tzinfo).isoformat() if latest else None
             global_index = calendar.index(session)
             report_index = global_index - origin_index
             marks, valuation_events = mark_positions(
-                session, positions, prices, states, instruments
+                session, positions, prices, states, instruments, deferred
             )
             pre_gross_nav = money(gross_cash + sum_position_values(positions, marks))
             pre_net_nav = money(net_cash + sum_position_values(positions, marks))
@@ -610,6 +629,8 @@ def _execute_strategy(
                 }
 
                 for instrument_id in sorted(positions):
+                    if instrument_id in deferred:
+                        continue
                     if (mode == "increase" and instrument_id not in position_limits
                             and exposure_cap is None):
                         continue
@@ -700,13 +721,15 @@ def _execute_strategy(
                     cumulative_cost = money(cumulative_cost + cost)
 
                 marks, additional_events = mark_positions(
-                    session, positions, prices, states, instruments
+                    session, positions, prices, states, instruments, deferred
                 )
                 valuation_events.extend(additional_events)
                 buy_budget = max(
                     Decimal(0), target_capital - sum_position_values(positions, marks),
                 )
                 for instrument_id in sorted(buy_candidates, key=lambda value: alpha_order[value]):
+                    if instrument_id in deferred:
+                        continue
                     price = prices.get((session, instrument_id))
                     # One frozen decision has one direction per stock. A slipped sale
                     # must not create a new opposite intent from the post-sale value.
@@ -791,16 +814,12 @@ def _execute_strategy(
                             if raw_open > 0
                             else 0
                         )
-                        if policy and policy["kind"] == "top_k_equal_weight":
-                            legal_quantity = affordable_quantity(
-                                board=instruments[instrument_id].board, quantity=legal_quantity,
-                                raw_open=raw_open, net_cash=deficit, costs=costs,
-                            )
+                        within_target = policy and policy["kind"] == "top_k_equal_weight"
                         quantity = affordable_quantity(
                             board=instruments[instrument_id].board,
                             quantity=legal_quantity,
                             raw_open=raw_open,
-                            net_cash=net_cash,
+                            net_cash=min(net_cash, deficit) if within_target else net_cash,
                             costs=costs,
                         )
                         if deficit > 0:
@@ -879,7 +898,7 @@ def _execute_strategy(
                         )
 
                 post_marks, post_events = mark_positions(
-                    session, positions, prices, states, instruments
+                    session, positions, prices, states, instruments, deferred
                 )
                 valuation_events.extend(post_events)
                 post_net_nav_for_turnover = money(
@@ -1004,6 +1023,13 @@ def _execute_strategy(
                         "valuation_events": unique_events(valuation_events),
                     }
                 )
+            if partial_session:
+                daily[-1]["open_as_of"] = last_open_at
+                if not deferred or pending_target is None:
+                    pending_target = None
+                else:
+                    daily[-1]["pending_open_assets"] = sorted(deferred)
+                continue
             try:
                 decision = program.decide(
                     session=session, report_index=report_index,
@@ -1207,10 +1233,17 @@ def mark_positions(
     prices: dict[tuple[str, str], ExecutionPrice],
     states: dict[tuple[str, str], str],
     instruments: dict[str, InstrumentProfile],
+    deferred: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[dict[str, Decimal], list[dict[str, object]]]:
     marks: dict[str, Decimal] = {}
     events: list[dict[str, object]] = []
     for instrument_id in list(positions):
+        if instrument_id in deferred:
+            position = positions[instrument_id]
+            marks[instrument_id] = (
+                position.last_close_adjusted_price or position.last_adjusted_price
+            )
+            continue
         price = prices.get((session, instrument_id))
         if price is not None:
             mark = Decimal(price.adjusted_open)

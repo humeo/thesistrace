@@ -123,6 +123,9 @@ def portfolio_report(
     end = sessions[-2] if partial else terminal["session"]
     last_valued = end + "T15:00:00+08:00"
     at = partial or last_valued
+    account_day = terminal["last_daily_observation"]
+    if config.get("dynamic_cutoff"):
+        at = account_day.get("open_as_of") or last_valued
     start = sessions[0]
     window = {"from": start, "to": at[:10]}
     valuation_window = {"from": start, "to": end}
@@ -226,6 +229,7 @@ def portfolio_report(
             },
             "benchmark_levels": benchmark_levels,
             "locked_shares": bought_on_last_day,
+            "pending_assets": pending_assets(terminal),
             "pending_target_id": (
                 strategy_event_id(
                     "target",
@@ -237,3 +241,18 @@ def portfolio_report(
             ),
         }
     )
+
+def pending_assets(terminal):
+    target = terminal["pending_target"]
+    if target is None:
+        return []
+    observed = terminal["last_daily_observation"]
+    if "pending_open_assets" in observed:
+        return observed["pending_open_assets"]
+    allocation = target["allocation"] or {}
+    assets = set(allocation.get("instrument_ids", ())) | set(target["position_limits"])
+    if allocation.get("mode") == "rebalance":
+        retained = set(allocation.get("retained_instrument_ids", ()))
+        assets.update(p["instrument_id"] for p in terminal["positions"]
+                      if p["instrument_id"] not in retained)
+    return sorted(assets)

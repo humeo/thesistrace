@@ -280,6 +280,8 @@ class ResearchExperiments:
             config = {**strategy, "period": run["period"]}
             observed = compilation.observation
             config.update(month_starts=observed["month_starts"], settled_at=observed["settled_at"])
+            if observed.get("dynamic_cutoff"):
+                config["dynamic_cutoff"] = config["settled_at"] = observed["dynamic_cutoff"]
             common["end_date"] = observed["end"]
             if compilation.snapshot.benchmark_closes is not None:
                 config["benchmark_levels"] = compilation.snapshot.benchmark_closes(
@@ -363,7 +365,10 @@ class ResearchExperiments:
             derived_from=frozen.derived_from,
             result_ref=row["result_manifest_sha256"] if state == "succeeded" else None,
             error=BusinessError(
-                code="EXECUTION_FAILED", message="Experiment execution failed", retryable=False
+                code="EXECUTION_FAILED", message="Experiment execution failed", retryable=False,
+                issues=[{"code": "OPEN_TIME_UNVERIFIABLE", "path": "/run/period/observe_through",
+                         "message": "The selected data cannot verify the opening time."}]
+                if row["failure_reason"] == "OPEN_TIME_UNVERIFIABLE" else [],
             )
             if state == "failed"
             else None,

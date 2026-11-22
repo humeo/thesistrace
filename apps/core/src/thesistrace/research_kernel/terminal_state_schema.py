@@ -285,6 +285,8 @@ class ValuationEvent(TerminalStateModel):
 
 
 class LastDailyObservation(TerminalStateModel):
+    open_as_of: StrictStr | None = Field(default=None, exclude_if=lambda value: value is None)
+    pending_open_assets: list[StrictStr] = Field(default_factory=list, exclude_if=lambda v: not v)
     settled_at: StrictStr | None = Field(default=None, exclude_if=lambda value: value is None)
     close_risk_nav_cny: StrictStr
     cash_ratio: StrictNumber
@@ -415,7 +417,9 @@ class TerminalStrategyStateValue(TerminalStateModel):
             != self.metric_state.session_count + bool(partial)
             or (
                 self.pending_target is not None
-                and self.pending_target.decision_session != self.session
+                and self.pending_target.decision_session != (
+                    self.metric_state.last_session if partial else self.session
+                )
             )
         ):
             raise ValueError("Terminal continuation sessions do not match")

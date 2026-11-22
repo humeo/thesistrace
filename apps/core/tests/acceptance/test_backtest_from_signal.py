@@ -189,3 +189,104 @@ async def _compare(rest, settings, days, tmp_path):
         wrong["plan"]["task"]["strategy"]["policy"]["score"] = changed
         revised_signal = await execute({**wrong, "request_id": "changed-formula"})
         assert revised_signal["signals"]["selection"] != signal
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
+def test_ranked_targets_settle_only_observed_opens(tmp_path):
+    settings = isolated_core_settings(tmp_path / "data")
+    settings.data_mount.mkdir(parents=True)
+    drop_product_schemas(settings)
+    initialize_core(settings.database_url)
+    try:
+        market = momentum_market()
+        days = publish_current_data(settings, market=market)
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            first = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+            signal = momentum(first["catalog_ref"], first["data_ref"], days)["plan"]["task"][
+                "signal"
+            ]
+            plan = {
+                "language_version": 1,
+                "catalog_ref": first["catalog_ref"],
+                "task": {
+                    "kind": "strategy_backtest",
+                    "strategy": {
+                        "schedule": {
+                            "at": "after_close",
+                            "every_sessions": 10,
+                            "anchor": "first_decision",
+                        },
+                        "policy": {
+                            "kind": "top_k_equal_weight",
+                            "k": 2,
+                            "score": signal,
+                            "tie_break": "asset_id",
+                            "fee_budget": "within_target",
+                        },
+                        "execution": {
+                            "at": "next_open",
+                            "market_rules_ref": "cn_a_daily_lots_v1",
+                            "cost_model_ref": "cn_a_commission_3bp_v1",
+                        },
+                    },
+                },
+            }
+            known = first["data_ref"]
+            for clock in ("unknown", "09:30", "10:30"):
+                if clock == "09:30":
+                    market["first_trades"] = [
+                        {
+                            "instrument_id": "equity:000011.SZ",
+                            "session": days[21],
+                            "first_trade_at": days[21] + "T10:30:00+08:00",
+                        },
+                        {
+                            "instrument_id": "equity:000012.SZ",
+                            "session": days[21],
+                            "first_trade_at": days[21] + "T09:30:00+08:00",
+                        },
+                    ]
+                    publish_current_data(settings, market=market, previous=known)
+                    known = rest.get("/api/catalog/entries", params={"ids": "close"}).json()[
+                        "data_ref"
+                    ]
+                at = "09:30" if clock == "unknown" else clock
+                args = {
+                    "request_id": "timing-" + clock.replace(":", ""),
+                    "plan": plan,
+                    "run": {
+                        "data_ref": known,
+                        "initial_state": {"kind": "cash", "amount": "10000.00", "currency": "CNY"},
+                        "period": {
+                            "decision_from": days[20],
+                            "decision_to": days[20],
+                            "observe_through": days[21] + "T" + at + ":00+08:00",
+                        },
+                    },
+                }
+                submitted = rest.post("/api/experiments", json=args)
+                assert submitted.status_code == 202, submitted.text
+                assert_worker_succeeded(run_research_worker_once(settings))
+                detail = rest.get("/api/experiments/" + submitted.json()["experiment_id"]).json()
+                if clock == "unknown":
+                    assert detail["state"] == "failed" and detail["result_ref"] is None
+                    assert detail["error"]["issues"][0]["code"] == "OPEN_TIME_UNVERIFIABLE", detail
+                    continue
+                assert detail["state"] == "succeeded", detail
+                manifest = rest.get("/api/results/" + detail["result_ref"]).json()
+                assert manifest["last_valued_at"][:10] == days[20]
+                ref = next(
+                    t["evidence_ref"] for t in manifest["tables"] if t["name"] == "execution_events"
+                )
+                events = [r["values"] for r in rest.get("/api/evidence/" + ref).json()["rows"]]
+                assert any(r["reason"] == "buy_blocked" for r in events)
+                assert any(
+                    r["asset"] == "000011.SZ"
+                    and r["event_kind"] == ("pending_at_cutoff" if clock == "09:30" else "filled")
+                    for r in events
+                )
+                assert manifest["account_snapshot"]["cash"] == (
+                    "10000.00" if clock == "09:30" else "5998.80"
+                )
+    finally:
+        drop_product_schemas(settings)

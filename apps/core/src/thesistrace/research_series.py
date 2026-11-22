@@ -18,6 +18,10 @@ SeriesValue = TypeVar("SeriesValue")
 HISTORY_PROJECTION_CACHE_BYTES = 32 * 1024**2
 
 
+class OpenTimeUnverifiable(RuntimeError):
+    """The selected data cannot establish whether a pending order could have traded."""
+
+
 def ttm_window_column(field_id: str) -> str:
     return f"ttm_window_end:{field_id}"
 
@@ -67,6 +71,12 @@ class AlignedResearchData:
 
     close_execution_prices: dict[Coordinate, ExecutionPrice] = field(default_factory=dict)
 
+    first_trades: dict[Coordinate, str] = field(default_factory=dict)
+
+    def first_trade_times(self, session, assets):
+        return {asset: self.first_trades[(session, asset)] for asset in assets
+                if (session, asset) in self.first_trades}
+
     def snapshot(self) -> AlignedResearchData:
         return deepcopy(self)
 
@@ -81,6 +91,8 @@ class ColumnarResearchSeries(Protocol):
     execution_prices: Mapping[Coordinate, ExecutionPrice]
     trading_states: Mapping[Coordinate, str]
     price_limits: Mapping[Coordinate, PriceLimit]
+
+    def first_trade_times(self, session, assets): ...
 
     def snapshot(self) -> ColumnarResearchSeries: ...
 
@@ -127,6 +139,7 @@ def slice_research_sessions(
 
     return AlignedResearchData(
         sessions=selected_sessions,
+        first_trades={k: v for k, v in data.first_trades.items() if k[0] in selected},
         instruments=deepcopy(data.instruments),
         fields={
             field_id: {

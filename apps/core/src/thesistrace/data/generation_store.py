@@ -1306,15 +1306,20 @@ class MountedGenerationStore:
         return identities
 
     def first_trade(self, manifest_sha256: str, asset: str, session: str) -> str | None:
+        return self.first_trade_times(manifest_sha256, session, {asset}).get(asset)
+
+    def first_trade_times(self, manifest_sha256, session, assets):
+        if not assets:
+            return {}
         root = self._read_family_generation_root(manifest_sha256)
         if _family_reference(root, FIRST_TRADE_FAMILY_SPEC.family_id) is None:
-            return None
+            return {}
         spec, ref = self._family_table_reference(
             root, FIRST_TRADE_FAMILY_SPEC.family_id, "first_trades"
         )
-        rows = self._open_table_instruments(spec, ref, instrument_ids=frozenset({asset}),
+        rows = self._open_table_instruments(spec, ref, instrument_ids=frozenset(assets),
                                             columns={"instrument_id", "session", "first_trade_at"})
-        return next((r["first_trade_at"] for r in rows if r["session"] == session), None)
+        return {r["instrument_id"]: r["first_trade_at"] for r in rows if r["session"] == session}
 
     def read_market_slice(
         self,
@@ -1721,6 +1726,9 @@ class MountedGenerationStore:
                 **market_field_column_bindings(market_bindings),
                 **{field_id: field_id for family in bindings.values() for field_id in family},
             },
+            first_trade_loader=lambda day, assets: self.first_trade_times(
+                manifest_sha256, day, assets
+            ),
             strategy_common_loader=lambda session, days, require_industry, max_cells: (
                 self.read_strategy_common_history(
                     manifest_sha256,

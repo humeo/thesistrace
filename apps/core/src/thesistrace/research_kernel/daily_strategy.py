@@ -23,6 +23,7 @@ from thesistrace.research_kernel.framework_evidence import (
     UniverseEvidence,
 )
 from thesistrace.research_kernel.framework_strategy import FrameworkStrategy
+from thesistrace.research_kernel.portfolio_weighting import select_portfolio
 from thesistrace.research_kernel.serialization import canonical_json_bytes
 from thesistrace.research_kernel.strategy_decision import DailyDecision, program_target
 from thesistrace.research_kernel.strategy_program_runtime import (
@@ -101,12 +102,11 @@ class _ScheduledPolicy:
         policy = self.config["policy"]
         if policy["kind"] == "buy_notional":
             ids = ["equity:" + policy["asset"]]
+            weights = {ids[0]: "1"}
             mode = "increase"
         else:
-            scores = sorted(
-                self.scores[session], key=lambda row: (-row["value"], row["instrument_id"])
-            )
-            ids = [row["instrument_id"] for row in scores[:policy["k"]]]
+            selected, weights = select_portfolio(self.scores[session], policy["k"], "equal_weight")
+            ids = [row["instrument_id"] for row in selected]
             mode = "rebalance"
         target = PendingTarget(
             decision_session=session,
@@ -120,7 +120,7 @@ class _ScheduledPolicy:
             allocation={
                 "mode": mode,
                 "instrument_ids": ids,
-                "relative_weights": {asset: str(Fraction(1, len(ids))) for asset in ids},
+                "relative_weights": weights,
                 "exposure": 1.0 if ids else 0.0,
             },
             position_limits={},

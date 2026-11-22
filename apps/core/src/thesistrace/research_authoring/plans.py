@@ -269,7 +269,12 @@ class ResearchPlans:
         ref = value.get(f"{kind}_ref")
         if ref is None:
             return value
-        frozen = self._find_definition(actor.researcher_id, kind, ref)
+        try:
+            frozen = self._find_definition(actor.researcher_id, kind, ref)
+        except ResearchOperationError as error:
+            if error.response.error.code == "REF_KIND_MISMATCH":
+                actor.require(ResearchScope.RESEARCH_READ)
+            raise
         if frozen is None:
             raise ResearchOperationError("NOT_FOUND", f"Requested {kind} was not found")
         actor.require(ResearchScope.RESEARCH_READ)
