@@ -226,8 +226,9 @@ def _capacity_memory_components(
         or additional_live_columns < 0
     ):
         raise ValueError("Research capacity facts are invalid")
-    continuation_sessions = max(effective_lookback, labels.lookahead if labels else 2)
-    if available_sessions is not None:
+    lookahead = labels.lookahead if labels else DEFAULT_FACTOR_LABELS.lookahead
+    continuation_sessions = max(effective_lookback, lookahead)
+    if labels and available_sessions is not None:
         continuation_sessions = min(continuation_sessions, available_sessions)
     label_bytes = (maximum_universe_cardinality * _LABEL_VALUE_AND_STATE_BYTES
                    * len(labels.holding_sessions)) if labels else 0

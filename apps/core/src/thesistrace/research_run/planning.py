@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date
 
 from thesistrace.research_kernel.capacity import (
@@ -36,26 +37,47 @@ def plan_research_chunks(
     python_program_count: int = 0,
     max_chunk_sessions: int = DEFAULT_MAX_CHUNK_SESSIONS,
     factor_labels: FactorLabels = DEFAULT_FACTOR_LABELS,
+    union_cardinalities: Callable[[tuple], tuple[int, ...]] | None = None,
 ) -> ResearchExecutionPlan:
     if not calculation_sessions or calculation_sessions != tuple(sorted(calculation_sessions)):
         raise ValueError("Research calculation sessions must be ordered")
     if not 0 <= research_session_offset < len(calculation_sessions):
         raise ValueError("Research Period offset is outside calculation sessions")
-    try:
-        capacity = plan_session_capacity(
-            formula_work=formula_work,
-            node_count=node_count,
-            field_count=field_count,
-            maximum_universe_cardinality=maximum_universe_cardinality,
-            effective_lookback=effective_lookback,
-            execution_memory_bytes=execution_memory_bytes,
-            decision_mode=decision_mode, python_program_count=python_program_count,
-            max_chunk_sessions=max_chunk_sessions,
-            factor_labels=factor_labels,
-            available_sessions=len(calculation_sessions),
-        )
-    except SessionCapacityError as error:
-        raise ResearchChunkCapacityError(str(error)) from error
+    if type(max_chunk_sessions) is not int or max_chunk_sessions < 1:
+        raise ValueError("Research Chunk maximum must be a positive integer")
+    candidate = max_chunk_sessions
+    while True:
+        cardinality = maximum_universe_cardinality
+        if union_cardinalities is not None:
+            context = max(effective_lookback, factor_labels.lookahead, 2)
+            windows = tuple(
+                calculation_sessions[max(0, max(start, research_session_offset) - context):
+                                     start + candidate]
+                for start in range(0, len(calculation_sessions), candidate)
+                if start + candidate > research_session_offset
+            )
+            cardinality = max(cardinality, *union_cardinalities(windows))
+        try:
+            capacity = plan_session_capacity(
+                formula_work=formula_work,
+                node_count=node_count,
+                field_count=field_count,
+                maximum_universe_cardinality=cardinality,
+                effective_lookback=effective_lookback,
+                execution_memory_bytes=execution_memory_bytes,
+                decision_mode=decision_mode, python_program_count=python_program_count,
+                max_chunk_sessions=candidate,
+                factor_labels=factor_labels,
+                available_sessions=len(calculation_sessions),
+            )
+        except SessionCapacityError as error:
+            if union_cardinalities is None or candidate == 1:
+                raise ResearchChunkCapacityError(str(error)) from error
+            candidate = max(1, candidate // 2)
+            continue
+        if union_cardinalities is None or capacity.session_count == candidate:
+            break
+        candidate = capacity.session_count
     chunk_session_count = capacity.session_count
 
     chunks: list[ResearchExecutionChunk] = []
@@ -82,7 +104,7 @@ def plan_research_chunks(
         time_target_exceeded=capacity.time_target_exceeded,
         estimated_peak_bytes=capacity.estimated_peak_bytes,
         estimated_chunk_work=capacity.estimated_work,
-        maximum_universe_cardinality=maximum_universe_cardinality,
+        maximum_universe_cardinality=cardinality,
         calculation_sessions=calculation_sessions,
         research_session_offset=research_session_offset,
         research_session_count=len(calculation_sessions) - research_session_offset,

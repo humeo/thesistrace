@@ -207,3 +207,20 @@ def test_factor_chunk_accounts_for_each_label_matrix_and_frozen_window():
         plan_research_chunks(**common, factor_labels=too_many)
     short = dict(common, calculation_sessions=_sessions(25))
     assert plan_research_chunks(**short, factor_labels=FactorLabels(holding_sessions=(1_000_000,)))
+
+
+def test_rotating_members_are_counted_across_the_workers_entire_slice():
+    from thesistrace.research_kernel.factor_evidence import FactorLabels
+
+    sessions = _sessions(350)
+    def rotating(windows):
+        return tuple(6000 if len(w) > 1 else 3000 for w in windows)
+
+    with pytest.raises(ResearchChunkCapacityError):
+        plan_research_chunks(
+            calculation_sessions=sessions, research_session_offset=20, formula_work=1,
+            node_count=2, field_count=1, maximum_universe_cardinality=3000,
+            effective_lookback=20, execution_memory_bytes=1536 * 1024**2,
+            factor_labels=FactorLabels(holding_sessions=tuple(range(1, 201))),
+            union_cardinalities=rotating,
+        )

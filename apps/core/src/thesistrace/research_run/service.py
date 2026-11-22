@@ -4350,6 +4350,11 @@ def _admitted_input(
         execution_plan = plan_research_chunks(
             calculation_sessions=calculation_sessions,
             factor_labels=research_plan.factor_labels if research_plan else DEFAULT_FACTOR_LABELS,
+            union_cardinalities=(
+                lambda windows: snapshot.universe_member_union_cardinalities(
+                    command.universe, windows,
+                )
+            ) if command.research_kind == "factor_evaluation" else None,
             research_session_offset=requirements.effective_lookback,
             formula_work=requirements.estimated_work,
             node_count=requirements.node_count,

@@ -861,10 +861,6 @@ class ResearchRunAuthorableInput(BaseModel):
     program: PythonProgram | None = Field(default=None, exclude_if=lambda value: value is None)
     modules: FrameworkModules | None = Field(default=None, exclude_if=lambda value: value is None)
 
-    @property
-    def factor_labels(self) -> FactorLabels:
-        return self.research_plan.factor_labels if self.research_plan else DEFAULT_FACTOR_LABELS
-
     @model_validator(mode="after")
     def validate_research_kind_contract(self) -> ResearchRunAuthorableInput:
         if self.research_kind == "strategy_backtest" and self.costs is None:
