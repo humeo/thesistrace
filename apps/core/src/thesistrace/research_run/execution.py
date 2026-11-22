@@ -886,7 +886,7 @@ def _chunk_from_response(
         if category == "strategy_program":
             raise StrategyProgramFailure(message, code=response["program_failure_code"])
         if category == "resource_exhausted":
-            raise ResearchExecutionResourceExhausted(message)
+            raise ResearchExecutionMemoryExceeded(message)
         raise ResearchExecutionError(message)
     chunk = response.get("chunk")
     if not isinstance(chunk, dict):
