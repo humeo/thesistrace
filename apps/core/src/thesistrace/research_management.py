@@ -108,13 +108,21 @@ def recorded_write(database, actor, operation, resource, command, change):
                     raise ResearchOperationError(
                         "IDEMPOTENCY_CONFLICT", "This key identifies another request"
                     )
-                return {**receipt["outcome"], "replayed": True}
+                previous = dict(receipt["outcome"])
+                actor.require_recorded_sources(previous.pop("source_grants", ()))
+                return {**previous, "replayed": True}
             outcome = {"request_id": key, "replayed": False, **change(tx)}
             tx.execute(
                 "INSERT INTO research_runs.owner_receipts(researcher_id,"
                 "operation,request_id,fingerprint,outcome) "
                 "VALUES(%s,%s,%s,%s,%s)",
-                (owner, operation, key, digest, Jsonb(outcome)),
+                (
+                    owner,
+                    operation,
+                    key,
+                    digest,
+                    Jsonb({**outcome, "source_grants": actor.source_grants}),
+                ),
             )
             return outcome
     except (OperationalError, PoolTimeout) as error:

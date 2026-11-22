@@ -349,6 +349,7 @@ def _open_runtime(
                 pages,
                 quota_policy_lookup(os.environ.get("THESISTRACE_AUTH_INTERNAL_ORIGIN")),
                 dataset_admission,
+                publication,
             ),
             experiments=experiments,
             batches=ResearchBatches(research_batches, experiments, research_runs, database, pages),

@@ -19,7 +19,6 @@ from thesistrace.research_authoring.plans import (
     PlanRequest,
     ResearchPlans,
     definition_ref,
-    signal_locations,
 )
 from thesistrace.research_contract import canonical_json_numbers, validate_tool_input
 from thesistrace.research_errors import BusinessError, Issue, ResearchOperationError, ResourceId
@@ -57,15 +56,6 @@ class ExperimentCommand(BaseModel):
     folder_id: ResourceId = DEFAULT_FOLDER_ID
     hypothesis: str | None = None
     name: str | None = None
-
-    def uses_saved_research(self):
-        if self.derived_from or self.run.get("initial_state", {}).get("kind") == "snapshot":
-            return True
-        if "plan_ref" in self.plan:
-            return True
-        return any(
-            "signal_ref" in parent[key] for _, parent, key, _ in signal_locations(self.plan["task"])
-        )
 
     @model_validator(mode="before")
     @classmethod
@@ -212,16 +202,17 @@ class ResearchExperiments:
                 "TEMPORARILY_UNAVAILABLE", "Experiment receipt is unavailable"
             ) from error
         if previous is not None:
-            if command.uses_saved_research():
-                actor.require(ResearchScope.RESEARCH_READ)
             if previous["outcome"]["outcome"] == "rejected":
+                prior = previous["outcome"]
+                actor.require_recorded_sources(prior.get("source_grants", []))
                 _refuse_admission(
-                    ResearchRunAdmissionRejectedOutcome.model_validate(
-                        {**previous["outcome"], "replayed": True}
+                    ResearchRunAdmissionRejectedOutcome(
+                        outcome="rejected", issues=prior["issues"], replayed=True
                     )
                 )
             archived = previous.get("archived")
             if archived is not None:
+                actor.require_recorded_sources(archived["source_grants"])
                 return ExperimentReceipt(
                     experiment_id=previous["id"], request_id=command.request_id, replayed=True,
                     plan_ref=archived["plan_ref"], signals=archived["signals"],
@@ -229,6 +220,7 @@ class ResearchExperiments:
                     poll_after_ms=research_run_retry_after_seconds("queued") * 1000,
                 )
             stored = FrozenResearchPlan.model_validate(previous["immutable_input"]["research_plan"])
+            actor.require_recorded_sources(stored.source_grants)
             return ExperimentReceipt.from_frozen(previous["id"], command.request_id, stored, True)
         executable, frozen, snapshot = self.prepare_execution(actor, command)
 
@@ -246,6 +238,7 @@ class ResearchExperiments:
                 executable,
                 prepare=prepare,
                 request_fingerprint=fingerprint,
+                source_grants=frozen.source_grants,
             )
         except ResearchRunAdmissionConflict as error:
             raise ResearchOperationError(
@@ -263,6 +256,7 @@ class ResearchExperiments:
 
     def prepare_execution(self, actor, command, *, scope_universe=None):
         """Resolve a member with the same compiler used for an individual experiment."""
+        actor = actor.recording_sources()
         owner = actor.researcher_id
         compilation = self._plans.compile(
             actor,
@@ -357,17 +351,20 @@ class ResearchExperiments:
 
         if command.derived_from:
             origin = command.derived_from
-            if (
-                origin["kind"] != "experiment"
-                or self._runs.experiment_row(
-                    owner,
-                    origin["experiment_id"],
-                )
-                is None
-            ):
+            if origin["kind"] == "experiment":
+                source = self._runs.experiment_row(owner, origin["experiment_id"])
+                required = ResearchScope.RESEARCH_READ
+            else:
+                source = self._runs.published_forward(owner, origin["result_ref"])
+                required = ResearchScope.TRACKING_READ
+            if source is None:
                 raise ResearchOperationError("NOT_FOUND", "The research origin was not found")
-            actor.require(ResearchScope.RESEARCH_READ)
-        return executable, frozen, compilation.snapshot
+            actor.require_source(required)
+        return (
+            executable,
+            frozen.model_copy(update={"source_grants": actor.source_grants}),
+            compilation.snapshot,
+        )
 
     def get(self, actor: ResearchActor, query: ExperimentQuery) -> ExperimentDetail:
         try:

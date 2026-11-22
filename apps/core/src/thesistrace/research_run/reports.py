@@ -228,7 +228,7 @@ class ResearchResults:
     def _published(self, actor, result_ref):
         record = self._runs.published_experiment(actor.researcher_id, result_ref)
         if record:
-            actor.require(ResearchScope.RESEARCH_READ)
+            actor.require_source(ResearchScope.RESEARCH_READ)
             frozen = FrozenResearchPlan.model_validate(record["immutable_input"]["research_plan"])
             record["owner"] = {"kind": "experiment", "experiment_id": record["id"]}
             plan_ref = frozen.plan_ref
@@ -238,7 +238,7 @@ class ResearchResults:
             record = self._runs.published_forward(actor.researcher_id, result_ref)
             if record is None:
                 raise ResearchOperationError("NOT_FOUND", "Published result was not found")
-            actor.require(ResearchScope.TRACKING_READ)
+            actor.require_source(ResearchScope.TRACKING_READ)
             record["owner"] = {"kind": "forward_test", "forward_test_id": record["id"]}
             plan_ref, plan = record["origin"]["plan_ref"], record["origin"]["plan"]
             data_ref = record["result_provenance"]["data_ref"]
@@ -255,8 +255,7 @@ class ResearchResults:
     def account(self, actor, account_ref):
         prefix, _, result_ref = account_ref.partition(".")
         if prefix != "account" or not result_ref:
-            if self._runs.has_reference(actor.researcher_id, account_ref):
-                actor.require(ResearchScope.RESEARCH_READ)
+            if self._runs.visible_reference(actor, account_ref):
                 raise ResearchOperationError("REF_KIND_MISMATCH", "Expected an account reference")
             raise ResearchOperationError("NOT_FOUND", "Published account was not found")
         _, _, ref, report = self._published(actor, result_ref)

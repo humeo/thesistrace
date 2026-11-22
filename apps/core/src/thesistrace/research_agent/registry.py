@@ -50,6 +50,8 @@ from thesistrace.daily_track.forward import (
     GetForward,
     PublicationPage,
     StartForward,
+    StopForward,
+    StopReceipt,
 )
 from thesistrace.daily_track.forward_refresh import RefreshForward, RefreshReceipt
 from thesistrace.daily_track.quota import TrackingSelectionError
@@ -425,7 +427,7 @@ DESTRUCTIVE_TOOL_ANNOTATIONS = ToolAnnotations(
 )
 
 PUBLIC_RESEARCH_TOOLS = {
-    "refresh_forward_test",
+    "refresh_forward_test", "stop_forward_test",
     "list_research_folders", "start_forward_test", "list_forward_tests", "get_forward_test",
     "run_experiment",
     "get_experiment",
@@ -535,6 +537,13 @@ class ResearchAgentCapabilityRegistry:
                 output_model=CatalogPage,
                 annotations=READ_ONLY_TOOL_ANNOTATIONS,
                 handler=self.lookup_catalog,
+            ),
+            ResearchAgentCapability(
+                name="stop_forward_test",
+                description="Stop a tracked strategy and preserve the last published account.",
+                required_scope=ResearchAgentScope.TRACKING_STOP,
+                input_model=StopForward, output_model=StopReceipt,
+                annotations=EFFECTFUL_TOOL_ANNOTATIONS, handler=self.stop_forward_test,
             ),
             ResearchAgentCapability(
                 name="refresh_forward_test",
@@ -1156,6 +1165,9 @@ class ResearchAgentCapabilityRegistry:
         return self._modules.experiments.submit(
             self._authority, ExperimentCommand.model_validate(arguments),
         )
+
+    def stop_forward_test(self, **params):
+        return self._modules.forward_tests.stop(self._authority, StopForward(**params))
 
     def refresh_forward_test(self, **params):
         return self._modules.forward_tests.refresh(self._authority, RefreshForward(**params))

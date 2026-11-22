@@ -58,6 +58,8 @@ from thesistrace.daily_track.forward import (
     GetForward,
     PublicationPage,
     StartForward,
+    StopForward,
+    StopReceipt,
 )
 from thesistrace.daily_track.forward_refresh import RefreshForward, RefreshReceipt
 from thesistrace.daily_track.models import (
@@ -755,6 +757,23 @@ def create_app(
                 path=json_pointer(error.errors()[0]["loc"]),
             ) from error
         return _runtime(request).forward_tests.refresh(actor, args)
+
+    @app.post("/api/forward-tests/{id}/stop", response_model=StopReceipt)
+    def stop_forward_test(
+        request: Request, id: ResourceId, command: OwnerCommand, actor: SessionActor
+    ):
+        return _runtime(request).forward_tests.stop(
+            actor, StopForward(id=id, request_id=command.request_id)
+        )
+
+    @app.delete("/api/forward-tests/{id}", status_code=204)
+    def delete_forward_test(
+        request: Request,
+        id: ResourceId,
+        actor: SessionActor,
+        key: Annotated[ResourceId, Header(alias="Idempotency-Key")],
+    ) -> None:
+        _runtime(request).forward_tests.delete(actor, id, OwnerCommand(request_id=key))
 
     @app.get(
         "/api/forward-tests/{id}",

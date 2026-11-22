@@ -484,6 +484,7 @@ class FrozenResearchPlan(BaseModel):
     derived_from: dict | None
     evidence_policy: dict
 
+    source_grants: list[list[str]] = Field(default_factory=list)
     program_terms: dict | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @property

@@ -19,7 +19,7 @@ from thesistrace.research_authoring.plans import (
 )
 from thesistrace.research_contract import validate_tool_input
 from thesistrace.research_errors import ResearchOperationError, ResourceId
-from thesistrace.research_management import recorded_write
+from thesistrace.research_management import owner_write, recorded_write
 from thesistrace.researcher.quota import QuotaPolicyUnavailable
 
 MARKET = ZoneInfo("Asia/Shanghai")
@@ -42,6 +42,21 @@ class StartForward(ForwardInput):
     plan: dict
     data_source_ref: ResourceId
     initial_state: dict
+
+
+class StopForward(ForwardInput):
+    tool = "stop_forward_test"
+    id: ResourceId
+    request_id: ResourceId
+
+
+class StopReceipt(BaseModel):
+    forward_test_id: ResourceId
+    request_id: ResourceId
+    replayed: bool
+    state: Literal["stopped", "stopping"]
+    stop_cutoff: datetime
+    result_ref: ResourceId | None
 
 
 class ForwardList(ForwardInput):
@@ -123,8 +138,9 @@ def _now():
 
 
 class ForwardTests:
-    def __init__(self, database, plans, pages, quota_policy, snapshots, *, clock=_now):
+    def __init__(self, database, plans, pages, quota_policy, snapshots, publication, *, clock=_now):
         self.database, self.plans, self.pages = database, plans, pages
+        self.publication = publication
         self.quota_policy, self.clock, self.snapshots = quota_policy, clock, snapshots
 
     def refresh(self, actor, command):
@@ -133,6 +149,7 @@ class ForwardTests:
         return refresh_forward(self, actor, command)
 
     def start(self, actor, command):
+        actor = actor.recording_sources()
         actor.require(ResearchScope.TRACKING_EXECUTE)
 
         def register(tx):
@@ -220,6 +237,67 @@ class ForwardTests:
         return ForwardReceipt.model_validate(
             recorded_write(self.database, actor, "start_forward", None, command, register)
         )
+
+    def stop(self, actor, command):
+        actor.require(ResearchScope.TRACKING_STOP)
+
+        def change(tx):
+            track = self.track(tx, actor, command.id, lock=True)
+            cutoff = track["stop_cutoff"] or self.clock()
+            state = track["status"]
+            if state not in {"stopping", "stopped"}:
+                job = tx.execute(
+                    "SELECT id,status FROM daily_tracks.session_progressions WHERE track_id=%s "
+                    "AND status IN ('running','blocked','queued') FOR UPDATE",
+                    (command.id,),
+                ).fetchone()
+                state = "stopping" if job and job["status"] == "running" else "stopped"
+                advance = track["last_advance"]
+                if job:
+                    job_state = "stopping" if state == "stopping" else "cancelled"
+                    advance = {**advance, "state": job_state, "updated_at": cutoff.isoformat()}
+                    tx.execute(
+                        "UPDATE daily_tracks.session_progressions SET status=%s, finished_at="
+                        "CASE WHEN %s='cancelled' THEN now() ELSE NULL END WHERE id=%s",
+                        (job_state, job_state, job["id"]),
+                    )
+                tx.execute(
+                    "UPDATE daily_tracks.tracks SET status=%s,stop_cutoff=%s,last_advance=%s,"
+                    "blocked_reason=NULL,blocked_progression_id=NULL,missing_input=NULL WHERE "
+                    "id=%s",
+                    (state, cutoff, Jsonb(advance) if advance else None, command.id),
+                )
+            return {
+                "forward_test_id": command.id,
+                "state": state,
+                "stop_cutoff": cutoff.isoformat(),
+                "result_ref": track["result_ref"],
+            }
+
+        return StopReceipt.model_validate(
+            recorded_write(self.database, actor, "stop_forward", command.id, command, change)
+        )
+
+    def delete(self, actor, track_id, command):
+        def change(tx):
+            track = self.track(tx, actor, track_id, lock=True)
+            if track["status"] != "stopped":
+                raise ResearchOperationError(
+                    "STATE_CONFLICT", "Stop the strategy before deleting it"
+                )
+            refs = tx.execute(
+                "SELECT manifest_sha256 FROM daily_tracks.session_checkpoints WHERE track_id=%s",
+                (track_id,),
+            ).fetchall()
+            tx.execute("DELETE FROM daily_tracks.tracks WHERE id=%s", (track_id,))
+            for ref in refs:
+                # Each manifest contains the owning track and advance in its hashed provenance.
+                self.publication.release_manifest_in_transaction(
+                    tx, ref["manifest_sha256"], still_referenced=False
+                )
+            return {}
+
+        owner_write(self.database, actor, "delete_forward", track_id, command, change)
 
     def get(self, actor, query):
         actor.require(ResearchScope.TRACKING_READ)

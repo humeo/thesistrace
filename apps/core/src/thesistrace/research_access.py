@@ -4,7 +4,7 @@ from enum import StrEnum
 from typing import Annotated, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from thesistrace.research_errors import ResearchOperationError
 
@@ -25,6 +25,29 @@ class ResearchActor(BaseModel):
     researcher_id: UUID
     scopes: frozenset[ResearchScope]
     owner_session: bool = False
+
+    _source_grants: list[list[str]] | None = PrivateAttr(default=None)
+
+    def recording_sources(self):
+        """Record the grants needed to replay this admission after its sources are deleted."""
+        caller = self.model_copy()
+        caller._source_grants = []
+        return caller
+
+    @property
+    def source_grants(self):
+        return list(self._source_grants or ())
+
+    def require_source(self, *scopes):
+        if not any(self.permits(scope) for scope in scopes):
+            self.require(scopes[0])
+        group = sorted(scope.value for scope in scopes)
+        if self._source_grants is not None and group not in self._source_grants:
+            self._source_grants.append(group)
+
+    def require_recorded_sources(self, groups):
+        for group in groups:
+            self.require_source(*(ResearchScope(scope) for scope in group))
 
     def permits(self, scope: ResearchScope) -> bool:
         return scope in self.scopes

@@ -487,7 +487,8 @@ class ResearchRunService:
             ),
             (ResearchScope.TRACKING_READ, "daily_tracks.tracks", "origin", "plan"),
         ]
-        denied = None
+        grants = []
+        definition = None
         for scope, table, document, plan_key in sources:
             if kind == "plan":
                 statement = (
@@ -502,13 +503,12 @@ class ResearchRunService:
                 )
             row = tx.execute(statement, (owner, ref)).fetchone()
             if row is not None:
-                if actor.permits(scope):
-                    return row["definition"]
-                denied = scope
-        if denied:
-            actor.require(denied)
-        if self._has_reference(tx, owner, ref):
-            actor.require(ResearchScope.RESEARCH_READ)
+                grants.append(scope)
+                definition = row["definition"]
+        if grants:
+            actor.require_source(*grants)
+            return definition
+        if self.visible_reference(actor, ref, tx=tx):
             raise ResearchOperationError("REF_KIND_MISMATCH", f"Reference is not a {kind}")
         return None
 
@@ -533,9 +533,29 @@ class ResearchRunService:
             " jsonb_build_object('ref',%s::text))) LIMIT 1", (owner,ref,ref,ref,ref),
         ).fetchone()
 
-    def has_reference(self, owner, ref):
-        with self._database.transaction() as tx:
-            return self._has_reference(tx, owner, ref) is not None
+    def visible_reference(self, actor, ref, *, tx=None):
+        if tx is None:
+            with self._database.transaction() as transaction:
+                return self.visible_reference(actor, ref, tx=transaction)
+        owner = actor.researcher_id
+        scopes = []
+        if self._has_reference(tx, owner, ref):
+            scopes.append(ResearchScope.RESEARCH_READ)
+        prefix, _, digest = ref.partition(".")
+        manifest = digest if prefix in {"execution_events", "account"} else ref
+        tracked = tx.execute(
+            "SELECT 1 FROM daily_tracks.tracks t WHERE t.researcher_id=%s AND "
+            "(t.id=%s OR t.origin->>'plan_ref'=%s OR jsonb_path_exists(t.origin,"
+            "'$.resolved_signals.* ? (@.signal_ref == $ref)', jsonb_build_object('ref',%s::text)) "
+            "OR EXISTS (SELECT 1 FROM daily_tracks.session_checkpoints c "
+            "WHERE c.track_id=t.id AND c.manifest_sha256=%s)) LIMIT 1",
+            (owner, ref, ref, ref, manifest),
+        ).fetchone()
+        if tracked:
+            scopes.append(ResearchScope.TRACKING_READ)
+        if scopes:
+            actor.require_source(*scopes)
+        return bool(scopes)
 
     def current_admission_dataset(self) -> DatasetAdmissionSnapshot | None:
         if self._current_dataset is None:
@@ -1272,6 +1292,7 @@ class ResearchRunService:
         *,
         prepare: Callable[[], PreparedResearchRunAdmission] | None = None,
         request_fingerprint: str | None = None,
+        source_grants=(),
     ) -> ResearchRunAdmissionOutcome:
         fingerprint = request_fingerprint or _admission_fingerprint(command)
         try:
@@ -1282,6 +1303,7 @@ class ResearchRunService:
                 command,
                 request_fingerprint=fingerprint,
                 issues=error.issues,
+                source_grants=source_grants,
             )
         except (
             OperationalError,
@@ -1485,6 +1507,7 @@ class ResearchRunService:
         *,
         request_fingerprint: str,
         issues: list[ResearchRunAdmissionIssue],
+        source_grants=(),
     ) -> ResearchRunAdmissionOutcome:
         rejection = ResearchRunAdmissionRejectedOutcome(
             issues=issues,
@@ -1508,7 +1531,10 @@ class ResearchRunService:
                 request_id=command.request_id,
                 request_fingerprint=request_fingerprint,
                 run_id=None,
-                outcome=rejection.model_dump(mode="json", exclude={"replayed"}),
+                outcome={
+                    **rejection.model_dump(mode="json", exclude={"replayed"}),
+                    "source_grants": list(source_grants),
+                },
             )
         return rejection
 
@@ -4144,6 +4170,7 @@ def _archive_request_receipts(tx, owner, row):
         "summary": queued.model_dump(mode="json"),
         "plan_ref": frozen.plan_ref,
         "signals": frozen.signals,
+        "source_grants": frozen.source_grants,
         "evidence_policy": frozen.evidence_policy,
     }
     tx.execute(
@@ -4227,7 +4254,7 @@ def _admission_outcome(
         raise RuntimeError("ResearchRun admission receipt outcome is invalid")
     if stored_outcome.get("outcome") == "rejected":
         return ResearchRunAdmissionRejectedOutcome.model_validate(
-            {**stored_outcome, "replayed": replayed}
+            {"outcome": "rejected", "issues": stored_outcome["issues"], "replayed": replayed}
         )
     if stored_outcome.get("outcome") != "accepted" or receipt.get("id") is None:
         raise RuntimeError("ResearchRun accepted receipt is incomplete")

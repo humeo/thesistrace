@@ -795,7 +795,17 @@ class ResearchBatchService:
         ]
 
         batch_id = f"batch_{uuid4().hex[:20]}"
-        scope = _scope(prepared).model_copy(update={"research_scope": research_scope})
+        grants = sorted(
+            {
+                tuple(group)
+                for item in prepared
+                if item.immutable_input.research_plan is not None
+                for group in item.immutable_input.research_plan.source_grants
+            }
+        )
+        scope = _scope(prepared).model_copy(
+            update={"research_scope": research_scope, "source_grants": [list(g) for g in grants]}
+        )
         with self._database.transaction() as transaction:
             _lock_admission(transaction, researcher_id, command.request_id)
             receipt = _receipt(transaction, researcher_id, command.request_id)
@@ -4140,7 +4150,7 @@ def _summary_from_row(row: Mapping[str, object]) -> ResearchBatchSummary:
 def _public_scope(value: object) -> ResearchBatchScope:
     stored = ResearchBatchStorageScope.model_validate(value)
     return ResearchBatchScope.model_validate(
-        stored.model_dump(exclude={"data_generation_id", "research_scope"})
+        stored.model_dump(exclude={"data_generation_id", "research_scope", "source_grants"})
     )
 
 
