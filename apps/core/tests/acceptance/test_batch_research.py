@@ -363,9 +363,31 @@ def test_same_cutoff_can_end_two_member_accounts_on_different_sessions(
     }
     response = rest.post("/api/research-batches", json=payload)
     assert response.status_code == 202, response.text
+    published = None
+    if kind == "strategy_sweep":
+        from thesistrace.research_batch.execution import ResearchBatchChildLost
+
+        def lose_worker(event):
+            if (
+                event.get("event") == "research_batch_execution_item_started"
+                and event.get("item_ordinal") == 2
+            ):
+                raise ResearchBatchChildLost(
+                    "Injected worker loss after the first member published"
+                )
+
+        assert rest.app.state.core_runtime.research_batches.process_next(
+            on_execution_event=lose_worker
+        )
+        mid = rest.get("/api/research-batches/" + response.json()["batch_id"]).json()
+        assert mid["state"] == "queued"
+        published = mid["items"][0]["result_ref"]
+        assert published and mid["items"][1]["result_ref"] is None
     assert rest.app.state.core_runtime.research_batches.process_next()
     detail = rest.get("/api/research-batches/" + response.json()["batch_id"]).json()
     assert detail["state"] == "succeeded", detail
+    if published:
+        assert published == detail["items"][0]["result_ref"]
     accounts = [
         rest.get("/api/results/" + i["result_ref"]).json()["account_snapshot"]
         for i in detail["items"]

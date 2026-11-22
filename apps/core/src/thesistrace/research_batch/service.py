@@ -1606,6 +1606,14 @@ class ResearchBatchService:
             generation_ids = {item[2].data_generation_id for item in claimed_items}
             if len(generation_ids) != 1:
                 raise RuntimeError("Factor Batch Generation is inconsistent")
+            if batch_kind == "strategy_sweep":
+                transaction.execute(
+                    "UPDATE research_batches.progress SET shared_alpha_factor_status='pending' "
+                    "WHERE batch_id=%s AND shared_alpha_factor_status='succeeded' AND NOT EXISTS "
+                    "(SELECT FROM research_batches.private_alpha_factor_artifacts "
+                    "WHERE batch_id=%s)",
+                    (batch_id,batch_id),
+                )
             updated = transaction.execute(
                 """
                 UPDATE research_batches.batches
@@ -3033,6 +3041,15 @@ class ResearchBatchService:
         )
         if updated.rowcount != 1:
             raise RuntimeError("Research Batch item task was already complete")
+        if claim.batch_kind == "strategy_sweep":
+            next_item = next((run for number, _, run in claim.items if number > ordinal), None)
+            if next_item and (
+                next_item.immutable_input.requested_end_date
+                != claim.items[0][2].immutable_input.requested_end_date
+            ):
+                # The next attempt starts at the first unfinished member. Its score
+                # cache must bind that member's actual calculation interval.
+                self._release_private_artifact_in_transaction(transaction, claim.batch_id)
         progress = transaction.execute(
             """
             SELECT completed_items, total_items
