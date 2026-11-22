@@ -2,7 +2,8 @@
 
 from dataclasses import dataclass
 
-from thesistrace.publication import PublishedRef
+from thesistrace.publication import PublicationVerificationError, PublishedRef
+from thesistrace.research_errors import ResearchOperationError
 
 
 @dataclass(frozen=True)
@@ -32,11 +33,19 @@ def record_result(publication, tx, prepared, data_ref, *, expiring_payloads):
 def read_documents(tx, public_ref):
     row = tx.execute(
         "SELECT header_ref,rows_ref,data_ref FROM research_runs.result_versions "
-        "WHERE public_ref=%s",
+        "WHERE public_ref=%s FOR SHARE",
         (public_ref,),
     ).fetchone()
     if row is None:
-        raise ValueError("Published research documents are missing")
+        owner = tx.execute(
+            "SELECT 1 FROM research_runs.runs WHERE result_manifest_sha256=%s "
+            "UNION ALL SELECT 1 FROM daily_tracks.session_checkpoints WHERE manifest_sha256=%s "
+            "LIMIT 1",
+            (public_ref, public_ref),
+        ).fetchone()
+        if owner:
+            raise PublicationVerificationError("Published research documents are missing")
+        raise ResearchOperationError("NOT_FOUND", "Published result was not found")
     refs = {}
     for item in tx.execute(
         "SELECT sha256,kind,convert_from(manifest_bytes,'UTF8')::jsonb->'provenance' "
@@ -44,9 +53,11 @@ def read_documents(tx, public_ref):
         (list({public_ref, row["header_ref"], row["rows_ref"]}),),
     ):
         refs[item["sha256"]] = PublishedRef(item["sha256"], item["kind"], item["provenance"])
+    if set(refs) != {public_ref, row["header_ref"], row["rows_ref"]}:
+        raise PublicationVerificationError("The published research manifest is incomplete")
     for digest in {row["header_ref"], row["rows_ref"]} - {public_ref}:
         if refs[digest].provenance.get("source") != public_ref:
-            raise ValueError("Archived research projection has a different source")
+            raise PublicationVerificationError("Archived research projection has a different source")
     return ResultDocuments(
         refs[public_ref], refs[row["header_ref"]], refs[row["rows_ref"]], row["data_ref"]
     )

@@ -380,6 +380,32 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
             anyio.run(
                 _read_both, rest, settings, tmp_path, ids, refs, tracking.id, checkpoint, blocked.id
             )
+            # Resolve a corrupt projection and a deletion between ownership and version reads.
+            with db.transaction() as tx:
+                tx.execute(
+                    "UPDATE research_runs.result_versions SET header_ref=(SELECT header_ref FROM "
+                    "research_runs.result_versions WHERE public_ref=%s) WHERE public_ref=%s",
+                    (refs[1], refs[0]),
+                )
+            wrong_source = rest.get("/api/results/" + refs[0])
+            assert wrong_source.status_code == 503, wrong_source.text
+            assert wrong_source.json()["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
+
+            runtime = rest.app.state.core_runtime
+            read_documents = runtime.research_runs.result_documents
+
+            def delete_before_lookup(ref):
+                removed = rest.delete(
+                    "/api/experiments/" + ids[5],
+                    headers={"Idempotency-Key": "remove-during-result-read"},
+                )
+                assert removed.status_code == 204, removed.text
+                return read_documents(ref)
+
+            monkeypatch.setattr(runtime.research_runs, "result_documents", delete_before_lookup)
+            missing = rest.get("/api/results/" + refs[5])
+            assert missing.status_code == 404, missing.text
+            assert missing.json()["error"]["code"] == "NOT_FOUND"
     finally:
         db.close()
         drop_product_schemas(settings)
