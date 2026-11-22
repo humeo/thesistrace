@@ -195,9 +195,6 @@ function safeFatalToolResult(code: AgentFailureCode) {
 }
 
 function coreToolFailureCode(result: unknown): AgentFailureCode {
-  if (result !== null && typeof result === "object" && "outcome" in result && result.outcome === "rejected") {
-    return "TOOL_REJECTION";
-  }
   return toolFailureCode(coreBusinessError(result)?.code);
 }
 

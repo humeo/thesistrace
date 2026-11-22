@@ -52,6 +52,10 @@ export function toolFailureCode(code) {
   if (isToolFailureCode(code)) return code;
   if (code === "FORBIDDEN") return "MCP_AUTHENTICATION";
   if (code === "TEMPORARILY_UNAVAILABLE") return "MCP_TRANSIENT";
-  if (["INVALID_INPUT", "NOT_FOUND", "STATE_CONFLICT", "IDEMPOTENCY_CONFLICT"].includes(code)) return "TOOL_REJECTION";
+  if ([
+    "INVALID_INPUT", "INVALID_PLAN", "REF_KIND_MISMATCH", "DATA_REF_UNAVAILABLE", "NOT_FOUND",
+    "STATE_CONFLICT", "IDEMPOTENCY_CONFLICT", "COMPILE_HASH_MISMATCH", "CURSOR_EXPIRED",
+    "ROW_TOO_LARGE", "QUOTA_EXCEEDED", "SELECTION_REQUIRED", "INPUT_NOT_READY",
+  ].includes(code)) return "TOOL_REJECTION";
   return "TOOL_ERROR";
 }

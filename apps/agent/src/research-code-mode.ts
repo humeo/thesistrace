@@ -7,7 +7,10 @@ import { AgentRunFailure } from "./run-failure.js";
 import { DURABLE_TOOL_FAILURE, DURABLE_TOOL_OUTCOME_FIELD } from "./tool-outcome.js";
 import { CODE_MODE_READ_TOOLS, CODE_MODE_TOOL_NAME, type CodeModeActivity } from "./code-mode-activity.js";
 
-const DIRECT_COMMANDS = new Set(["submit_research_run", "submit_research_batch", "start_daily_track", "refresh_daily_track", "retry_daily_track"]);
+const DIRECT_COMMANDS = new Set([
+  "run_experiment", "cancel_experiment", "submit_research_batch", "cancel_research_batch",
+  "start_forward_test", "refresh_forward_test", "stop_forward_test",
+]);
 const READ_TOOLS = new Set<string>(CODE_MODE_READ_TOOLS);
 const MAX_PROGRAM_ERROR_CHARS = 1_024;
 const LIMITS = Object.freeze({ sourceBytes: 64 * 1024, wallMs: 30_000, calls: 32, parallel: 4,
@@ -213,4 +216,4 @@ function safeProgramError(error: { name?: string; message?: string } | undefined
     ? (error.message ?? "Correct the program.").slice(0, MAX_PROGRAM_ERROR_CHARS) : "Correct the program or its tool arguments.";
 }
 
-const RESEARCH_CODE_MODE_INSTRUCTIONS = `Use execute_typescript for authenticated reads and diagnostics, including a single read. Only the declared external_* functions exist. Filter and rank through list_research_runs before reading selected details. Await every external call before returning; use Promise.all or Promise.allSettled for independent reads. The Host limits each program to 32 calls, four concurrent reads, 30 seconds, 64 KiB of code and 256 KiB of output. Return only needed fields with genuine resource IDs, units, missing/failed items and continuation cursors. Compare Research Kind, dates and Universe before ranking. Do not treat missing metrics as zero, diagnosis valid=false as accepted research, or failed reads as successful data. No console output, modules, network, filesystem or background work. Use the directly provided business commands for submissions and Tracking actions, ask_user for clarification and render_a2ui for fixed resource views. Program output is analysis, never an authoritative Research Result.`;
+const RESEARCH_CODE_MODE_INSTRUCTIONS = `Use execute_typescript for authenticated reads and diagnostics, including a single read. Only the declared external_* functions exist. Filter and rank through list_experiments before reading selected details. Await every external call before returning; use Promise.all or Promise.allSettled for independent reads. The Host limits each program to 32 calls, four concurrent reads, 30 seconds, 64 KiB of code and 256 KiB of output. Return only needed fields with genuine resource IDs, units, missing/failed items and continuation cursors. Sort experiments by the requested metric and report each run with its period. Do not treat missing metrics as zero, diagnosis valid=false as accepted research, or failed reads as successful data. No console output, modules, network, filesystem or background work. Use the directly provided business commands for submissions and Tracking actions, ask_user for clarification and render_a2ui for fixed resource views. Program output is analysis, never an authoritative Research Result.`;

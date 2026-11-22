@@ -13,7 +13,6 @@ from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from thesistrace.alpha_language import alpha_language
 from thesistrace.entrypoints.runtime import CoreSettings, open_core_runtime
 from thesistrace.operational_events import (
     OperationalEvent,
@@ -51,15 +50,9 @@ def main() -> None:
                 plans=runtime.plans,
                 experiments=runtime.experiments,
                 results=runtime.results,
-                pagination=runtime.pagination,
-                data_overview=runtime.data_overview,
                 research_folders=runtime.research_folders,
-                alpha_language=alpha_language,
-                research_authoring=runtime.research_authoring,
-                research_runs=runtime.research_runs,
                 research_batches=runtime.batches,
                 forward_tests=runtime.forward_tests,
-                daily_tracks=runtime.daily_tracks,
             )
             authority = local_operator_authority(
                 researcher_id=_researcher_id_from_environment(),

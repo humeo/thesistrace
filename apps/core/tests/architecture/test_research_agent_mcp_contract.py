@@ -79,7 +79,6 @@ from thesistrace.research_agent.registry import (
     ResearchAgentExpectedFailure,
     ResearchAgentForbidden,
 )
-from thesistrace.research_authoring import ResearchAuthoringService
 from thesistrace.research_authoring.catalog import ResearchCatalog
 from thesistrace.research_authoring.plans import ResearchPlans
 from thesistrace.research_batch.models import (
@@ -987,14 +986,8 @@ def _registry(
             or ResearchCatalog(
                 catalog_snapshots or _EmptySnapshots(), ResearchAgentPagination(b"p" * 32)
             ),
-            pagination=ResearchAgentPagination(b"p" * 32),
-            data_overview=data_overview or _DataOverviewReader(),
             research_folders=research_folders or _ResearchFolderReader(),
-            alpha_language=selected_alpha_language,
-            research_authoring=ResearchAuthoringService(),
-            research_runs=research_runs or _ResearchRunReader(),
             research_batches=research_batches or _ResearchBatchReader(),
-            daily_tracks=daily_tracks or _DailyTrackReader(),
         ),
         **({} if allowed_tools is None else {"allowed_tools": allowed_tools}),
     )

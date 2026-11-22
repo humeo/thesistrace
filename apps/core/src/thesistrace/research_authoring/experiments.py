@@ -36,12 +36,14 @@ from thesistrace.research_run.models import (
     FrozenResearchPlan,
     PolicyStrategyAdmissionCommand,
     ResearchRunAdmissionRejectedOutcome,
+    ResearchRunCancelCommand,
     ResearchRunStatus,
     StrategyBacktestAdmissionCommand,
     research_run_retry_after_seconds,
 )
 from thesistrace.research_run.service import (
     ResearchRunAdmissionConflict,
+    ResearchRunCancelConflict,
     ResearchRunService,
     ResearchRunTemporarilyUnavailable,
 )
@@ -188,6 +190,21 @@ class ResearchExperiments:
 
     def list(self, actor: ResearchActor, query: ExperimentListQuery) -> ExperimentPage:
         return list_experiments(actor, query, self._pages)
+
+    def cancel(self, actor: ResearchActor, run_id: str, command: ResearchRunCancelCommand):
+        actor.require(ResearchScope.RESEARCH_CANCEL)
+        try:
+            outcome = self._runs.cancel(actor.researcher_id, run_id, command)
+        except ResearchRunCancelConflict as error:
+            raise ResearchOperationError(error.code, str(error)) from error
+        except ResearchRunTemporarilyUnavailable as error:
+            raise ResearchOperationError(
+                "TEMPORARILY_UNAVAILABLE",
+                "Experiment cancellation is temporarily unavailable",
+            ) from error
+        if outcome is None:
+            raise ResearchOperationError("NOT_FOUND", "Requested resource was not found")
+        return outcome
 
     def organize(self, actor, run_id, command):
         return self._runs.organize(actor, run_id, command)

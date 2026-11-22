@@ -18,7 +18,6 @@ from thesistrace.research_agent import (
     create_research_agent_mcp_server,
 )
 from thesistrace.research_agent.models import ResearchContext
-from thesistrace.research_agent.pagination import ResearchAgentPagination
 from thesistrace.research_authoring.catalog import CatalogPage, definitions
 from thesistrace.research_authoring.reference import AUTHORING_GUIDE
 from thesistrace.research_authoring.service import CURRENT_RESEARCH_AUTHORING_CONSTRAINTS
@@ -61,14 +60,9 @@ def trajectory_registry(
             experiments=unused,
             plans=unused,
             catalog=unused,
-            pagination=ResearchAgentPagination(b"p" * 32),
-            data_overview=unused,
             research_folders=unused,
-            alpha_language=unused,
-            research_authoring=unused,
-            research_runs=unused,
             research_batches=unused,
-            daily_tracks=unused,
+            forward_tests=unused,
         ),
     )
 

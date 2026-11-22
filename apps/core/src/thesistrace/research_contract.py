@@ -43,6 +43,10 @@ def standalone_schema(root: dict) -> dict:
     return deepcopy({**root, "$defs": reachable})
 
 
+def tool_names() -> frozenset[str]:
+    return frozenset(_contract()["x-tools"])
+
+
 def tool_schema(name: str, side: str) -> dict:
     return standalone_schema(_contract()["x-tools"][name][side])
 
