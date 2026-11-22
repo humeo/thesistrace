@@ -167,7 +167,12 @@ async def _advance(rest, settings, days, tmp_path):
             expected = [
                 r for r in versions["rows"] if datetime.fromisoformat(r["values"][field]) == instant
             ]
-            for predicate in (utc, {"in": [utc]}, {"gte": local, "lte": utc}):
+            for predicate in (
+                utc,
+                utc.replace("T", "t"),
+                {"in": [utc]},
+                {"gte": local, "lte": utc},
+            ):
                 where = {field: predicate}
                 rows = await call(
                     "read_result",
@@ -179,11 +184,28 @@ async def _advance(rest, settings, days, tmp_path):
                 http = rest.get(path, params={"select": selected, "where": json.dumps(where)})
                 assert http.status_code == 200, http.text
                 assert http.json() == rows and rows["rows"] == expected
+            later = (
+                instant.astimezone(UTC).isoformat(timespec="microseconds").removesuffix("+00:00")
+                + "1Z"
+            )
+            for predicate in (later, {"in": [later]}, {"gte": later}):
+                where = {field: predicate}
+                rows = await call(
+                    "read_result",
+                    result_ref=result_ref,
+                    table="input_versions",
+                    select=selected,
+                    where=where,
+                )
+                http = rest.get(path, params={"select": selected, "where": json.dumps(where)})
+                assert http.status_code == 200 and http.json() == rows
+                assert all(row not in rows["rows"] for row in expected)
             earlier = (instant - timedelta(seconds=1)).isoformat()
             for predicate in (
                 "tomorrow",
                 instant.replace(tzinfo=None).isoformat(),
                 {"gte": utc, "lte": earlier},
+                {"gte": later, "lte": utc},
             ):
                 where = {field: predicate}
                 refused = await mcp.call_tool(

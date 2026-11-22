@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from bisect import bisect_left
 from datetime import date, datetime
 from decimal import Decimal
@@ -72,6 +73,15 @@ class DataRow(BaseModel):
     evidence_ref: str | None = None
 
 
+def _timestamp_key(value: str) -> tuple[datetime, str]:
+    # RFC 3339 permits arbitrary fractional precision. Trimming trailing zeroes
+    # makes the digit strings comparable at any precision within a second.
+    fraction = re.search(r"\.(\d+)", value)
+    return datetime.fromisoformat(value).replace(microsecond=0), (
+        fraction[1].rstrip("0") if fraction else ""
+    )
+
+
 def _validate_filter(column, predicate):
     path = "/where/" + column["name"]
     operator = "eq"
@@ -88,8 +98,8 @@ def _validate_filter(column, predicate):
         else:
             valid = isinstance(value, str)
             if valid and column["type"] == "timestamp":
-                if validate_rfc3339(value):
-                    return datetime.fromisoformat(value)
+                if validate_rfc3339(value.replace("t", "T", 1)):
+                    return _timestamp_key(value)
                 valid = False
             if valid and column["type"] == "date":
                 try:
@@ -124,7 +134,7 @@ def _matches(row, filters, timestamp_fields):
     for key, predicate in filters.items():
         value = row[key]
         if value is not None and key in timestamp_fields:
-            value = datetime.fromisoformat(value)
+            value = _timestamp_key(value)
         if not isinstance(predicate, dict):
             if value != predicate:
                 return False
