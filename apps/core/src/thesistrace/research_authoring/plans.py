@@ -37,6 +37,7 @@ from thesistrace.research_authoring.catalog import (
     cost_models,
     definitions,
 )
+from thesistrace.research_authoring.programs import ProgramInputError, compile_program_policy
 from thesistrace.research_contract import (
     canonical_json_numbers,
     partial_definition_validator,
@@ -45,6 +46,7 @@ from thesistrace.research_contract import (
 from thesistrace.research_definition import RESEARCH_UNIVERSES
 from thesistrace.research_errors import Issue, ResearchOperationError, Span, json_pointer
 from thesistrace.research_kernel.numeric import MAX_INITIAL_CASH_CNY
+from thesistrace.research_kernel.strategy_program_runtime import StrategyValidationUnavailable
 
 _MARKET = ZoneInfo("Asia/Shanghai")
 FindDefinition = Callable[[UUID, str, str], dict | None]
@@ -111,6 +113,7 @@ class CompiledResearch:
     resolved_signals: dict | None = None
     snapshot: DatasetAdmissionSnapshot | None = None
     observation: dict | None = None
+    program_input: dict | None = None
 
 
 class PlanProblem(ValueError):
@@ -287,6 +290,14 @@ class ResearchPlans:
             raise ResearchOperationError(
                 "TEMPORARILY_UNAVAILABLE", "Research inputs are temporarily unavailable"
             ) from error
+        except ProgramInputError as error:
+            return CompiledResearch(PlanValidation(InvalidPlan(issues=[
+                Issue(code=error.code, path=error.path, message=str(error))
+            ])))
+        except StrategyValidationUnavailable as error:
+            raise ResearchOperationError(
+                "TEMPORARILY_UNAVAILABLE", "Python validator is busy"
+            ) from error
         except PlanProblem as problem:
             return CompiledResearch(PlanValidation(InvalidPlan(issues=[problem.issue])))
 
@@ -360,10 +371,12 @@ class ResearchPlans:
                     stage="signal", fields=sorted(fields), rule_refs=sorted(universes)
                 )
             )
+        program_input = None
         if is_factor:
             self._factor(task, run, entries, dependencies)
         else:
             self._strategy(task["strategy"], dependencies, universes)
+            program_input = compile_program_policy(task["strategy"]["policy"], resolved)
         maturity = None
         estimate = Estimate(sessions=None, max_assets=None, evidence_rows=None)
         observation = None
@@ -388,7 +401,7 @@ class ResearchPlans:
             estimate=estimate,
         )
         return CompiledResearch(
-            PlanValidation(preview), plan, context, resolved, snapshot, observation
+            PlanValidation(preview), plan, context, resolved, snapshot, observation, program_input
         )
 
     @staticmethod

@@ -183,6 +183,9 @@ class _ColumnarFixture:
     def historical_universe_members(self):
         return self.universe_members
 
+    def first_trade_times(self, session, assets):
+        return {}
+
     def snapshot(self) -> _ColumnarFixture:
         return self
 

@@ -483,6 +483,8 @@ class FrozenResearchPlan(BaseModel):
     derived_from: dict | None
     evidence_policy: dict
 
+    program_terms: dict | None = Field(default=None, exclude_if=lambda value: value is None)
+
     @property
     def factor_labels(self) -> FactorLabels:
         task = self.definition["task"]
@@ -681,6 +683,12 @@ class ImmutableRunInput(BaseModel):
         return (() if not self.has_alpha else (self.alpha_expression,)) + (
             (self.strategy["exposure_expression"],) if self.has_builtin_portfolio else ()
         )
+
+    @property
+    def execution_terms(self):
+        if self.research_plan and self.research_plan.program_terms:
+            return self.research_plan.program_terms
+        return self.strategy.get("config", {}) if self.strategy else {}
 
     def kernel_strategy(self):
         return kernel_strategy_from_frozen(self.strategy, self.costs)

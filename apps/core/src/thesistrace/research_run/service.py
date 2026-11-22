@@ -3285,8 +3285,9 @@ class ResearchRunService:
             or estimated_work != admission.estimated_run_work
         )
         strategy_contract_mismatch = strategy is not None and (
-            strategy["execution"] != (strategy["config"]["execution"]["at"]
-                                      if strategy["kind"] == "policy" else FIXED_EXECUTION)
+            strategy["execution"] != immutable_input.execution_terms.get("execution", {}).get(
+                "at", FIXED_EXECUTION
+            )
             or (exposure is not None and strategy["exposure_expression"] != exposure.expression)
             or (immutable_input.programs
                 and strategy["environment"] != get_strategy_runtime().identity())
@@ -4399,6 +4400,8 @@ def _admitted_input(
             ]
         ) from error
     strategy_values: dict[str, object] = {}
+    execution_at = (research_plan.program_terms["execution"]["at"]
+                    if research_plan and research_plan.program_terms else FIXED_EXECUTION)
     if isinstance(command, PolicyStrategySpec):
         strategy_values = {
             "strategy": {"kind": "policy", "config": command.config,
@@ -4411,7 +4414,7 @@ def _admitted_input(
             "strategy": {
                 "kind": "direct", "program": command.program.model_dump(mode="json"),
                 "program_sha256": command.program.source_sha256, "environment": environment,
-                "initial_cash_cny": command.initial_cash_cny, "execution": FIXED_EXECUTION,
+                "initial_cash_cny": command.initial_cash_cny, "execution": execution_at,
             },
             "costs": command.costs.model_dump(), "risk_free_rate": "0",
         }
@@ -4429,7 +4432,7 @@ def _admitted_input(
                 **portfolio_settings,
                 **({"environment": environment} if programs else {}),
                 "initial_cash_cny": command.initial_cash_cny,
-                "execution": FIXED_EXECUTION,
+                "execution": execution_at,
             },
             "costs": command.costs.model_dump(),
             "risk_free_rate": "0",

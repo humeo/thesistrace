@@ -74,15 +74,24 @@ def prepare_daily_strategy(
             output_sessions=output_sessions,
             first_session_index=first_session_index,
         )
-        if continuation is not None:
+        if (continuation is not None
+                and continuation["decision_state"]["mode"] != "awaiting_decision"):
             program.validate_continuation(continuation)
         return program
     raise ValueError("Unsupported Strategy implementation")
 
 
+def decision_due(strategy, session, index):
+    schedule = strategy["schedule"]
+    if session > strategy["period"]["decision_to"]:
+        return False
+    if schedule.get("rule") == "first_session_of_month":
+        return session in strategy["month_starts"]
+    return index % schedule["every_sessions"] == 0
+
+
 class _ScheduledPolicy:
     def __init__(self, data, strategy, checksum, alpha_matrix):
-        self.month_starts = frozenset(strategy.get("month_starts", ()))
         self.config = strategy
         self.checksum = checksum
         self.scores = alpha_values_by_session(alpha_matrix) if alpha_matrix else {}
@@ -92,13 +101,6 @@ class _ScheduledPolicy:
 
     def decide(self, *, session, report_index, account, fills, rejections, previous):
         state = {"mode": "policy"}
-        schedule = self.config["schedule"]
-        if session > self.config["period"]["decision_to"]:
-            return DailyDecision(state, None, ())
-        if schedule.get("rule") == "first_session_of_month" and session not in self.month_starts:
-            return DailyDecision(state, None, ())
-        if "every_sessions" in schedule and report_index % schedule["every_sessions"]:
-            return DailyDecision(state, None, ())
         policy = self.config["policy"]
         if policy["kind"] == "buy_notional":
             ids = ["equity:" + policy["asset"]]

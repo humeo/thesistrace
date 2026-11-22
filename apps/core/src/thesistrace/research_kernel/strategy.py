@@ -9,7 +9,7 @@ from fractions import Fraction
 from statistics import stdev
 
 from thesistrace.research_kernel.common_inputs import CLOSE_FIELD_ID
-from thesistrace.research_kernel.daily_strategy import prepare_daily_strategy
+from thesistrace.research_kernel.daily_strategy import decision_due, prepare_daily_strategy
 from thesistrace.research_kernel.numeric import (
     ACCOUNTING_CONTEXT,
     MAX_INITIAL_CASH_CNY,
@@ -1035,6 +1035,19 @@ def _execute_strategy(
                 else:
                     daily[-1]["pending_open_assets"] = sorted(deferred)
                 continue
+            if policy and not decision_due(strategy, session, report_index):
+                pending_target = None
+                if decision_state is None:
+                    decision_state = {"mode": "awaiting_decision"}
+                if "signals" in decision_state:
+                    decision_state = {**decision_state, "signals": [
+                        item for item in decision_state["signals"]
+                        if item["created_session_number"] + item["valid_for_sessions"]
+                        > report_index + 1
+                    ]}
+                continue
+            if decision_state and decision_state["mode"] == "awaiting_decision":
+                decision_state = None
             try:
                 decision = program.decide(
                     session=session, report_index=report_index,
@@ -1051,6 +1064,10 @@ def _execute_strategy(
                 raise StrategyCalculationError(str(error)) from error
             decision_state = decision.state
             pending_target = decision.target.model_dump(mode="json") if decision.target else None
+            if pending_target is not None and policy:
+                pending_target["execution"] = (
+                    "next_research_session_close" if use_close else "next_research_session_open"
+                )
             diagnostics.extend(decision.diagnostics)
             if decision.framework is not None:
                 framework_events.append({

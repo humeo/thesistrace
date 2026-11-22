@@ -85,6 +85,10 @@ class FrameworkDecisionState(BuiltinPortfolioState):
         return self.selection.contract_checksum
 
 
+class AwaitingDecision(TerminalStateModel):
+    mode: Literal["awaiting_decision"]
+
+
 class PolicyDecisionState(TerminalStateModel):
     mode: Literal["policy"]
 
@@ -264,7 +268,8 @@ type DecisionState = Annotated[
     Annotated[FrameworkDecisionState, Tag("framework_builtin")]
     | Annotated[FrameworkModulesDecisionState, Tag("framework_modules")]
     | Annotated[DirectDecisionState, Tag("direct")]
-    | Annotated[PolicyDecisionState, Tag("policy")],
+    | Annotated[PolicyDecisionState, Tag("policy")]
+    | Annotated[AwaitingDecision, Tag("awaiting_decision")],
     Discriminator(_decision_state_discriminator),
 ]
 

@@ -18,6 +18,11 @@ from thesistrace.data.fields import alpha_field_catalog
 from thesistrace.data.head_store import DatasetHeadError
 from thesistrace.data.lifecycle import DataLifecycleError
 from thesistrace.publication.serialization import canonical_json_bytes
+from thesistrace.research_authoring.programs import MODULES, RUNTIME_REF, parameter_schema
+from thesistrace.research_authoring.service import (
+    DIRECT_SOURCE_TEMPLATE,
+    FRAMEWORK_SOURCE_TEMPLATES,
+)
 from thesistrace.research_definition import (
     RESEARCH_UNIVERSES,
     SimulationCosts,
@@ -213,6 +218,25 @@ def definitions() -> tuple[str, tuple[CatalogEntry, ...], dict[str, str]]:
             ),
         )
     )
+    for ref, (slot, _, semantics, properties) in MODULES.items():
+        name = ref.rsplit(".", 1)[0]
+        entries.append(CatalogEntry(id=name, name=name, kind="module", summary=semantics,
+            detail={"definition_ref": ref, "semantics": semantics, "slot": slot,
+                    "parameters_schema": parameter_schema(properties)}))
+    sdk = "sdk.python.daily"
+    entries.append(CatalogEntry(id="python.daily", name="Daily Python", kind="runtime",
+        summary="Versioned strategy and module runtime.", detail={"definition_ref": RUNTIME_REF,
+            "semantics": "Execute Python source against the daily quantgrove SDK.",
+            "authoring_reference_id": sdk}))
+    entries.append(CatalogEntry(id=sdk, name="Daily Python SDK", kind="authoring_reference",
+        summary="Decision and computation entry points, with examples for the four module slots.",
+        detail={"topic": "python.strategy", "symbol": "decide",
+                "body": "decide(data, account, state) may return None or a quantgrove decision. "
+                        "compute(data, state) returns Values for decide or Targets directly. "
+                        "data.history reads only values observable on the decision date. "
+                        "Examples are ordered as direct, universe, alpha, portfolio, risk.",
+                "examples": [{"language": "python", "source": source} for source in (
+                    DIRECT_SOURCE_TEMPLATE, *FRAMEWORK_SOURCE_TEMPLATES.values())]}))
     entries.sort(key=lambda entry: (entry.kind, entry.id))
     version = sha256(canonical_json_bytes([entry.model_dump() for entry in entries])).hexdigest()
     return f"catalog_{version}", tuple(entries), families

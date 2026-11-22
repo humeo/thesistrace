@@ -80,7 +80,7 @@ class EvidenceScope:
     def valuation_sessions(self, sessions):
         if self.input.research_kind != "strategy_backtest":
             return ()
-        partial = self.input.strategy.get("config", {}).get("settled_at")
+        partial = self.input.execution_terms.get("settled_at")
         return tuple(day for day in sessions if not partial or day < partial[:10])
 
     def batch_sessions(self, ordinal: int) -> tuple[str, ...]:
@@ -560,7 +560,7 @@ class ResultEvidence:
                 payloads["research_report"] = portfolio_report(
                     frozen, final_values, self.scope.sessions,
                     self._strategy.buys_on,
-                    self.scope.input.strategy["config"],
+                    self.scope.input.execution_terms,
                     self._closing_nav, self._closing_drawdown,
                 )
         return AssembledResultEvidence(payloads, holdings, self.scope.sessions)

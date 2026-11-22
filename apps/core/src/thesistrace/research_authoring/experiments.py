@@ -24,11 +24,13 @@ from thesistrace.research_contract import canonical_json_numbers, validate_tool_
 from thesistrace.research_errors import BusinessError, Issue, ResearchOperationError, ResourceId
 from thesistrace.research_folder.service import DEFAULT_FOLDER_ID
 from thesistrace.research_run.models import (
+    DirectStrategyAdmissionCommand,
     FactorEvaluationAdmissionCommand,
     FrozenResearchPlan,
     PolicyStrategyAdmissionCommand,
     ResearchRunAdmissionRejectedOutcome,
     ResearchRunStatus,
+    StrategyBacktestAdmissionCommand,
     research_run_retry_after_seconds,
 )
 from thesistrace.research_run.service import (
@@ -271,12 +273,8 @@ class ResearchExperiments:
         else:
             strategy = task["strategy"]
             initial = run["initial_state"]
-            if initial["kind"] != "cash" or strategy["policy"]["kind"] not in {
-                "buy_notional", "top_k_equal_weight",
-            }:
-                raise ResearchOperationError(
-                    "INVALID_PLAN", "Unsupported strategy or starting account"
-                )
+            if initial["kind"] != "cash":
+                raise ResearchOperationError("INVALID_PLAN", "Unsupported starting account")
             config = {**strategy, "period": run["period"]}
             observed = compilation.observation
             config.update(month_starts=observed["month_starts"], settled_at=observed["settled_at"])
@@ -287,19 +285,29 @@ class ResearchExperiments:
                 config["benchmark_levels"] = compilation.snapshot.benchmark_closes(
                     common["start_date"], common["end_date"],
                 )
-            selection = frozen.resolved_signals.get("selection")
-            signal_input = {"universe": "top3000"}
-            if selection is not None:
-                signal = selection["definition"]
-                signal_input = {
-                    "formula": signal["expression"], "neutralization": signal["neutralization"],
-                    "universe": signal["universe_ref"],
-                }
-            executable = PolicyStrategyAdmissionCommand(
-                research_kind="strategy_backtest", strategy_mode="policy",
-                config=config, **signal_input, initial_cash_cny=initial["amount"],
-                costs=cost_models()[strategy["execution"]["cost_model_ref"]], **common,
-            )
+            simulation = dict(initial_cash_cny=initial["amount"], **common,
+                              costs=cost_models()[strategy["execution"]["cost_model_ref"]])
+            if compilation.program_input is not None:
+                command_type = (DirectStrategyAdmissionCommand
+                                if strategy["policy"]["kind"] == "direct_python"
+                                else StrategyBacktestAdmissionCommand)
+                terms = {**config, "policy": {"kind": strategy["policy"]["kind"]}}
+                frozen = frozen.model_copy(update={"program_terms": terms})
+                executable = command_type(research_kind="strategy_backtest",
+                                          **compilation.program_input, **simulation)
+            else:
+                selection = frozen.resolved_signals.get("selection")
+                signal_input = {"universe": "top3000"}
+                if selection is not None:
+                    signal = selection["definition"]
+                    signal_input = {
+                        "formula": signal["expression"], "neutralization": signal["neutralization"],
+                        "universe": signal["universe_ref"],
+                    }
+                executable = PolicyStrategyAdmissionCommand(
+                    research_kind="strategy_backtest", strategy_mode="policy",
+                    config=config, **signal_input, **simulation,
+                )
 
         def prepare():
             if command.derived_from:

@@ -228,6 +228,7 @@ class RunInput:
     _alpha_expression_json: bytes | None = field(repr=False)
     _field_bindings: tuple[tuple[str, str], ...] = field(repr=False)
     _effective_lookback: int = field(repr=False)
+    _program_terms: bytes | None = field(repr=False)
     factor_labels: FactorLabels
     universe: str
     neutralization: str | None
@@ -247,6 +248,7 @@ class RunInput:
         neutralization: str | None,
         research_kind: Literal["factor_evaluation", "strategy_backtest"],
         strategy: StrategyRunInput | DirectStrategyRunInput | PolicyStrategyRunInput | None,
+        program_terms: Mapping | None = None,
         factor_labels: FactorLabels = DEFAULT_FACTOR_LABELS,
         research_start_session: str | None = None,
         research_end_session: str | None = None,
@@ -283,6 +285,8 @@ class RunInput:
         object.__setattr__(self, "_effective_lookback", effective_lookback)
         object.__setattr__(self, "factor_labels", factor_labels)
         object.__setattr__(self, "strategy", strategy)
+        terms = canonical_json_bytes(program_terms) if program_terms else None
+        object.__setattr__(self, "_program_terms", terms)
         if direct:
             required_fields = set()
         else:
@@ -330,6 +334,8 @@ class RunInput:
         checksum = hashlib.sha256(canonical_json_bytes(calculation_definition(self))).hexdigest()
         if state["contract_checksum"] != checksum:
             raise KernelRunError("Strategy continuation differs from the frozen contract")
+        if decision.mode == "awaiting_decision" and "schedule" in self.strategy_contract_snapshot():
+            return
         if isinstance(self.strategy, PolicyStrategyRunInput):
             if decision.mode != "policy":
                 raise KernelRunError("Unexpected built-in policy decision state")
@@ -420,7 +426,10 @@ class RunInput:
     def strategy_contract_snapshot(self) -> dict[str, object]:
         if self.research_kind != "strategy_backtest" or self.strategy is None:
             raise KernelRunError("Strategy Backtest input is incomplete")
-        return self.strategy.contract_snapshot()
+        contract = self.strategy.contract_snapshot()
+        if self._program_terms is not None:
+            contract.update(json.loads(self._program_terms))
+        return contract
 
     def with_research_data(
         self,
@@ -437,6 +446,7 @@ class RunInput:
             neutralization=self.neutralization,
             research_kind=self.research_kind,
             strategy=self.strategy,
+            program_terms=json.loads(self._program_terms) if self._program_terms else None,
             factor_labels=self.factor_labels,
             research_start_session=self.research_start_session,
             research_end_session=(
@@ -769,7 +779,7 @@ def calculation_definition(
     strategy = run_input.strategy
     if run_input.research_kind != "strategy_backtest" or strategy is None:
         raise KernelRunError("Strategy calculation requires Strategy Backtest input")
-    strategy_contract = strategy.contract_snapshot()
+    strategy_contract = run_input.strategy_contract_snapshot()
     costs = {name: strategy_contract.pop(name) for name in (
         "commission_rate_all_in", "commission_min_cny", "stamp_duty_sell_rate", "transfer_fee_rate",
         "slippage_bps",

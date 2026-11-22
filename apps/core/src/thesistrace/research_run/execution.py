@@ -780,6 +780,8 @@ def _kernel_input(
         neutralization=immutable_input.neutralization,
         research_kind=immutable_input.research_kind,
         strategy=immutable_input.kernel_strategy(),
+        program_terms=(immutable_input.research_plan.program_terms
+                       if immutable_input.research_plan else None),
         research_start_session=research_start_session,
         research_end_session=research_end_session,
     )
