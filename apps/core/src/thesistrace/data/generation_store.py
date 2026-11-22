@@ -1297,6 +1297,7 @@ class MountedGenerationStore:
         neutralization: str | None,
         field_bindings: Mapping[str, str],
         require_industry: bool = False,
+        fact_instrument_ids: frozenset[str] = frozenset(),
     ) -> MountedMarketSeries:
         if not sessions or sessions != sorted(set(sessions)):
             raise GenerationStoreError("Market Series sessions are invalid")
@@ -1334,7 +1335,7 @@ class MountedGenerationStore:
             raise GenerationStoreError("Market Series Universe is incomplete")
         instrument_ids = frozenset(
             str(instrument_id) for row in universe_rows for instrument_id in row["instrument_ids"]
-        )
+        ) | fact_instrument_ids
         tables: dict[str, list[dict[str, object]]] = {
             "research_calendar": [{"session": session} for session in sessions],
             "liquidity_universes": universe_rows,
@@ -1366,6 +1367,8 @@ class MountedGenerationStore:
                             "open_raw",
                             "open_adj",
                             "turnover_amount_cny",
+                            "close_raw",
+                            "close_adj",
                             *requested_columns,
                         }
                     rows = self._open_table_sessions(
@@ -1400,6 +1403,7 @@ class MountedGenerationStore:
                 field_bindings=field_bindings,
                 neutralization=neutralization,
                 require_industry=require_industry,
+                fact_instrument_ids=fact_instrument_ids,
             )
         except MarketSeriesError as error:
             raise GenerationStoreError(str(error)) from error

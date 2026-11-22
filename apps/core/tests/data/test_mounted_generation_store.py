@@ -1145,7 +1145,9 @@ def test_market_slice_projects_only_required_auxiliary_and_field_columns(
         field_bindings={"price.close.adjusted": "close"},
     )
 
-    assert tuple(sorted(("instrument_id", "board", "listed_from", "listed_to"))) in projected_columns
+    assert (
+        tuple(sorted(("instrument_id", "board", "listed_from", "listed_to"))) in projected_columns
+    )
     assert (
         tuple(sorted(("instrument_id", "active_from", "active_to", "sw2021_l1")))
         in projected_columns
@@ -1159,6 +1161,7 @@ def test_market_slice_projects_only_required_auxiliary_and_field_columns(
                     "open_raw",
                     "open_adj",
                     "turnover_amount_cny",
+                    "close_raw",
                     "close_adj",
                 )
             )
