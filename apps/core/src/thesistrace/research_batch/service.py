@@ -1616,9 +1616,11 @@ class ResearchBatchService:
                 new_end = claimed_items[0][2].immutable_input.data_admission.last_research_session
                 if cache:
                     period = cache["binding"].get("research_period", {})
-                    old_end = period.get("last_session")
                     if (
-                        old_end != new_end.isoformat()
+                        isinstance(period, dict)
+                        and isinstance(period.get("first_session"), str)
+                        and isinstance(period.get("last_session"), str)
+                        and period["last_session"] != new_end.isoformat()
                         and hashlib.sha256(canonical_json_bytes(cache["binding"])).hexdigest()
                         == cache["binding_checksum"]
                         and transaction.execute(
@@ -1628,7 +1630,7 @@ class ResearchBatchService:
                             "AND r.immutable_input#>>'{data_admission,last_research_session}'=%s "
                             "AND r.immutable_input#>>'{data_admission,first_research_session}'=%s "
                             "LIMIT 1",
-                            (batch_id, old_end, period.get("first_session")),
+                            (batch_id, period["last_session"], period["first_session"]),
                         ).fetchone()
                     ):
                         self._release_private_artifact_in_transaction(transaction, batch_id)

@@ -421,3 +421,29 @@ def test_same_cutoff_can_end_two_member_accounts_on_different_sessions(
     ]
     assert accounts[0]["as_of"][:10] == days[20] and accounts[0]["cash"] == "5000.00"
     assert accounts[1]["as_of"][:10] == days[21] and accounts[1]["cash"] != "5000.00"
+    if kind == "strategy_sweep" and not framework:
+        broken = rest.post(
+            "/api/research-batches", json={**payload, "request_id": "damaged-score-cache"}
+        )
+        assert broken.status_code == 202, broken.text
+        corrupt_id = broken.json()["batch_id"]
+
+        def interrupt(event):
+            if event.get("event") == "research_batch_execution_item_started":
+                raise ResearchBatchChildLost("Leave persisted scores for corruption check")
+
+        runtime = rest.app.state.core_runtime
+        assert runtime.research_batches.process_next(on_execution_event=interrupt)
+        with runtime.database.transaction() as tx:
+            assert (
+                tx.execute(
+                    "UPDATE research_batches.private_alpha_factor_artifacts SET "
+                    "binding=jsonb_set(binding,'{research_period}','null'::jsonb) "
+                    "WHERE batch_id=%s",
+                    (corrupt_id,),
+                ).rowcount
+                == 1
+            )
+        assert runtime.research_batches.process_next()
+        damaged = rest.get("/api/research-batches/" + corrupt_id).json()
+        assert damaged["state"] == "failed" and damaged["counts"]["failed"] == 2
