@@ -2,10 +2,11 @@ import type { BaseEvent } from "@ag-ui/core";
 import { runHttpRequest, transformHttpEventStream, verifyEvents } from "@ag-ui/client";
 import { concatMap, endWith, ignoreElements, lastValueFrom, tap } from "rxjs";
 
-import { CODE_MODE_ACTIVITY, readCodeModeActivity } from "./code-mode-activity.js";
+import { CHAT_TIMELINE_UPDATE } from "@thesistrace/contracts/chat-events";
+import { readCodeModeActivity } from "./code-mode-activity.js";
 import { ResearchEvalError, type ResearchEvalCase } from "./research-eval.js";
 import { parseSafeToolResult, type SafeToolResult } from "./safe-tool-result.js";
-import { toolFailureCode, type ToolFailureCode } from "@thesistrace/contracts/agent-failure";
+import type { ToolFailureCode } from "@thesistrace/contracts/agent-failure";
 import { isResearchA2UIMessageId, projectResearchA2UIContent, RESEARCH_A2UI_ACTIVITY_TYPE } from "@thesistrace/contracts/research-a2ui";
 
 export type ResearchEvalToolCall = {
@@ -46,20 +47,20 @@ export async function observeResearchEvalTurn(
     toolEvents: [],
   };
   const surfaceText = new Map<string, string>();
+  let currentTurn: string | undefined;
   await observeResearchEvalStream(response, async (event) => {
-    if (event.type === "CUSTOM" && event.name === CODE_MODE_ACTIVITY) {
-      const child = readCodeModeActivity(event.value);
-      if (!child) return;
-      if (child.status === "running") {
-        if (result.calls.some(item => item.id === child.toolCallId)) return;
-        const call = { id: child.toolCallId, name: child.name, outcome: null, failure: null };
-        result.calls.push(call);
-        result.toolEvents.push({ phase: "started", call });
-      } else {
-        const call = result.calls.find(item => item.id === child.toolCallId && item.name === child.name);
-        if (!call || call.outcome !== null) return;
+    if (event.type === "RUN_STARTED" && typeof event.runId === "string") currentTurn = event.runId;
+    if (event.type === "CUSTOM" && event.name === CHAT_TIMELINE_UPDATE) {
+      for (const child of timelineReads(event.value, currentTurn)) {
+        let call = result.calls.find(item => item.id === child.toolCallId);
+        if (!call) {
+          call = { id: child.toolCallId, name: child.name, outcome: null, failure: null };
+          result.calls.push(call);
+          result.toolEvents.push({ phase: "started", call });
+        }
+        if (child.status === "running" || call.outcome !== null || call.name !== child.name) continue;
         if (child.status === "failed") {
-          call.failure = toolFailureCode(child.failureCode);
+          call.failure = "TOOL_ERROR";
           call.outcome = { outcome: "failed", failureCode: call.failure };
         } else call.outcome = { outcome: "completed" };
         result.toolEvents.push({ phase: "finished", call });
@@ -108,6 +109,20 @@ export async function observeResearchEvalTurn(
   });
   result.text = [result.text, ...surfaceText.values()].filter(Boolean).join("\n");
   return result;
+}
+
+function* timelineReads(update: unknown, turnId: string | undefined) {
+  if (!turnId || !isRecord(update) || !isRecord(update.timeline) || !Array.isArray(update.timeline.turns)) return;
+  for (const turn of update.timeline.turns) {
+    if (!isRecord(turn) || turn.id !== turnId || !Array.isArray(turn.entries)) continue;
+    for (const entry of turn.entries) {
+      if (!isRecord(entry) || entry.kind !== "tool_activity" || entry.turn_id !== turnId
+        || typeof entry.entry_id !== "string" || !entry.entry_id.startsWith("tool:") || !isRecord(entry.payload)) continue;
+      const child = readCodeModeActivity({ toolCallId: entry.entry_id.slice(5), name: entry.payload.name,
+        status: entry.payload.status === "stopped" ? "failed" : entry.payload.status });
+      if (child) yield child;
+    }
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

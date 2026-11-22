@@ -46,7 +46,7 @@ export function researchEvalMemoryFacts(
     let rejectedRequest: { id: string; observed: ModelStep } | undefined;
     let acceptedTarget = false;
     let pendingPoll: ModelStep | undefined;
-    let refresh: ModelStep | undefined, published: ModelStep | undefined;
+    let eligible: ModelStep | undefined, refresh: ModelStep | undefined, published: ModelStep | undefined;
     let refreshCount = 0;
     const starts = new Map<string, ModelStep>();
     const rejectedTools = new Map<string, ModelStep>();
@@ -87,10 +87,13 @@ export function researchEvalMemoryFacts(
           continue;
         }
         if (expected?.kind === "forward-report") {
+          if (name === "get_forward_test" && input.id === expected.forward_test_id
+            && output.forward_test_id === expected.forward_test_id && ["active", "blocked"].includes(String(output.state))
+            && output.result_ref !== expected.result_ref) eligible = observed;
           if (name === "refresh_forward_test") {
             refreshCount++;
             if (input.id === expected.forward_test_id && output.forward_test_id === expected.forward_test_id
-              && output.outcome === "queued" && output.replayed === false) refresh = observed;
+              && output.outcome === "queued" && output.replayed === false && startsAfter(started, eligible)) refresh = observed;
           }
           if (name === "get_forward_test" && input.id === expected.forward_test_id
             && output.forward_test_id === expected.forward_test_id && output.result_ref === expected.result_ref
@@ -192,7 +195,7 @@ function readThroughParts(parts: MastraDBMessage["content"]["parts"]): MastraDBM
       return references.flatMap((ref, index) => {
         if (!isRecord(ref)) return [];
         const name = typeof ref.experiment_id === "string" && typeof ref.state === "string" ? "get_experiment"
-          : typeof ref.forward_test_id === "string" && typeof ref.result_ref === "string" ? "get_forward_test"
+          : typeof ref.forward_test_id === "string" && typeof ref.state === "string" ? "get_forward_test"
           : ref.confirmed === true && typeof ref.result_ref === "string" ? "read_result" : null;
         if (!name) return [];
         const args = name === "read_result" ? { result_ref: ref.result_ref } : { id: ref.experiment_id ?? ref.forward_test_id };

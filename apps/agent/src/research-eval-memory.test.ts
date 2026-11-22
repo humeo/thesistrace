@@ -89,14 +89,16 @@ describe("content-free native Memory outcome oracle", () => {
   });
   it("ties exactly one refresh to its track and the newly published report", () => {
     const expectation = { kind: "forward-report" as const, forward_test_id: "track_target", result_ref: "new" };
+    const initial = message(0, "get_forward_test", { id: "track_target" },
+      { forward_test_id: "track_target", state: "active", result_ref: "prior" });
     const refresh = (i: number) => message(i, "refresh_forward_test", { id: "track_target" },
       { forward_test_id: "track_target", outcome: "queued", replayed: false });
     const current = message(2, "get_forward_test", { id: "track_target" },
       { forward_test_id: "track_target", result_ref: "new" });
     const read = (ref: string) => message(3, "read_result", { result_ref: ref }, { result_ref: ref });
-    expect(facts([refresh(1), current, read("new")], expectation).requested_sequence_verified).toBe(true);
-    for (const history of [[refresh(1), current, read("old")], [current, refresh(1), read("new")],
-      [refresh(1), current, read("new"), refresh(4)]]) {
+    expect(facts([initial, refresh(1), current, read("new")], expectation).requested_sequence_verified).toBe(true);
+    for (const history of [[initial, refresh(1), current, read("old")], [current, refresh(1), read("new")],
+      [refresh(1), current, read("new")], [initial, refresh(1), current, read("new"), refresh(4)]]) {
       expect(facts(history, expectation).requested_sequence_verified).toBe(false);
     }
   });

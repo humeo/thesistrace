@@ -59,8 +59,10 @@ export function confirmReadReference(reference: ResearchReadReference, result: u
     && ["queued", "running", "succeeded", "failed", "cancelled", "cancelling"].includes(String(result.state))) {
     reference.state = String(result.state);
   }
-  if (reference.forward_test_id && result.forward_test_id === reference.forward_test_id
-    && typeof result.result_ref === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(result.result_ref)) {
-    reference.result_ref = result.result_ref;
+  if (reference.forward_test_id && result.forward_test_id === reference.forward_test_id) {
+    if (["active", "blocked", "stopped", "stopping"].includes(String(result.state))) reference.state = String(result.state);
+    if (typeof result.result_ref === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(result.result_ref)) {
+      reference.result_ref = result.result_ref;
+    }
   }
 }

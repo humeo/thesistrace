@@ -115,6 +115,7 @@ test.each([refreshPrompt, retryPrompt])("continues with one manual refresh for %
   const result = await runScriptedTrajectory(options(prompt), dailyTrackFixtureOutput);
   const command = result.calls.filter((c) => c.name === "refresh_forward_test");
   expect(command).toHaveLength(1);
+  expect(result.calls.findIndex(call => call.name === "get_forward_test")).toBeLessThan(result.calls.indexOf(command[0]!));
   expect(command[0]!.input).toMatchObject({ id: TRACK_ID, request_id: expect.any(String) });
   expect(result.text).toContain(TRACK_ID);
 });

@@ -55,14 +55,15 @@ afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("real-model evaluator AG-UI transport", () => {
   it("observes completed native reads inside code execution, matching each activity only once", async () => {
-    const activity = (id: string, status: string) => ({
-      type: "CUSTOM", name: "research_code_mode_activity",
-      value: { toolCallId: id, name: "get_experiment", status },
+    const activity = (id: string, status: string, turn = runId) => ({
+      type: "CUSTOM", name: "chat_timeline_update",
+      value: { timeline: { turns: [{ id: turn, entries: [{ kind: "tool_activity", turn_id: turn,
+        entry_id: "tool:" + id, payload: { name: "get_experiment", status } }] }] } },
     });
     const observations: string[] = [];
     const id = "program:external:1";
     const turn = await observeResearchEvalTurn(response(encode([frames[0],
-      activity("unknown:external:1", "complete"), activity(id, "running"),
+      activity("unknown:external:1", "complete", "previous-turn"), activity(id, "running"),
       activity(id, "complete"), activity(id, "complete"), frames.at(-1),
     ])), call => { observations.push(call.name); });
     expect(observations).toEqual(["get_experiment"]);

@@ -73,6 +73,7 @@ import type { VerifiedResearcher } from "./session-verifier.js";
 import { SCRIPTED_FAILURE_PROMPTS, SCRIPTED_FAILURE_AFTER_TOOL_PROMPT, SCRIPTED_INVALID_USAGE_PROMPT, SCRIPTED_MULTI_STEP_OUTPUT_PROMPT, SCRIPTED_TIMELINE_PROMPT, SCRIPTED_LONG_TOOL_LOOP_PROMPT } from "./scripted-failure-model.js";
 import { AGENT_LIMITS } from "./guarded-language-model.js";
 import { MAX_ACTIVE_AGENT_RUNS } from "./durable-agent-runner.js";
+import { observeResearchEvalTurn } from "./research-eval-stream.js";
 import { readResearchEvalMemoryFacts } from "./research-eval-memory.js";
 
 const ownerDatabaseUrl = process.env.THESISTRACE_AGENT_TEST_OWNER_DATABASE_URL;
@@ -3413,6 +3414,13 @@ describe.sequential("durable Research Agent runtime", () => {
         "get_experiment",
         "read_result",
       ]);
+      const observedReads: string[] = [];
+      const streamed = await observeResearchEvalTurn(new Response(
+        events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(""),
+        { headers: { "Content-Type": "text/event-stream" } },
+      ), call => { if (call.outcome?.outcome === "completed" && call.name !== "execute_typescript") observedReads.push(call.name); });
+      expect(streamed.terminal).toBe(true);
+      expect(observedReads).toEqual(calls.map(call => call.name));
       const submission = calls.find((call) => call.name === "run_experiment");
       expect(submission?.input).toMatchObject({
         folder_id: "folder_default",

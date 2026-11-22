@@ -129,6 +129,11 @@ export function scriptedDailyTrackDecision(
       return text("This action is unavailable for the current grant.");
     const applied = operation.find((item) => item.name === action && item.input.id === id);
     if (!applied) {
+      if (action === "refresh_forward_test") {
+        const prior = operation.find(item => item.name === "get_forward_test" && item.input.id === id)?.output;
+        if (!prior) return requiredTool(options, "get_forward_test", { id });
+        if (!["active", "blocked"].includes(String(prior.state))) return text("This tracked strategy cannot be refreshed.");
+      }
       const request = effectRequestId(options, action, 1);
       return request ? requiredTool(options, action, { id, request_id: request }) : incomplete();
     }
