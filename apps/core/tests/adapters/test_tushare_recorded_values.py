@@ -169,12 +169,14 @@ def test_recorded_csi300_benchmark_preserves_all_historical_open_levels() -> Non
             ]
             rows = rows[params["offset"]:params["offset"] + params["limit"]]
             return RawSourceResponse(
-                tuple(fields), tuple(tuple(row[field] for field in fields) for row in rows),
+                tuple(fields), tuple(tuple(row.get(field) if field == "close" else row[field]
+                                           for field in fields) for row in rows),
             )
 
     actual = TushareBenchmarkSource(RecordedProvider()).collect_open_levels(
         start_session=MANIFEST["coverage_start"], end_session=MANIFEST["coverage_end"],
     )
+    assert all(level.close_level is None for level in actual)
     assert [(level.session, Decimal(level.open_level)) for level in actual] == [
         (row["session"], Decimal(row["open_level"])) for row in case["expected"]
     ]
