@@ -69,21 +69,35 @@ def migrate(database, *, apply=False):
         if version not in (SOURCE, TARGET):
             raise ValueError("Unsupported management migration source")
         verify_management(tx, target if version == TARGET else source, installed=version == TARGET)
+        if version == SOURCE:
+            tx.execute(
+                "LOCK TABLE research_runs.runs, research_batches.batches, research_batches.items "
+                "IN SHARE ROW EXCLUSIVE MODE"
+            )
         # A removed pre-migration child can retain its outcome after its
         # original report hash was erased. Report every unrecoverable link.
         missing_ref = "AND own.deleted_result_ref IS NULL" if version == TARGET else ""
         report["unrecoverable_batch_results"] = tx.execute(
-            "SELECT i.batch_id,i.item_key,i.research_run_id AS experiment_id "
+            "SELECT i.batch_id,i.item_key,i.research_run_id AS experiment_id, "
+            "(b.scope->>'research_scope' IS NOT NULL) AS public_batch "
             "FROM research_batches.items i JOIN research_runs.run_ownership own "
             "ON (own.researcher_id,own.run_id)=(i.researcher_id,i.research_run_id) "
+            "JOIN research_batches.batches b ON (b.researcher_id,b.id)=(i.researcher_id,i.batch_id) "
             "LEFT JOIN research_runs.runs r ON r.id=i.research_run_id "
             "WHERE i.outcome='succeeded' AND r.id IS NULL "
             + missing_ref
             + " ORDER BY i.batch_id,i.ordinal"
         ).fetchall()
+        missing_public = [r for r in report["unrecoverable_batch_results"] if r["public_batch"]]
+        if missing_public:
+            if apply:
+                raise ValueError(
+                    "Restore missing public batch result references from backup: "
+                    + json.dumps(missing_public)
+                )
+            return {**report, "status": "needs_repair"}
         if version == TARGET:
             return {**report, "status": "already_current"}
-        tx.execute("LOCK TABLE research_runs.runs IN SHARE ROW EXCLUSIVE MODE")
         count = tx.execute("SELECT count(*) n FROM research_runs.runs").fetchone()["n"]
         if not apply:
             return {**report, "status": "validated", "experiments": count}

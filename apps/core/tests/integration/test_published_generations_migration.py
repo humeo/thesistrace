@@ -280,6 +280,31 @@ def test_management_upgrade_preserves_notes_and_rolls_back_late_failure(prior_da
             "VALUES(%s,'test','test',0)",
             (management.MIGRATION,),
         )
+    with db.transaction() as tx:
+        tx.execute(
+            "INSERT INTO research_runs.run_ownership(researcher_id,run_id) VALUES(%s,'lost')",
+            (owner.researcher_id,),
+        )
+        tx.execute(
+            "INSERT INTO research_batches.batches(researcher_id,id,batch_kind,status,scope) "
+            "VALUES(%s,'batch','factor_evaluation','succeeded',%s)",
+            (owner.researcher_id, Jsonb({"research_scope": {}})),
+        )
+        tx.execute(
+            "INSERT INTO research_batches.items(researcher_id,batch_id,ordinal,item_key,"
+            "research_run_id,dependency_role,outcome,run_deleted_at) "
+            "VALUES(%s,'batch',1,'missing','lost','factor','succeeded',now())",
+            (owner.researcher_id,),
+        )
+    repair = management.migrate(db)
+    assert repair["status"] == "needs_repair"
+    assert repair["unrecoverable_batch_results"] == [
+        {"batch_id": "batch", "item_key": "missing", "experiment_id": "lost", "public_batch": True}
+    ]
+    with pytest.raises(ValueError, match="missing public batch"):
+        management.migrate(db, apply=True)
+    with db.transaction() as tx:
+        tx.execute("UPDATE research_batches.batches SET scope='{}' WHERE id='batch'")
     assert management.migrate(db)["experiments"] == 1
     with pytest.raises(UniqueViolation):
         management.migrate(db, apply=True)
