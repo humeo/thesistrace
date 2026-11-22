@@ -603,10 +603,11 @@ def _portfolio_rows(publication, ref, report, name, after, filters):
                 if row["last_close_adjusted_price"] is not None
                 else None
             )
+            locked = report["locked_shares"].get(stock, 0)
             yield {
                 "asset": stock.removeprefix("equity:"),
                 "shares": row["execution_shares"],
-                "sellable_shares": row["execution_shares"] - report["locked_shares"].get(stock, 0),
+                "sellable_shares": row["execution_shares"] - locked if locked is not None else None,
                 "as_of": snapshot_at,
                 "close_value": f"{value:.2f}"
                 if value is not None

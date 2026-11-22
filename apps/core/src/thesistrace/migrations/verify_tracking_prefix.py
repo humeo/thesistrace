@@ -35,13 +35,21 @@ class PrefixVerification:
             compile_formula=alpha_language.compile,
             max_chunk_sessions=settings.research_max_chunk_sessions,
         )
-        self.plans = ResearchPlans(snapshots, runs.find_definition, None)
+        self.rules = {}
+
+        def find_rule(actor, kind, ref, *, tx=None):
+            if kind in {"cost", "module"}:
+                return self.rules.get(ref)
+            return runs.find_definition(actor, kind, ref, tx=tx)
+
+        self.plans = ResearchPlans(snapshots, find_rule, None)
         experiments = ResearchExperiments(runs, self.plans, None)
         self.worker = ForwardWorker(
             db, experiments, runs, publication, settings.data_mount, self.capacity
         )
 
     def interval(self, track_id, owner, public, target, terminal, expected, previous):
+        self.rules = public["resolved_rules"]
         plan = deepcopy(public["plan"])
         for name, parent, key, _ in signal_locations(plan["task"]):
             parent[key] = public["resolved_signals"][name]["definition"]
@@ -124,11 +132,23 @@ class PrefixVerification:
                     raise ValueError(f"Published {key} differs at {terminal['session']}")
             if seen != expected.keys():
                 raise ValueError("Replay does not cover every published day")
+            inception = public["initial_strategy_state"]["session"]
+            if previous:
+                benchmark = previous["benchmark_baseline"]
+            else:
+                levels = compiled.snapshot.benchmark_closes(inception, inception)
+                level = levels.get(inception)
+                benchmark = {
+                    "id": "csi300-price-index-close",
+                    "as_of": inception + "T15:00:00+08:00",
+                    "level": float(level) if level is not None else None,
+                    "reason": None if level is not None else "benchmark_close_unavailable",
+                }
             state = {
                 "continuation": chunk["continuation"],
                 "closing_nav": restored["net_nav"],
                 "closing_performance": {"peak": str(peak), "drawdown": str(drawdown)},
-                "benchmark_baseline": None,
+                "benchmark_baseline": benchmark,
                 "return_baseline": previous["return_baseline"]
                 if previous
                 else {

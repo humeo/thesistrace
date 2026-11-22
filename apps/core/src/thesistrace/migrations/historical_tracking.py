@@ -16,7 +16,7 @@ from thesistrace.research_run.result import portfolio_table_payloads
 from thesistrace.research_run.versions import bind_version
 
 from .historical_plans import historical_plan
-from .research_versions_0018 import MIGRATION, original_portfolio, project
+from .research_versions_0018 import MIGRATION, original_portfolio, project, verify_objects
 
 
 def inception_row(terminal):
@@ -60,6 +60,7 @@ def archive_track(tx, pub, track, apply, verification):
         "plan_ref": frozen.plan_ref,
         "plan": frozen.definition,
         "resolved_signals": frozen.resolved_signals,
+        "resolved_rules": frozen.resolved_rules,
         "signals": frozen.signals,
         "calculation_initial_state": frozen.run["initial_state"],
         "data_source_ref": DATA_SOURCE,
@@ -81,6 +82,7 @@ def archive_track(tx, pub, track, apply, verification):
     )
     for item in checkpoints:
         ref = PublishedRef(item["manifest_sha256"], "daily-track.checkpoint", item["provenance"])
+        verify_objects(tx, pub, ref)
         bundle = pub.read_selected_in_transaction(tx, ref, frozenset({"checkpoint"}))
         checkpoint = decode_compressed_json(bundle.payloads["checkpoint"])
         if (
@@ -110,6 +112,16 @@ def archive_track(tx, pub, track, apply, verification):
         nav = Decimal(terminal["net_nav"])
         metrics["net_cumulative_return"] = float(nav / Decimal(initial["net_nav"]) - 1)
         metrics["maximum_drawdown"]["value"] = float(observation["maximum_drawdown"])
+        settlement_ref = ref
+        if previous is None:
+            seed = origin["verified_result"]["result_manifest_sha256"]
+            record = tx.execute(
+                "SELECT kind,convert_from(manifest_bytes,'UTF8')::jsonb->'provenance' "
+                "AS provenance FROM publication.manifests WHERE sha256=%s",
+                (seed,),
+            ).fetchone()
+            if record:
+                settlement_ref = PublishedRef(seed, record["kind"], record["provenance"])
         report = original_portfolio(
             tx,
             pub,
@@ -120,6 +132,7 @@ def archive_track(tx, pub, track, apply, verification):
             metrics,
             initial["net_nav"],
             baseline_at=anchored_at,
+            settlement_ref=settlement_ref,
         )
         # Tracking published since-inception return and drawdown independently of
         # the seed experiment. Its absolute fee and turnover history belong to the seed.
@@ -194,11 +207,20 @@ def archive_track(tx, pub, track, apply, verification):
                 "terminal_strategy_state || %s WHERE track_id=%s AND manifest_sha256=%s",
                 (Jsonb(replay), track["id"], previous),
             )
+        # Historical failed attempts keep their provenance and receipts. Close the
+        # old progression so a subsequent manual refresh can claim a new one.
+        tx.execute(
+            "UPDATE daily_tracks.session_progressions SET status='cancelled', "
+            "finished_at=COALESCE(finished_at,now()) WHERE track_id=%s AND status='blocked'",
+            (track["id"],),
+        )
         status = "stopped" if track["status"] == "stopped" else "blocked" if reason else "active"
         tx.execute(
             "UPDATE daily_tracks.tracks SET origin=%s,first_session=%s,decision_through=%s,"
             "data_through=%s,result_ref=%s,status=%s,blocked_progression_id=NULL,blocked_reason=%s,"
-            "missing_input=%s WHERE id=%s",
+            "missing_input=%s,stop_cutoff=CASE WHEN %s='stopped' THEN "
+            "(SELECT min(created_at) FROM daily_tracks.stop_receipts WHERE track_id=%s) "
+            "ELSE NULL END WHERE id=%s",
             (
                 Jsonb(public),
                 inception,
@@ -208,6 +230,8 @@ def archive_track(tx, pub, track, apply, verification):
                 status,
                 "INPUT_NOT_READY" if status == "blocked" else None,
                 Jsonb(reason) if status == "blocked" else None,
+                status,
+                track["id"],
                 track["id"],
             ),
         )
@@ -250,6 +274,7 @@ def migrate_tracks(tx, publication, apply, verification):
             (track["id"],),
         ).fetchall():
             ref = PublishedRef(row["manifest_sha256"], "research.result", row["provenance"])
+            verify_objects(tx, publication, ref)
             header = publication.read_selected_in_transaction(
                 tx, ref, frozenset({"research_report"})
             )

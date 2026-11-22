@@ -325,6 +325,7 @@ class ResearchExperiments:
             definition=plan,
             run=run,
             resolved_signals=compilation.resolved_signals,
+            resolved_rules=compilation.resolved_rules or {},
             compile_hash=preview.compile_hash,
             derived_from=command.derived_from,
             evidence_policy=evidence_policy(task, run),
@@ -361,8 +362,9 @@ class ResearchExperiments:
                     common["end_date"],
                 )
             initial_nav = portfolio["net_asset_value"] if portfolio else initial["amount"]
-            simulation = dict(initial_cash_cny=initial_nav, **common,
-                              costs=cost_models()[strategy["execution"]["cost_model_ref"]])
+            cost_ref = strategy["execution"]["cost_model_ref"]
+            costs = frozen.resolved_rules.get(cost_ref) or cost_models()[cost_ref]
+            simulation = dict(initial_cash_cny=initial_nav, **common, costs=costs)
             if compilation.program_input is not None:
                 command_type = (DirectStrategyAdmissionCommand
                                 if strategy["policy"]["kind"] == "direct_python"

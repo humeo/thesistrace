@@ -200,6 +200,7 @@ class ForwardTests:
                 "plan": plan,
                 "plan_ref": definition_ref("plan", plan),
                 "resolved_signals": compilation.resolved_signals,
+                "resolved_rules": compilation.resolved_rules or {},
                 "signals": {
                     key: value["signal_ref"] for key, value in compilation.resolved_signals.items()
                 },

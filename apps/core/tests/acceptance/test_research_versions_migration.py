@@ -62,6 +62,13 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
         publish_current_data(settings, market=market)
         owner = TEST_RESEARCHER.researcher_id
         with monkeypatch.context() as old:
+            # The source release stored the result itself and had no version index.
+            old.setattr(
+                "thesistrace.research_run.service.record_result",
+                lambda pub, tx, prepared, data_ref, *, expiring_payloads: pub.record(
+                    tx, prepared, expiring_payloads=expiring_payloads
+                ),
+            )
             old.setattr(
                 services,
                 "verify_core_schema",
@@ -80,6 +87,12 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                     "end_date": SESSIONS[2],
                 }
                 strategy = direct_command("archived-program")
+                from thesistrace.research_definition import default_simulation_costs
+
+                strategy["costs"] = {
+                    **default_simulation_costs().model_dump(),
+                    "slippage_bps": "10",
+                }
                 strategy["program"] = {
                     "source": "def decide(data, account, state):\n    return None\n"
                 }
@@ -98,7 +111,12 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                         "0",
                     ),
                 }
-                for value in (factor, strategy, invested):
+                final_buy = {
+                    **invested,
+                    "request_id": "archived-last-day-buy",
+                    "start_date": SESSIONS[1],
+                }
+                for value in (factor, strategy, invested, final_buy):
                     cmd = TypeAdapter(ResearchRunSubmissionCommand).validate_python(value)
                     ids.append(runtime.research_runs.admit(owner, cmd).id)
                     assert runtime.research_runs.process_next()
@@ -107,6 +125,14 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                 )
                 blocked = runtime.research_runs.start_tracking(
                     owner, ids[2], StartTrackingCommand(request_id="old-invested-track")
+                )
+                stopped = runtime.research_runs.start_tracking(
+                    owner, ids[3], StartTrackingCommand(request_id="old-stopped-track")
+                )
+                from thesistrace.daily_track.models import StopDailyTrackCommand
+
+                runtime.daily_tracks.stop(
+                    owner, stopped.id, StopDailyTrackCommand(request_id="stop-before-upgrade")
                 )
                 with db.transaction() as tx:
                     results = [
@@ -124,6 +150,13 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                     ).fetchone()["manifest_sha256"]
                 assert all(row["status"] == "succeeded" for row in results)
                 refs = [r["ref"] for r in results]
+                with db.transaction() as tx:
+                    tx.execute(
+                        "UPDATE publication.payload_retention SET published_at=published_at "
+                        "-interval '10 days',expires_at=expires_at-interval '10 days' "
+                        "WHERE manifest_sha256=%s",
+                        (refs[3],),
+                    )
                 pg_backup = tmp_path / "research-source.sql"
                 container = subprocess.check_output(
                     [
@@ -197,6 +230,20 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
 
                 settings = replace(settings, s3_bucket=restored_bucket)
                 pub = Publication(db, s3, bucket=restored_bucket)
+                with db.transaction() as tx:
+                    digest = tx.execute(
+                        "SELECT object_sha256 FROM publication.manifest_objects "
+                        "WHERE manifest_sha256=%s AND logical_name LIKE "
+                        "'strategy_daily_observations%%' AND logical_name <> "
+                        "'strategy_daily_observations' LIMIT 1",
+                        (refs[2],),
+                    ).fetchone()["object_sha256"]
+                key = f"publication/v1/sha256/{digest[:2]}/{digest}"
+                s3.delete_object(Bucket=restored_bucket, Key=key)
+                with pytest.raises(ValueError, match="Publication object is missing"):
+                    upgrade.migrate(db, pub, settings)
+                verify_schemas(db, upgrade.previous_schemas())
+                s3.upload_file(str(archive / key), restored_bucket, key)
                 assert upgrade.migrate(db, pub, settings)["status"] == "validated"
                 with db.transaction() as tx:
                     tx.execute(
@@ -224,11 +271,16 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                     ).fetchall()
                     tx.execute("DROP TRIGGER stop_versions ON thesistrace_meta.schema_contract")
                 migrated = upgrade.migrate(db, pub, settings, apply=True)
-                assert migrated["status"] == "applied" and [
+                assert migrated["status"] == "applied" and blocked.id in {
                     r["id"] for r in migrated["requires_close_verification"]
-                ] == [blocked.id], migrated
+                }, migrated
                 assert upgrade.migrate(db, pub, settings, apply=True)["status"] == "already_current"
         with TestClient(create_initialized_test_app(settings)) as rest:
+            stopped_row = rest.get("/api/forward-tests/" + stopped.id).json()
+            assert stopped_row["state"] == "stopped" and stopped_row["stop_cutoff"], stopped_row
+            for ref in (stopped_row["result_ref"], refs[3]):
+                holdings = rest.get("/api/results/" + ref + "/tables/terminal_holdings").json()
+                assert holdings["rows"][0]["values"]["sellable_shares"] == 0, holdings
             anyio.run(
                 _read_both, rest, settings, tmp_path, ids, refs, tracking.id, checkpoint, blocked.id
             )
@@ -272,6 +324,8 @@ async def _read_both(rest, settings, tmp_path, ids, refs, track_id, checkpoint, 
         assert now["decision_through"] == SESSIONS[3], now
         published = rest.get("/api/results/" + now["result_ref"]).json()
         assert published["valuation_basis"] == "session_close"
+        assert published["benchmark_baseline"]["as_of"] == SESSIONS[2] + "T15:00:00+08:00"
+        assert published["benchmark_baseline"]["id"] == "csi300-price-index-close"
         assert published["account_snapshot"]["cash"] == "100000.00"
         assert published["return_baseline"]["as_of"] == SESSIONS[2] + "T15:00:00+08:00"
         assert rest.get("/api/results/" + checkpoint).json() == track_report.structured_content

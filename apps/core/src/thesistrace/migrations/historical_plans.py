@@ -16,6 +16,7 @@ def historical_plan(value, data_ref):
         return FrozenResearchPlan.model_validate(value["research_plan"])
     catalog = definitions()[0]
     resolved = {}
+    rules = {}
     signal = None
     if value.get("formula_source") is not None:
         signal = {
@@ -69,7 +70,9 @@ def historical_plan(value, data_ref):
             None,
         )
         if cost is None:
-            raise ValueError("Original commission and tax model has no matching catalog definition")
+            terms = value["costs"]
+            cost = definition_ref("cost", terms)
+            rules[cost] = terms
         schedule = {"at": "after_close", "rule": "every_session"}
         if strategy["kind"] == "direct":
             policy = {
@@ -90,19 +93,33 @@ def historical_plan(value, data_ref):
                         },
                     }
                     continue
+                if slot in {"portfolio_construction", "risk_management"} and (
+                    isinstance(module, dict)
+                    or slot == "portfolio_construction"
+                    and (
+                        strategy["weighting"] != "equal_weight"
+                        or strategy["exposure_source"].strip() not in {"1", "1.0"}
+                    )
+                ):
+                    terms = {"slot": slot, "implementation": module, "settings": {}}
+                    if slot == "portfolio_construction":
+                        terms["settings"] = {
+                            "holdings_count": strategy["holdings_count"],
+                            "selection_every_sessions": strategy["selection_every_sessions"],
+                            "exposure_expression": strategy["exposure_source"],
+                            "weighting": strategy["weighting"],
+                            "volatility_window": strategy["volatility_window"],
+                        }
+                    identity = definition_ref("module", terms)
+                    rules[identity] = terms
+                    modules[slot] = {"kind": "registered", "module_ref": identity, "params": {}}
+                    continue
                 if not isinstance(module, str) or module not in names:
-                    raise ValueError(f"Original {slot} module requires an exact catalog binding")
+                    raise ValueError(f"Unknown original {slot} module")
                 params = {}
                 if slot == "alpha":
                     params = {"signal": "alpha"}
                 if slot == "portfolio_construction":
-                    if strategy["weighting"] != "equal_weight" or strategy[
-                        "exposure_source"
-                    ].strip() not in {"1", "1.0"}:
-                        raise ValueError(
-                            "Original portfolio weighting or exposure requires an exact "
-                            "catalog binding"
-                        )
                     params = {"k": strategy["holdings_count"]}
                     interval = strategy["selection_every_sessions"]
                     if interval != 1:
@@ -157,6 +174,7 @@ def historical_plan(value, data_ref):
         definition=plan,
         run=run,
         resolved_signals=resolved,
+        resolved_rules=rules,
         compile_hash=digest,
         derived_from=source,
         evidence_policy=evidence_policy(task, run),

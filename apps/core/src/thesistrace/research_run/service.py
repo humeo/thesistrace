@@ -477,7 +477,7 @@ class ResearchRunService:
         owner = actor.researcher_id
         # A content-addressed definition can be owned through either source.
         # Check grants against every matching source before denying access.
-        if kind not in {"plan", "signal"}:
+        if kind not in {"plan", "signal", "cost", "module"}:
             raise ValueError("Unknown research definition kind")
         sources = [
             (
@@ -496,13 +496,19 @@ class ResearchRunService:
                     f"SELECT ({document})->'{plan_key}' AS definition FROM {table} "
                     f"WHERE researcher_id=%s AND ({document})->>'plan_ref'=%s LIMIT 1"
                 )
+            elif kind in {"cost", "module"}:
+                statement = (
+                    f"SELECT ({document})->'resolved_rules'->%s AS definition FROM {table} "
+                    f"WHERE researcher_id=%s AND (({document})->'resolved_rules') ? %s LIMIT 1"
+                )
             else:
                 statement = (
                     f"SELECT item.value->'definition' AS definition FROM {table} "
                     f"CROSS JOIN LATERAL jsonb_each(({document})->'resolved_signals') item "
                     "WHERE researcher_id=%s AND item.value->>'signal_ref'=%s LIMIT 1"
                 )
-            row = tx.execute(statement, (owner, ref)).fetchone()
+            args = (ref, owner, ref) if kind in {"cost", "module"} else (owner, ref)
+            row = tx.execute(statement, args).fetchone()
             if row is not None:
                 grants.append(scope)
                 definition = row["definition"]

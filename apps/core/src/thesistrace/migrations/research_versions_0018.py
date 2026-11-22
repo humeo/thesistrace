@@ -49,8 +49,22 @@ def published_data(tx, original):
     return generation
 
 
+def verify_objects(tx, publication, ref):
+    """Validate each retained shard against the signed inventory, one shard at a time."""
+    from thesistrace.publication.service import PublicationPayloadExpired
+
+    with publication.verified_read_scope(tx, ref):
+        names = publication.payload_names_in_transaction(tx, ref)
+        for name in names:
+            try:
+                publication.read_selected_in_transaction(tx, ref, frozenset({name}))
+            except PublicationPayloadExpired:
+                continue
+    return names
+
+
 def saved_report(tx, publication, ref, frozen):
-    names = publication.payload_names_in_transaction(tx, ref)
+    names = verify_objects(tx, publication, ref)
     if "research_report" in names:
         return payloads(tx, publication, ref, ["research_report"])["research_report"], True
     if frozen.definition["task"]["kind"] == "factor_evaluation":
@@ -80,7 +94,17 @@ def saved_report(tx, publication, ref, frozen):
 
 
 def original_portfolio(
-    tx, publication, ref, frozen, sessions, terminal, metrics, initial, *, baseline_at=None
+    tx,
+    publication,
+    ref,
+    frozen,
+    sessions,
+    terminal,
+    metrics,
+    initial,
+    *,
+    baseline_at=None,
+    settlement_ref=None,
 ):
     from thesistrace.publication.service import PublicationPayloadExpired
     from thesistrace.research_kernel.strategy import strategy_event_id
@@ -98,7 +122,7 @@ def original_portfolio(
     try:
         while True:
             page = read_strategy_event_page(
-                publication, ref, query=query, after=cursor, transaction=tx
+                publication, settlement_ref or ref, query=query, after=cursor, transaction=tx
             )
             for row in page.rows:
                 if row["side"] == "buy":
@@ -107,9 +131,21 @@ def original_portfolio(
             if not page.next_after:
                 break
             cursor = page.next_after
-    except PublicationPayloadExpired as error:
+    except PublicationPayloadExpired:
         if day["rebalance"] and day["holdings_count"]:
-            raise ValueError("Unverifiable last-day settlement: " + ref.manifest_sha256) from error
+            from thesistrace.research_run.reports import _terminal_positions
+
+            positions = terminal.get("positions")
+            if positions is None:
+                positions = _terminal_positions(publication, ref)
+            # A position first opened today is fully locked. For an older position
+            # the signed terminal state does not record the quantity bought today.
+            locked = {
+                item["instrument_id"]: item["execution_shares"]
+                if item["holding_cycle_started_session"] == last
+                else None
+                for item in positions
+            }
     if terminal.get("pending_target") and "positions" not in terminal:
         from thesistrace.research_run.reports import _terminal_positions
 
@@ -219,11 +255,29 @@ def migrate(db, publication, settings, *, apply=False):
                 raise ValueError("Published document references differ from the release schema")
             tx.execute("DROP TABLE research_runs.migration_expected_versions")
             validate_counts(tx)
+            with tx.cursor(name="verify_retained_research_objects") as documents:
+                documents.execute(
+                    "SELECT m.sha256,m.kind,convert_from(m.manifest_bytes,'UTF8')::jsonb"
+                    "->'provenance' AS provenance FROM publication.manifests m JOIN ("
+                    "SELECT public_ref AS ref FROM research_runs.result_versions UNION "
+                    "SELECT header_ref FROM research_runs.result_versions UNION "
+                    "SELECT rows_ref FROM research_runs.result_versions) r ON r.ref=m.sha256"
+                )
+                for row in documents:
+                    verify_objects(
+                        tx, publication, PublishedRef(row["sha256"], row["kind"], row["provenance"])
+                    )
             return {**report, "status": "already_current"}
         tx.execute(
             "LOCK TABLE research_runs.runs,daily_tracks.tracks,daily_tracks.session_progressions,"
             "daily_tracks.session_checkpoints IN SHARE ROW EXCLUSIVE MODE"
         )
+        outstanding = tx.execute(
+            "SELECT id FROM research_runs.runs WHERE NOT (immutable_input ? 'research_plan') "
+            "AND status IN ('queued','running','cancelling') LIMIT 1"
+        ).fetchone()
+        if outstanding:
+            raise ValueError(f"Finish outstanding historical experiment {outstanding['id']} first")
         if apply:
             tx.execute(ddl())
         counts = {"experiments": experiments(tx, publication, apply)}

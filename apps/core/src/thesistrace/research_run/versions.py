@@ -22,9 +22,10 @@ def bind_version(tx, public_ref, header_ref, rows_ref, data_ref):
 
 
 def record_result(publication, tx, prepared, data_ref, *, expiring_payloads):
+    if not data_ref:
+        raise ValueError("Publishing a research result requires its frozen data reference")
     ref = publication.record(tx, prepared, expiring_payloads=expiring_payloads)
-    if data_ref is not None:
-        bind_version(tx, ref.manifest_sha256, ref.manifest_sha256, ref.manifest_sha256, data_ref)
+    bind_version(tx, ref.manifest_sha256, ref.manifest_sha256, ref.manifest_sha256, data_ref)
     return ref
 
 

@@ -76,7 +76,7 @@ def _program(value, path, module):
     return program.model_dump(mode="json")
 
 
-def compile_program_policy(policy, resolved, *, draft=False):
+def compile_program_policy(policy, resolved, *, draft=False, frozen_rules=None):
     kind = policy.get("kind")
     if draft and kind is None:
         if "program" in policy:
@@ -109,6 +109,13 @@ def compile_program_policy(policy, resolved, *, draft=False):
             if "module_ref" not in module:
                 continue
             identity = module["module_ref"]
+            binding = (frozen_rules or {}).get(identity)
+            if binding is not None:
+                if binding["slot"] != slot or module.get("params"):
+                    raise ProgramInputError("INVALID_MODULE", path, "Frozen module terms differ")
+                result["modules"][slot] = binding["implementation"]
+                result.update(binding["settings"])
+                continue
             recipe = MODULES.get(identity)
             if recipe is None or recipe[0] != slot:
                 raise ProgramInputError(

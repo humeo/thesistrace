@@ -117,6 +117,7 @@ class CompiledResearch:
     program_input: dict | None = None
     starting_portfolio: dict | None = None
     field_lookbacks: dict | None = None
+    resolved_rules: dict | None = None
 
 
 class PlanProblem(ValueError):
@@ -216,7 +217,7 @@ def _check_metrics(metrics, entries):
             raise PlanProblem("UNKNOWN_METRIC", f"/plan/task/metrics/{index}", "Unknown metric")
 
 
-def _draft(plan, snapshot, entries, resolve_signal) -> CompiledResearch:
+def _draft(plan, snapshot, entries, resolve_signal, rules) -> CompiledResearch:
     task = plan.get("task", {})
     kind = task.get("kind", "strategy_backtest" if "strategy" in task else "factor_evaluation")
     if kind not in ("factor_evaluation", "strategy_backtest"):
@@ -252,7 +253,7 @@ def _draft(plan, snapshot, entries, resolve_signal) -> CompiledResearch:
             json_pointer(["plan", "task", "strategy", "policy", "signals", key]),
             snapshot,
         )
-    compile_program_policy(policy, resolved, draft=True)
+    compile_program_policy(policy, resolved, draft=True, frozen_rules=rules)
     return CompiledResearch(PlanValidation(DraftValidation()))
 
 
@@ -269,9 +270,22 @@ def signal_locations(task: dict):
             yield name, policy["signals"], name, path + "/signals/" + name
 
 
+def frozen_rule_refs(plan):
+    strategy = plan.get("task", {}).get("strategy", {})
+    cost = strategy.get("execution", {}).get("cost_model_ref", "")
+    if cost.startswith("cost_"):
+        yield "cost", cost
+    for module in strategy.get("policy", {}).get("modules", {}).values():
+        ref = module.get("module_ref", "")
+        if ref.startswith("module_"):
+            yield "module", ref
+
+
 def uses_definition_reference(plan):
-    return "plan_ref" in plan or any(
-        "signal_ref" in parent[key] for _, parent, key, _ in signal_locations(plan["task"])
+    return (
+        "plan_ref" in plan
+        or any(frozen_rule_refs(plan))
+        or any("signal_ref" in parent[key] for _, parent, key, _ in signal_locations(plan["task"]))
     )
 
 
@@ -293,6 +307,7 @@ class ResearchPlans:
                 if "signal_ref" in parent[key]
             ]
         )
+        refs.extend(frozen_rule_refs(plan))
         missing = False
         for kind, ref in refs:
             if self._find_definition(actor, kind, ref, tx=tx) is None:
@@ -349,6 +364,12 @@ class ResearchPlans:
             raise ResearchOperationError("NOT_FOUND", "Requested catalog was not found")
         if plan.get("catalog_ref", catalog_ref) != catalog_ref:
             raise PlanProblem("CATALOG_MISMATCH", "/plan/catalog_ref", "Unknown catalog version")
+        rules = {}
+        for kind, ref in frozen_rule_refs(plan):
+            rule = self._find_definition(actor, kind, ref, tx=tx)
+            if rule is None or definition_ref(kind, rule) != ref:
+                raise PlanProblem("UNKNOWN_RULE", "/plan/task/strategy", "Unknown frozen rule")
+            rules[ref] = rule
         mode = context["mode"]
         if mode == "draft":
             snapshot = (
@@ -359,7 +380,11 @@ class ResearchPlans:
                     "DATA_REF_UNAVAILABLE", "Requested dataset is unavailable"
                 )
             return _draft(
-                plan, snapshot, entries, lambda spec: self._resolve(actor, "signal", spec, tx)
+                plan,
+                snapshot,
+                entries,
+                lambda spec: self._resolve(actor, "signal", spec, tx),
+                rules,
             )
         task = plan["task"]
         is_factor = task["kind"] == "factor_evaluation"
@@ -430,8 +455,10 @@ class ResearchPlans:
         if is_factor:
             self._factor(task, run, entries, dependencies)
         else:
-            self._strategy(task["strategy"], dependencies, universes)
-            program_input = compile_program_policy(task["strategy"]["policy"], resolved)
+            self._strategy(task["strategy"], dependencies, universes, rules)
+            program_input = compile_program_policy(
+                task["strategy"]["policy"], resolved, frozen_rules=rules
+            )
         maturity = None
         estimate = Estimate(sessions=None, max_assets=None, evidence_rows=None)
         observation = None
@@ -469,6 +496,7 @@ class ResearchPlans:
             program_input,
             starting_portfolio,
             field_lookbacks,
+            rules,
         )
 
     @staticmethod
@@ -486,7 +514,7 @@ class ResearchPlans:
         )
 
     @staticmethod
-    def _strategy(strategy, dependencies, universes):
+    def _strategy(strategy, dependencies, universes, rules):
         policy, execution = strategy["policy"], strategy["execution"]
         if execution["market_rules_ref"] != MARKET_RULES_REF:
             raise PlanProblem(
@@ -494,7 +522,10 @@ class ResearchPlans:
                 "/plan/task/strategy/execution/market_rules_ref",
                 "Unknown market rules",
             )
-        if execution["cost_model_ref"] not in cost_models():
+        if (
+            execution["cost_model_ref"] not in cost_models()
+            and execution["cost_model_ref"] not in rules
+        ):
             raise PlanProblem(
                 "UNKNOWN_RULE", "/plan/task/strategy/execution/cost_model_ref", "Unknown cost model"
             )
