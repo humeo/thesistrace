@@ -1,7 +1,7 @@
 """Verify account boundaries by replaying retained inputs with the target engine."""
 
 from copy import deepcopy
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from thesistrace.alpha_language import alpha_language
 from thesistrace.data.admission import DatasetAdmissionService
@@ -14,17 +14,66 @@ from thesistrace.research_authoring.plans import (
     ResearchPlans,
     signal_locations,
 )
+from thesistrace.research_kernel.numeric import ACCOUNTING_CONTEXT, canonical_decimal
 from thesistrace.research_run.execution import ResearchExecutionRequest
 from thesistrace.research_run.service import ResearchRunService
 from thesistrace.research_run.versions import ResearchReferences
 
 
-def without_contract_hashes(value):
-    if isinstance(value, dict):
-        return {k: without_contract_hashes(v) for k, v in value.items() if k != "contract_checksum"}
-    if isinstance(value, list):
-        return [without_contract_hashes(v) for v in value]
-    return value
+def _comparable_boundary(key, value):
+    copied = deepcopy(value)
+    if key == "pending_target" and copied:
+        copied.pop("contract_checksum", None)
+    if key == "decision_state" and copied["mode"] == "framework":
+        copied.pop("contract_checksum", None)
+        if copied.get("retained_proposal"):
+            copied["retained_proposal"].pop("contract_checksum", None)
+        if "selection" in copied:
+            copied["selection"].pop("contract_checksum", None)
+        elif copied.get("selection_interval") is not None:
+            state = copied["module_states"]["portfolio_construction"]
+            state["selection"].pop("contract_checksum", None)
+    return copied
+
+
+def verify_terminal_state(replayed, published, *, builtin_take_profit):
+    # 0017 stored adjusted quantities at 34 significant digits. Check the signed value
+    # at its original precision, retaining the replay's guard digits for the next run.
+    def check_quantities(actual, signed, fields):
+        for field in fields:
+            if actual[field] != signed[field]:
+                with localcontext(ACCOUNTING_CONTEXT):
+                    actual[field] = canonical_decimal(+Decimal(actual[field]))
+
+    for key in ("positions", "pending_target", "decision_state"):
+        actual = _comparable_boundary(key, replayed[key])
+        signed = _comparable_boundary(key, published[key])
+        if key == "positions" and len(actual) == len(signed):
+            for current, old in zip(actual, signed, strict=True):
+                check_quantities(current, old, ("adjusted_units",))
+        if key == "decision_state" and builtin_take_profit:
+            current_cycles = (
+                actual.get("module_states", {})
+                .get("risk_management", {})
+                .get("take_profit_cycles", {})
+            )
+            old_cycles = (
+                signed.get("module_states", {})
+                .get("risk_management", {})
+                .get("take_profit_cycles", {})
+            )
+            for asset in current_cycles.keys() & old_cycles.keys():
+                check_quantities(
+                    current_cycles[asset],
+                    old_cycles[asset],
+                    (
+                        "baseline_adjusted_units",
+                        "last_adjusted_units",
+                        "executed_reduction_units",
+                    ),
+                )
+        if actual != signed:
+            raise ValueError(f"Published {key} differs at {published['session']}")
 
 
 class PrefixVerification:
@@ -136,9 +185,11 @@ class PrefixVerification:
                     break
                 execution.advance(cancel_requested=lambda: False)
             restored = chunk["final_values"]["terminal_strategy_state"]
-            for key in ("positions", "pending_target", "decision_state"):
-                if without_contract_hashes(restored[key]) != without_contract_hashes(terminal[key]):
-                    raise ValueError(f"Published {key} differs at {terminal['session']}")
+            risk = immutable.strategy.get("modules", {}).get("risk_management")
+            verify_terminal_state(
+                restored, terminal, builtin_take_profit=isinstance(risk, dict)
+                and risk.get("kind") == "builtin_risk/v1" and bool(risk.get("take_profit_tiers"))
+            )
             if seen != expected.keys():
                 raise ValueError("Replay does not cover every published day")
             inception = public["initial_strategy_state"]["session"]

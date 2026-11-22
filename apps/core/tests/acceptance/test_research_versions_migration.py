@@ -38,6 +38,44 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def test_migration_verifies_signed_lot_at_the_original_precision():
+    from copy import deepcopy
+
+    from thesistrace.migrations.verify_tracking_prefix import verify_terminal_state
+
+    # 300 shares bought at a raw price of 10 and adjusted price of 28. Both have NAV 3000.
+    old = {
+        "session": "2025-09-02",
+        "positions": [
+            {
+                "instrument_id": "equity:000001.SZ",
+                "execution_shares": 300,
+                "adjusted_units": "1071428571428571428571428571428571e-31",
+                "remaining_acquisition_cost_cny": "3e+3",
+            }
+        ],
+        "pending_target": None,
+        "decision_state": {"mode": "direct", "state": {"contract_checksum": "user-written"}},
+    }
+    current = deepcopy(old)
+    units = "10714285714285714285714285714285714285714285714285714285714285714286e-65"
+    current["positions"][0]["adjusted_units"] = units
+    verify_terminal_state(current, old, builtin_take_profit=False)
+    assert current["positions"][0]["adjusted_units"] == units
+    for field, value in (
+        ("execution_shares", 301),
+        ("remaining_acquisition_cost_cny", "3000.01"),
+        ("adjusted_units", "1071428571428571428571428571428572e-31"),
+    ):
+        other = deepcopy(old)
+        other["positions"][0][field] = value
+        with pytest.raises(ValueError, match="Published positions differs"):
+            verify_terminal_state(current, other, builtin_take_profit=False)
+    old["decision_state"]["state"]["contract_checksum"] = "different-memory"
+    with pytest.raises(ValueError, match="Published decision_state differs"):
+        verify_terminal_state(current, old, builtin_take_profit=False)
+
+
 @pytest.mark.usefixtures("paid_pro_quota")
 def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_path, monkeypatch):
     settings = isolated_core_settings(tmp_path / "market")
