@@ -1326,20 +1326,55 @@ class MountedGenerationStore:
         return {r["instrument_id"]: r["first_trade_at"] for r in rows if r["session"] == session}
 
     def position_closes(self, manifest_sha256, session, instruments):
-        """Closing marks for settled assets on this exact generation and session."""
+        """Value each held asset at the close, carrying only across verified suspensions."""
         if not instruments:
             return {}
         root = self._read_family_generation_root(manifest_sha256)
-        spec, ref = self._family_table_reference(root, "equity.eod_price", "eod_prices")
-        rows = self._open_table_sessions(
-            spec, ref, selected_sessions={session}, instrument_ids=frozenset(instruments),
-            columns={"session_date", "instrument_id", "close_adj"},
-        )
-        return {
-            row["instrument_id"]: row["close_adj"]
-            for row in rows
-            if row["close_adj"] is not None and row["close_adj"] > 0
-        }
+        calendar = root["research_sessions"]
+        if session not in calendar:
+            return {}
+        prices = self._family_table_reference(root, "equity.eod_price", "eod_prices")
+        states = self._family_table_reference(root, "equity.trading_state", "trading_states")
+        remaining = set(instruments)
+        marks = {}
+        end = calendar.index(session) + 1
+        start = end - 1
+        while remaining and end:
+            # Most accounts need a single session. Read preceding partitions only for
+            # held assets that still lack a quote after a documented full-day suspension.
+            days = calendar[start:end]
+            quotes = {
+                (str(row["session_date"]), row["instrument_id"]): row["close_adj"]
+                for row in self._open_table_sessions(
+                    *prices, selected_sessions=set(days), instrument_ids=frozenset(remaining),
+                    columns={"session_date", "instrument_id", "close_adj"},
+                )
+            }
+            suspended = None
+            for day in reversed(days):
+                for asset in tuple(remaining):
+                    close = quotes.get((day, asset))
+                    if close is not None and close > 0:
+                        marks[asset] = close
+                        remaining.remove(asset)
+                if not remaining:
+                    break
+                if suspended is None:
+                    suspended = {
+                        (row["session"], row["instrument_id"])
+                        for row in self._open_table_sessions(
+                            *states, selected_sessions=set(days),
+                            instrument_ids=frozenset(remaining),
+                            columns={"session", "instrument_id", "state"},
+                        )
+                        if row["state"] == "full_session_suspension"
+                    }
+                remaining = {asset for asset in remaining if (day, asset) in suspended}
+                if not remaining:
+                    break
+            end = start
+            start = (end - 1) - (end - 1) % GENERATION_SESSION_PARTITION_COUNT
+        return marks
 
     def position_scale_changes(self, previous, current, session, instruments):
         """Compare holdings on their last mutually verified mark at settlement."""

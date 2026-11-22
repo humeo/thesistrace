@@ -370,6 +370,33 @@ def test_generation_preserves_data_unavailable_without_price_or_limit(
     )
 
 
+def test_baseline_closes_cross_a_partition_only_for_suspended_holdings(tmp_path):
+    market = _canonical(GENERATION_SESSION_PARTITION_COUNT + 2)
+    sessions = market["research_calendar"]
+    suspended_asset, quoted_asset = "equity:A.SH", "equity:B.SZ"
+    for table in ("prices", "price_limits"):
+        market[table] = [
+            row for row in market[table]
+            if row["instrument_id"] != suspended_asset or row["session"] < sessions[-2]
+        ]
+    for row in market["trading_states"]:
+        if row["instrument_id"] == suspended_asset and row["session"] >= sessions[-2]:
+            row["state"] = "full_session_suspension"
+
+    store = MountedGenerationStore(tmp_path)
+    generation = store.materialize(
+        market, prepared_at=datetime(2026, 8, 9, tzinfo=UTC),
+        source_name="deterministic-test", source_lineage={"snapshot": "two-holdings"},
+    )
+    closes = store.position_closes(generation.manifest_sha256, sessions[-1],
+                                  {suspended_asset, quoted_asset})
+    # A last traded on the final day of the previous partition; B traded on the baseline.
+    assert closes == {
+        suspended_asset: Decimal("10.5") + len(sessions) - 3,
+        quoted_asset: Decimal("11.5") + len(sessions) - 1,
+    }
+
+
 def test_generation_preserves_price_with_unavailable_execution_state(
     tmp_path: Path,
 ) -> None:

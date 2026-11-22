@@ -92,18 +92,23 @@ async def _handover(rest, settings, days, tmp_path):
             assert not result.is_error, result.structured_content
             return result.structured_content
 
-        validate = {"plan": target["plan"], "context": {"mode": "historical", "run": target["run"]}}
-        preview = await call("validate_plan", validate)
-        assert preview["valid"], preview
-        assert rest.post("/api/research-plans/validate", json=validate).json() == preview
-        target["expected_compile_hash"] = preview["compile_hash"]
-        receipt = await call("run_experiment", target)
-        assert_worker_succeeded(run_research_worker_once(settings))
-        detail = rest.get("/api/experiments/" + receipt["experiment_id"]).json()
-        assert detail["state"] == "succeeded", detail
-        ref = detail["result_ref"]
-        manifest = await call("read_result", {"result_ref": ref})
-        assert manifest == rest.get("/api/results/" + ref).json()
+        async def run_and_read(command):
+            context = {"mode": "historical", "run": command["run"]}
+            validation = {"plan": command["plan"], "context": context}
+            preview = await call("validate_plan", validation)
+            assert preview["valid"], preview
+            assert rest.post("/api/research-plans/validate", json=validation).json() == preview
+            command["expected_compile_hash"] = preview["compile_hash"]
+            receipt = await call("run_experiment", command)
+            assert_worker_succeeded(run_research_worker_once(settings))
+            detail = rest.get("/api/experiments/" + receipt["experiment_id"]).json()
+            assert detail["state"] == "succeeded", detail
+            ref = detail["result_ref"]
+            manifest = await call("read_result", {"result_ref": ref})
+            assert manifest == rest.get("/api/results/" + ref).json()
+            return ref, manifest
+
+        ref, manifest = await run_and_read(target)
         assert manifest["return_baseline"] == {
             "as_of": days[23] + "T15:00:00+08:00",
             "net_asset_value": "1100.00",
@@ -176,26 +181,51 @@ async def _handover(rest, settings, days, tmp_path):
         assert error.json()["error"]["path"] == "/run/initial_state/account_ref"
 
         await _account_permissions(rest, settings, target)
-        missing = momentum_market()
-        _suspend_first_stock(missing, days[23])
-        publish_current_data(settings, market=missing, previous=cat["data_ref"])
+        suspended = momentum_market()
+        corrected = suspended["prices"][22 * 30]
+        for field in ("open", "high", "low", "close"):
+            corrected[field + "_raw"] = "9.8500"
+            corrected[field + "_adj"] = "9.85000000"
+        for day in (23, 24):
+            _suspend_first_stock(suspended, days[day])
+        publish_current_data(settings, market=suspended, previous=cat["data_ref"])
+        revised = rest.get("/api/catalog/entries", params={"ids": "close"}).json()["data_ref"]
+        carried = deepcopy(target)
+        carried.update(request_id="account-baseline-suspended")
+        carried["run"].update(
+            data_ref=revised, period={"decision_from": days[25], "decision_to": days[25]},
+        )
+        carried_ref, carried_report = await run_and_read(carried)
+        # The target corrected the last close from 9.90 to 9.85, then recorded two suspensions.
+        assert carried_report["return_baseline"] == {
+            "as_of": days[24] + "T15:00:00+08:00", "net_asset_value": "985.00",
+        }
+        daily = await call("read_result", {
+            "result_ref": carried_ref, "table": "portfolio_daily_account",
+            "select": ["net_asset_value"],
+        })
+        assert rest.get(f"/api/results/{carried_ref}/tables/portfolio_daily_account",
+                        params={"select": ["net_asset_value"]}).json() == daily
+        assert [r["values"]["net_asset_value"] for r in daily["rows"]] == ["960.00"]
+
+        # Day 24 is still a verified suspension; day 23 now has an unexplained gap.
+        for row in suspended["trading_states"]:
+            if (row["session"], row["instrument_id"]) == (days[23], "equity:000001.SZ"):
+                row["state"] = "data_unavailable"
+        publish_current_data(settings, market=suspended, previous=revised)
         newer = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
-        no_close = deepcopy(target)
+        no_close = deepcopy(carried)
         no_close["run"]["data_ref"] = newer["data_ref"]
         no_close["request_id"] = "account-missing-close"
-        refused = await call(
-            "validate_plan",
-            {"plan": no_close["plan"], "context": {"mode": "historical", "run": no_close["run"]}},
-        )
-        assert refused["issues"][0]["path"] == "/context/run/initial_state/account_ref"
-        assert rest.post("/api/experiments", json=no_close).status_code == 422
+        await _assert_missing_account_basis(rest, mcp, no_close)
         with rest.app.state.core_runtime.database.transaction() as tx:
-            assert tx.execute("SELECT count(*) AS n FROM research_runs.runs").fetchone()["n"] == 2
             tx.execute("UPDATE research_runs.runs SET result_provenance='{}'::jsonb WHERE id=%s",
                        (submitted.json()["experiment_id"],))
         damaged = {**target, "request_id":"damaged-account"}
         assert rest.post("/api/experiments", json=damaged).status_code == 503
-        refused = await mcp.call_tool("validate_plan", validate)
+        refused = await mcp.call_tool("validate_plan", {
+            "plan": target["plan"], "context": {"mode": "historical", "run": target["run"]},
+        })
         assert refused.is_error
         assert refused.structured_content["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
 
@@ -347,29 +377,37 @@ async def _check_rebased_account(rest, settings, target, tmp_path):
 
 
 async def _check_missing_settlement_basis(rest, settings, target, tmp_path):
-    validation = {"plan": target["plan"], "context": {"mode": "historical", "run": target["run"]}}
     async with _mcp_client(settings, tmp_path / "unverifiable-account.log") as mcp:
-        preview = await mcp.call_tool("validate_plan", validation)
-        assert not preview.is_error
-        assert (
-            rest.post("/api/research-plans/validate", json=validation).json()
-            == preview.structured_content
-        )
-        issue = preview.structured_content["issues"][0]
-        assert (issue["code"], issue["path"]) == (
+        await _assert_missing_account_basis(rest, mcp, target)
+
+
+async def _assert_missing_account_basis(rest, mcp, target):
+    def experiment_count():
+        with rest.app.state.core_runtime.database.transaction() as tx:
+            return tx.execute("SELECT count(*) AS n FROM research_runs.runs").fetchone()["n"]
+
+    count_before = experiment_count()
+    validation = {"plan": target["plan"], "context": {"mode": "historical", "run": target["run"]}}
+    preview = await mcp.call_tool("validate_plan", validation)
+    assert not preview.is_error
+    assert (
+        rest.post("/api/research-plans/validate", json=validation).json()
+        == preview.structured_content
+    )
+    issue = preview.structured_content["issues"][0]
+    assert (issue["code"], issue["path"]) == (
+        "INVALID_PLAN",
+        "/context/run/initial_state/account_ref",
+    )
+    submission = await mcp.call_tool("run_experiment", target)
+    refusal = rest.post("/api/experiments", json=target)
+    assert submission.is_error and refusal.status_code == 422
+    for error in (submission.structured_content["error"], refusal.json()["error"]):
+        assert (error["code"], error["path"]) == (
             "INVALID_PLAN",
-            "/context/run/initial_state/account_ref",
+            "/run/initial_state/account_ref",
         )
-        submission = await mcp.call_tool("run_experiment", target)
-        refusal = rest.post("/api/experiments", json=target)
-        assert submission.is_error and refusal.status_code == 422
-        for error in (submission.structured_content["error"], refusal.json()["error"]):
-            assert (error["code"], error["path"]) == (
-                "INVALID_PLAN",
-                "/run/initial_state/account_ref",
-            )
-    with rest.app.state.core_runtime.database.transaction() as tx:
-        assert tx.execute("SELECT count(*) AS n FROM research_runs.runs").fetchone()["n"] == 2
+    assert experiment_count() == count_before
 
 
 @pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
