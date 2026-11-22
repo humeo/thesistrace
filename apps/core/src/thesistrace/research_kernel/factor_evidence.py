@@ -55,7 +55,8 @@ class FactorDailyObservation(BaseModel):
     alpha_candidate_count: Count
     alpha_sample_count: Count
     alpha_exclusions: dict[
-        Literal["missing_expression", "missing_industry", "industry_group_too_small"], PositiveCount
+        Literal["missing_expression", "missing_industry", "industry_group_too_small",
+                "missing_price", "insufficient_history"], PositiveCount
     ]
     sample_count: Count
     label_exclusions: dict[

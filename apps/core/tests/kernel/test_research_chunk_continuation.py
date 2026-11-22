@@ -1481,3 +1481,32 @@ def test_shared_signal_artifact_keeps_strategy_exposure_evidence_private(source)
             assert tuple(row['session'] for row in outcome.common_input_sessions) == sessions
             assert all(len(row['common_inputs']) == 1 for row in outcome.common_input_sessions)
         assert shared.compact_for_reuse() == before
+
+
+def test_factor_daily_coverage_uses_observed_price_and_history_losses():
+    from thesistrace.research_kernel.alpha import evaluate_columnar_alpha_sessions
+    from thesistrace.research_kernel.factor_evidence import FactorLabels
+
+    fixture, run_input = _minimal_alpha_factor_case(formula="rank(pct_change(close, 20))")
+    close = fixture.matrices["price.close.adjusted"]
+    close[:6, 0] = np.nan
+    close[6:10, 20] = np.nan
+    close[12:, 21] = np.nan
+    matrix = evaluate_columnar_alpha_sessions(
+        fixture, compiled_alpha=run_input.compiled_alpha_snapshot(), neutralization="none",
+        cancellation_check=lambda: None, collect_score_losses=True,
+    )
+    first, second = matrix["sessions"][20:22]
+    assert first["coverage_loss"] == {"insufficient_history": 6, "missing_price": 4}
+    assert second["coverage_loss"] == {"missing_price": 28}
+    labels = prepare_columnar_forward_labels(
+        fixture.slice_sessions(fixture.sessions[:27]),
+        rules=FactorLabels(holding_sessions=(5,)), cancellation_check=lambda: None,
+    )
+    days = labels.factor_days_by_horizon(
+        matrix, signal_sessions_by_horizon={5: fixture.sessions[20:22]},
+        cancellation_check=lambda: None,
+    )["5"]
+    assert [(d["alpha_candidate_count"], d["alpha_sample_count"], d["sample_count"])
+            for d in days] == [(40, 30, 30), (40, 12, 0)]
+    assert days[1]["unscored_label_exclusions"] == {"right_censored_by_research_period_end": 28}

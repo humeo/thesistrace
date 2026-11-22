@@ -250,10 +250,80 @@ async def _read_samples(rest, settings, sessions, tmp_path):
             expired.structured_content
             == rest.get(path, params={"cursor": cursor, "limit": 1}).json()
         )
+        invalid_cursor = rest.get(path, params={"cursor": cursor, "select": ["score"]})
+        assert invalid_cursor.status_code == 422
+        assert invalid_cursor.json()["error"]["code"] == "INVALID_INPUT"
         assert expired.structured_content["availability"] == "expired"
         assert (
             expired.structured_content["rows"] == []
             and not expired.structured_content["next_cursor"]
         )
+    replay = rest.post("/api/experiments", json={**args, "request_id": "collect-again"}).json()
+    assert replay["experiment_id"] != receipt["experiment_id"]
+    assert_worker_succeeded(run_research_worker_once(settings))
+    ref2 = rest.get(f"/api/experiments/{replay['experiment_id']}").json()["result_ref"]
+    manifest2 = rest.get(f"/api/results/{ref2}").json()
+    later = next(t for t in manifest2["tables"] if t["name"] == "factor_samples")
+    assert later["availability"] == "available" and later["evidence_ref"] != evidence
+    assert datetime.fromisoformat(later["expires_at"]) > deadline
     daily = rest.get(f"/api/results/{ref}/tables/factor_summary").json()
     assert [r["values"]["valid_sessions"] for r in daily["rows"]] == [5, 1, 0]
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
+@pytest.mark.parametrize("count", [12, 30])
+def test_group_returns_and_rank_ic_have_separate_valid_days(tmp_path, count):
+    settings = isolated_core_settings(tmp_path / "data")
+    settings.data_mount.mkdir(parents=True)
+    drop_product_schemas(settings)
+    initialize_core(settings.database_url)
+    try:
+        market = momentum_market(count)
+        for quote in market["prices"][21 * count :]:
+            for f in ("open", "high", "close", "low"):
+                quote[f + "_raw"] = "10.0000"
+                quote[f + "_adj"] = "10.00000000"
+            quote["pre_close_raw"] = "10.0000"
+            quote["change_raw"] = "0.0000"
+            quote["pct_change_raw"] = "0.000000"
+        sessions = publish_current_data(settings, market=market)
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            info = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+            draft = momentum(info["catalog_ref"], info["data_ref"], sessions)
+            task = draft["plan"]["task"]
+            for names in [["quintile_returns"], ["quintile_returns", "mean_daily_rank_ic"]]:
+                task["metrics"] = names
+                args = {
+                    "plan": draft["plan"],
+                    "run": {**draft["context"]["run"], "evidence_level": "standard"},
+                }
+                receipt = rest.post(
+                    "/api/experiments", json={**args, "request_id": f"metrics-{len(names)}"}
+                ).json()
+                assert_worker_succeeded(run_research_worker_once(settings))
+                ref = rest.get(f"/api/experiments/{receipt['experiment_id']}").json()["result_ref"]
+                tables = f"/api/results/{ref}/tables"
+                manifest = rest.get(f"/api/results/{ref}").json()
+                assert {m["key"]["id"] for m in manifest["metrics"]} == set(names)
+                daily = rest.get(tables + "/factor_daily_stats").json()["rows"][0]["values"]
+                if len(names) == 1:
+                    assert "rank_ic" not in daily
+                else:
+                    assert daily["rank_ic"] is None
+                    assert daily["reason"] == (
+                        "sample_insufficient" if count < 30 else "constant_array"
+                    )
+                groups = rest.get(tables + "/factor_quantile_returns").json()["rows"][:5]
+                if count == 30:
+                    assert all(
+                        r["values"]["mean_return"] == 0 and r["values"]["paired"] == 6
+                        for r in groups
+                    )
+                else:
+                    assert all(r["values"]["reason"] == "sample_insufficient" for r in groups)
+                summaries = rest.get(tables + "/factor_summary").json()["rows"]
+                assert {
+                    r["values"]["metric_id"]: r["values"]["valid_sessions"] for r in summaries
+                } == {metric: int(metric == "quintile_returns" and count == 30) for metric in names}
+    finally:
+        drop_product_schemas(settings)

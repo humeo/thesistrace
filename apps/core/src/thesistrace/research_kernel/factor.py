@@ -106,6 +106,7 @@ class PreparedColumnarForwardLabels:
                         signal_session, horizon, self.universe_members[signal_session],
                         scores, instrument_positions, states[:, signal_index],
                         labels[:, signal_index],
+                        alpha_by_session[signal_session].get("score_loss_by_asset", {}),
                     ))
                 days.append(
                     _factor_observation(
@@ -221,7 +222,7 @@ def prepare_columnar_forward_labels(
     )
 
 
-def _sample_rows(session, horizon, members, scores, positions, states, labels):
+def _sample_rows(session, horizon, members, scores, positions, states, labels, score_losses):
     for asset in sorted(members):
         position = positions[asset]
         code = int(states[position])
@@ -232,7 +233,7 @@ def _sample_rows(session, horizon, members, scores, positions, states, labels):
             "forward_return": None if code else float(labels[position]),
             "label_status": ("unmatured" if code == _LABEL_CENSORED
                              else "unavailable" if code else "matured"),
-            "reason": reason or ("missing_score" if asset not in scores else None),
+            "reason": score_losses.get(asset) or reason,
         }
 
 

@@ -112,6 +112,9 @@ def evaluate_alpha_matrix(
         value_at=lambda instrument_id, session_index: evaluated[instrument_id][session_index],
         cancellation_check=None,
         common_observations=common_observations,
+        missing_reason=_price_loss(plan, lambda field, asset, lo, hi: [
+            research_data.fields[field].get((day, asset)) for day in calendar[lo:hi]
+        ]),
     )
 
 
@@ -137,6 +140,7 @@ def evaluate_columnar_alpha_sessions(
     compiled_alpha: CompiledAlphaLike,
     neutralization: str,
     cancellation_check: Callable[[], None],
+    collect_score_losses: bool = False,
 ) -> dict[str, object]:
     return _evaluate_columnar_alpha(
         research_data,
@@ -144,6 +148,7 @@ def evaluate_columnar_alpha_sessions(
         neutralization=neutralization,
         cancellation_check=cancellation_check,
         include_checksum=False,
+        collect_score_losses=collect_score_losses,
     )
 
 
@@ -154,6 +159,7 @@ def _evaluate_columnar_alpha(
     neutralization: str,
     cancellation_check: Callable[[], None],
     include_checksum: bool,
+    collect_score_losses: bool = False,
 ) -> dict[str, object]:
     if neutralization not in {"none", "industry"}:
         raise ValueError("neutralization must be none or industry")
@@ -174,11 +180,12 @@ def _evaluate_columnar_alpha(
         )
     )
     common_observations: dict[str, list[dict[str, object]]] = {}
+    fields = research_data.numeric_field_matrices(plan.field_names, instruments)
     evaluated = evaluate_columnar_execution_matrix(
         plan,
         instruments,
         calendar,
-        research_data.numeric_field_matrices(plan.field_names, instruments),
+        fields,
         research_data.universe_members,
         cancellation_check=cancellation_check,
         industries=research_data.industries,
@@ -193,6 +200,9 @@ def _evaluate_columnar_alpha(
         ttm_windows=research_data.ttm_window_matrices(plan.field_names, instruments),
     )
     positions = {instrument_id: index for index, instrument_id in enumerate(instruments)}
+    missing_reason = _price_loss(
+        plan, lambda field, asset, lo, hi: fields[field][positions[asset], lo:hi],
+    )
     if neutralization == "none":
         return _compose_unneutralized_columnar_alpha_matrix(
             research_data,
@@ -201,7 +211,8 @@ def _evaluate_columnar_alpha(
             positions=positions,
             cancellation_check=cancellation_check,
             include_checksum=include_checksum,
-            common_observations=common_observations,
+            common_observations=common_observations, missing_reason=missing_reason,
+            collect_score_losses=collect_score_losses,
         )
     return _compose_alpha_matrix(
         research_data,
@@ -212,8 +223,30 @@ def _evaluate_columnar_alpha(
         ],
         cancellation_check=cancellation_check,
         include_checksum=include_checksum,
-        common_observations=common_observations,
+        common_observations=common_observations, missing_reason=missing_reason,
+        collect_score_losses=collect_score_losses,
     )
+
+
+def _price_loss(plan, history):
+    # A missing output of a mixed formula cannot be attributed to a particular price.
+    price_only = len(plan.field_names) == 1 and plan.field_names[0].startswith("price.")
+    def reason(asset, index):
+        if not price_only:
+            return "missing_expression"
+        start = index - plan.effective_lookback
+        window = np.asarray(history(plan.field_names[0], asset, max(0, start), index + 1),
+                            dtype=np.float64)
+        if not np.isfinite(window[-1]):
+            return "missing_price"
+        if start < 0:
+            return "insufficient_history"
+        if not np.isfinite(window[0]):
+            earlier = history(plan.field_names[0], asset, 0, start)
+            if not np.isfinite(np.asarray(earlier, dtype=np.float64)).any():
+                return "insufficient_history"
+        return "missing_price" if not np.isfinite(window).all() else "missing_expression"
+    return reason
 
 
 def _compose_unneutralized_columnar_alpha_matrix(
@@ -225,6 +258,8 @@ def _compose_unneutralized_columnar_alpha_matrix(
     cancellation_check: Callable[[], None],
     include_checksum: bool,
     common_observations: Mapping[str, list[dict[str, object]]],
+    missing_reason: Callable[[str, int], str],
+    collect_score_losses: bool = False,
 ) -> dict[str, object]:
     session_results: list[dict[str, object]] = []
     for session_index, session in enumerate(research_data.sessions):
@@ -245,7 +280,10 @@ def _compose_unneutralized_columnar_alpha_matrix(
                 strict=True,
             )
         ]
-        missing_count = int(len(values) - np.count_nonzero(finite))
+        losses = {
+            instrument_ids[i]: missing_reason(instrument_ids[i], session_index)
+            for i in np.flatnonzero(~finite)
+        }
         session_results.append(
             {
                 "session": session,
@@ -255,7 +293,8 @@ def _compose_unneutralized_columnar_alpha_matrix(
                     else {}
                 ),
                 "values": rows,
-                "coverage_loss": ({"missing_expression": missing_count} if missing_count else {}),
+                "coverage_loss": dict(Counter(losses.values())),
+                **({"score_loss_by_asset": losses} if collect_score_losses and losses else {}),
             }
         )
         cancellation_check()
@@ -277,18 +316,20 @@ def _compose_alpha_matrix(
     cancellation_check: Callable[[], None] | None,
     include_checksum: bool = True,
     common_observations: Mapping[str, list[dict[str, object]]],
+    missing_reason: Callable[[str, int], str],
+    collect_score_losses: bool = False,
 ) -> dict[str, object]:
     calendar = list(research_data.sessions)
     session_results: list[dict[str, object]] = []
     for session_index, session in enumerate(calendar):
         if cancellation_check is not None:
             cancellation_check()
-        coverage = Counter()
+        losses = {}
         raw_values: dict[str, float] = {}
         for instrument_id in research_data.universe_members.get(session, ()):
             value = value_at(instrument_id, session_index)
             if value is None or not math.isfinite(float(value)):
-                coverage["missing_expression"] += 1
+                losses[instrument_id] = missing_reason(instrument_id, session_index)
                 continue
             raw_values[instrument_id] = float(value)
         final_values = raw_values
@@ -297,13 +338,13 @@ def _compose_alpha_matrix(
             for instrument_id, value in raw_values.items():
                 industry = research_data.industries.get((session, instrument_id))
                 if industry is None:
-                    coverage["missing_industry"] += 1
+                    losses[instrument_id] = "missing_industry"
                     continue
                 groups.setdefault(industry, []).append((instrument_id, value))
             final_values = {}
             for rows in groups.values():
                 if len(rows) < 2:
-                    coverage["industry_group_too_small"] += len(rows)
+                    losses.update((asset, "industry_group_too_small") for asset, _ in rows)
                     continue
                 mean = math.fsum(value for _, value in rows) / len(rows)
                 for instrument_id, value in rows:
@@ -316,7 +357,8 @@ def _compose_alpha_matrix(
             {
                 "session": session,
                 "values": rows,
-                "coverage_loss": dict(sorted(coverage.items())),
+                "coverage_loss": dict(sorted(Counter(losses.values()).items())),
+                **({"score_loss_by_asset": losses} if collect_score_losses and losses else {}),
                 **(
                     {"common_inputs": common_observations[session]}
                     if session in common_observations

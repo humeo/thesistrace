@@ -23,7 +23,8 @@ from thesistrace.research_kernel.factor_evidence import validate_factor_observat
 from thesistrace.research_kernel.factor_periods import FactorPeriodAccumulator
 from thesistrace.research_run.result_schema import FactorPeriodStatistic, FactorSummaryValue
 
-_ALPHA_REASONS = ("missing_expression", "missing_industry", "industry_group_too_small")
+_ALPHA_REASONS = ("missing_expression", "missing_industry", "industry_group_too_small",
+                  "missing_price", "insufficient_history")
 _LABEL_REASONS = (
     "confirmed_market_open_unavailable",
     "data_unavailable",
@@ -33,7 +34,7 @@ _QUANTILES = ("q1", "q2", "q3", "q4", "q5")
 
 FACTOR_DAILY_CONTRACT = ParquetWriterContract(
     name="research-result-factor-daily-observations",
-    version=2,
+    version=3,
     schema=pa.schema(
         [
             pa.field("horizon", pa.int64(), nullable=False),

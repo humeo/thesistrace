@@ -856,6 +856,7 @@ def _execute_alpha_factor_chunk_from_validated(
         )
     evaluated = evaluate_columnar_alpha_sessions(
         research_data,
+        collect_score_losses=collect_samples is not None,
         compiled_alpha=run_input.compiled_alpha_snapshot(),
         neutralization=run_input.neutralization,
         cancellation_check=cancellation_check,
@@ -1018,6 +1019,8 @@ def _compact_pending_alpha(
         "session": session,
         "values": compact_values,
         "coverage_loss": dict(coverage_loss),
+        **({"score_loss_by_asset": row["score_loss_by_asset"]}
+           if "score_loss_by_asset" in row else {}),
         **({"common_inputs": deepcopy(row["common_inputs"])} if "common_inputs" in row else {}),
         **({"remaining_horizons": list(horizons)} if research_kind == "factor_evaluation" else {}),
     }
@@ -1045,6 +1048,8 @@ def _expand_pending_alpha(
             if value is not None
         ],
         "coverage_loss": dict(coverage_loss),
+        **({"score_loss_by_asset": item["score_loss_by_asset"]}
+           if "score_loss_by_asset" in item else {}),
         **({"common_inputs": deepcopy(item["common_inputs"])} if "common_inputs" in item else {}),
     }
 
