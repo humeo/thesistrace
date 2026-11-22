@@ -55,6 +55,7 @@ from thesistrace.research_run import (
 )
 from thesistrace.research_run.execution import SupervisedResearchExecutor
 from thesistrace.research_run.planning import DEFAULT_RESEARCH_EXECUTION_MEMORY_BYTES
+from thesistrace.research_run.reports import ResearchResults
 from thesistrace.research_run.result import read_semantic_result_section
 from thesistrace.researcher import ResearcherService
 
@@ -172,6 +173,7 @@ class CoreRuntime:
     catalog: ResearchCatalog
     plans: ResearchPlans
     experiments: ResearchExperiments
+    results: ResearchResults
     pagination: ResearchAgentPagination
     database: PostgresDatabase
     data_overview: DatasetOverviewService | None
@@ -319,6 +321,7 @@ def _open_runtime(
             pagination=pagination,
             catalog=ResearchCatalog(dataset_admission, pagination),
             plans=plans, experiments=ResearchExperiments(research_runs, plans),
+            results=ResearchResults(research_runs, publication, pagination),
             database=database,
             data_overview=data_overview,
             data_operational_status=data_operational_status,

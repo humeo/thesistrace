@@ -133,6 +133,7 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
             "research_series",
         },
         "research_run": {
+            "research_contract",
             "research_errors",
             "research_definition",
             "daily_holding_evidence",
@@ -479,6 +480,8 @@ def test_http_route_and_action_inventory_is_exactly_the_core_resources() -> None
         ("post", "/api/research-plans/validate"),
         ("post", "/api/experiments"),
         ("get", "/api/experiments/{id}"),
+        ("get", "/api/results/{ref}"),
+        ("get", "/api/results/{ref}/tables/{table}"),
         ("post", "/api/alpha/diagnostics"),
         ("get", "/api/data"),
         ("get", "/api/operator/data/status"),

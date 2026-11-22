@@ -43,6 +43,10 @@ class FactorDailyObservation(BaseModel):
         ],
         PositiveCount,
     ]
+    unscored_label_exclusions: dict[
+        Literal["right_censored_by_research_period_end", "confirmed_market_open_unavailable",
+                "data_unavailable", "invalid_market_open"], PositiveCount
+    ] = Field(default_factory=dict)
     ic: Number | None
     rank_ic: Number | None
     correlation_reason: Literal["sample_insufficient", "constant_array"] | None
@@ -60,6 +64,8 @@ class FactorDailyObservation(BaseModel):
             self.alpha_exclusions.values()
         ):
             raise ValueError("Factor Alpha coverage is inconsistent")
+        if sum(self.unscored_label_exclusions.values()) > sum(self.alpha_exclusions.values()):
+            raise ValueError("Unscored label exclusions exceed the unscored population")
         if self.alpha_sample_count != self.sample_count + sum(self.label_exclusions.values()):
             raise ValueError("Factor label coverage is inconsistent")
         censored = self.label_status == "right_censored_by_research_period_end"

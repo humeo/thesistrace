@@ -1,7 +1,7 @@
 import hashlib
 import math
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from statistics import stdev
 
@@ -36,6 +36,7 @@ class PreparedColumnarForwardLabels:
     instrument_ids: tuple[str, ...]
     labels_by_horizon: dict[int, np.ndarray]
     states_by_horizon: dict[int, np.ndarray]
+    universe_members: Mapping[str, tuple[str, ...]]
 
     def factor_days_by_horizon(
         self,
@@ -89,6 +90,13 @@ class PreparedColumnarForwardLabels:
                 included = selected_states == 0
                 selected_labels = labels[positions, signal_index][included]
                 included_alpha = alpha_array[included]
+                unscored = set(self.universe_members[signal_session]).difference(instrument_ids)
+                unscored_states = states[
+                    [instrument_positions[item] for item in unscored], signal_index
+                ]
+                unscored_reasons = Counter(
+                    _label_exclusion_reason(int(code)) for code in unscored_states if code
+                )
                 days.append(
                     _factor_observation(
                         session=signal_session,
@@ -116,6 +124,7 @@ class PreparedColumnarForwardLabels:
                             )
                             if np.any(selected_states == code)
                         },
+                        unscored_label_exclusions=dict(unscored_reasons),
                         sample_count=len(included_alpha),
                         metrics=_factor_array_values(included_alpha, selected_labels),
                     )
@@ -195,7 +204,18 @@ def prepare_columnar_forward_labels(
         instrument_ids=instrument_ids,
         labels_by_horizon=labels_by_horizon,
         states_by_horizon=states_by_horizon,
+        universe_members=research_data.universe_members,
     )
+
+
+def _label_exclusion_reason(code: int) -> str:
+    if code == _LABEL_UNAVAILABLE:
+        return "confirmed_market_open_unavailable"
+    if code == _LABEL_CENSORED:
+        return "right_censored_by_research_period_end"
+    if code == _LABEL_DATA_UNAVAILABLE:
+        return "data_unavailable"
+    return "invalid_market_open"
 
 
 def _raise_selected_label_error(
@@ -352,6 +372,27 @@ def build_forward_labels(
                 samples.append(
                     {key: resolution[key] for key in ("instrument_id", "alpha", "label")}
                 )
+            missed_labels = Counter()
+            unscored = set(research_data.universe_members[signal_session]).difference(
+                item["instrument_id"] for item in alpha_values
+            )
+            for instrument_id in unscored:
+                if exit_index >= len(calendar):
+                    missed_labels["right_censored_by_research_period_end"] += 1
+                    continue
+                for index in (entry_index, exit_index):
+                    quote = prices.get((calendar[index], instrument_id))
+                    price = float(quote.adjusted_open) if quote is not None else math.nan
+                    if math.isfinite(price) and price > 0:
+                        continue
+                    reason = unavailable_reason(states.get((calendar[index], instrument_id)),
+                                                instruments[instrument_id], calendar[index],
+                                                valid_entry=index == exit_index)
+                    if reason != "terminal_delisting":
+                        if reason == "unexplained_missing_or_invalid_data":
+                            reason = "invalid_market_open"
+                        missed_labels[reason] += 1
+                    break
             samples.sort(key=lambda row: str(row["instrument_id"]))
             resolutions.sort(key=lambda row: str(row["instrument_id"]))
             sessions.append(
@@ -367,6 +408,7 @@ def build_forward_labels(
                     "samples": samples,
                     "resolutions": resolutions,
                     "unavailable": dict(sorted(unavailable.items())),
+                    "unscored_label_exclusions": dict(sorted(missed_labels.items())),
                 }
             )
             if cancellation_check is not None:
@@ -438,6 +480,7 @@ def factor_observation_from_labels(item: dict[str, object], *, horizon: int) -> 
         alpha_count=len(item["alpha_values"]),
         alpha_exclusions=dict(item["alpha_coverage_loss"]),
         label_exclusions=dict(item["unavailable"]),
+        unscored_label_exclusions=item["unscored_label_exclusions"],
         sample_count=len(item["samples"]),
         metrics=factor_day(item["samples"]),
     )
@@ -452,6 +495,7 @@ def _factor_observation(
     alpha_count: int,
     alpha_exclusions: dict[str, int],
     label_exclusions: dict[str, int],
+    unscored_label_exclusions: dict[str, int],
     sample_count: int,
     metrics: dict[str, object],
 ) -> dict[str, object]:
@@ -472,6 +516,7 @@ def _factor_observation(
         "alpha_exclusions": dict(sorted(alpha_exclusions.items())),
         "sample_count": sample_count,
         "label_exclusions": dict(sorted(label_exclusions.items())),
+        "unscored_label_exclusions": dict(sorted(unscored_label_exclusions.items())),
         **metrics,
     }
 

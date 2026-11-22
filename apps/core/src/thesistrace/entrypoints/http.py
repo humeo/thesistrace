@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -171,6 +172,7 @@ from thesistrace.research_run.models import (
     ResearchSpec,
     ResearchSpecDiagnostics,
 )
+from thesistrace.research_run.reports import ResultQuery, ResultRead
 from thesistrace.research_run.service import (
     ResearchRunInvalidCursor,
     ResearchRunResultReadFailed,
@@ -376,6 +378,8 @@ def create_app(
                     app.state.research_agent_modules = ResearchAgentModules(
                         catalog=runtime.catalog,
                         plans=runtime.plans,
+                        experiments=runtime.experiments,
+                        results=runtime.results,
                         pagination=runtime.pagination,
                         data_overview=runtime.data_overview,
                         research_folders=runtime.research_folders,
@@ -554,7 +558,7 @@ def create_app(
             return JSONResponse(status_code=422, content=ErrorResponse.from_code(
                 "INVALID_INPUT", "Research request is invalid", path=path,
             ).model_dump(mode="json"))
-        if request.url.path.startswith("/api/experiments/"):
+        if request.url.path.startswith(("/api/experiments/", "/api/results/")):
             first = error.errors()[0]
             location = tuple(first["loc"][1:])
             path = json_pointer([
@@ -612,6 +616,40 @@ def create_app(
     def get_experiment(request: Request, id: ResourceId, include_plan: bool = False):
         query = ExperimentQuery(id=id, include_plan=include_plan)
         return _runtime(request).experiments.get(_researcher_id(request), query)
+
+    @app.get("/api/results/{ref}", response_model=ResultRead,
+             responses={code: {"model": ErrorResponse} for code in (403, 404, 422, 503)})
+    def result_manifest(request: Request, ref: ResourceId):
+        if request.query_params:
+            raise ResearchOperationError("INVALID_INPUT", "Select a result table to query rows")
+        return _runtime(request).results.read(_researcher_id(request), ResultQuery(result_ref=ref),
+                                              history_read=True)
+
+    @app.get("/api/results/{ref}/tables/{table}", response_model=ResultRead,
+             responses={code: {"model": ErrorResponse} for code in (403, 404, 413, 422, 503)})
+    def result_table(request: Request, ref: ResourceId, table: str,
+                     select: Annotated[list[str] | None, Query()] = None,
+                     where: Annotated[str | None, Query(description="JSON filter")] = None,
+                     limit: int = 20, cursor: str | None = None):
+        if set(request.query_params) - {"select", "where", "limit", "cursor"}:
+            raise ResearchOperationError("INVALID_INPUT", "Unknown result query parameter")
+        try:
+            filters = json.loads(where) if where is not None else None
+            if where is not None and not isinstance(filters, dict):
+                raise ValueError("Expected a JSON object")
+        except ValueError as error:
+            raise ResearchOperationError(
+                "INVALID_INPUT", "Invalid result filter", path="/where"
+            ) from error
+        try:
+            query = ResultQuery.model_validate({
+                "result_ref": ref, "table": table, "limit": limit,
+                **{k: v for k, v in (("select", select), ("where", filters), ("cursor", cursor))
+                   if v is not None},
+            })
+        except ValidationError as error:
+            raise ResearchOperationError("INVALID_INPUT", "Invalid result table query") from error
+        return _runtime(request).results.read(_researcher_id(request), query, history_read=True)
 
     install_alpha_http(app)
 

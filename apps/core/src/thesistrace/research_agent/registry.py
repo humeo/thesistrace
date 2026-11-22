@@ -156,6 +156,7 @@ from thesistrace.research_run import (
     StartTrackingCommand,
 )
 from thesistrace.research_run.models import ResearchKind, ResearchSpec, ResearchSpecDiagnostics
+from thesistrace.research_run.reports import ResearchResults, ResultQuery, ResultRead
 
 
 class DataOverviewReader(Protocol):
@@ -306,6 +307,7 @@ class ResearchAgentModules:
     catalog: ResearchCatalog
     plans: ResearchPlans
     experiments: ResearchExperiments
+    results: ResearchResults
     pagination: ResearchAgentPagination
     data_overview: DataOverviewReader
     research_folders: ResearchFolderReader
@@ -411,6 +413,7 @@ DESTRUCTIVE_TOOL_ANNOTATIONS = ToolAnnotations(
 
 PUBLIC_RESEARCH_TOOLS = {
     "run_experiment", "get_experiment", "cancel_experiment", "lookup_catalog", "validate_plan",
+    "read_result",
 }
 
 RESEARCH_AGENT_TOOL_NAMES = frozenset(
@@ -507,6 +510,13 @@ class ResearchAgentCapabilityRegistry:
                 output_model=CatalogPage,
                 annotations=READ_ONLY_TOOL_ANNOTATIONS,
                 handler=self.lookup_catalog,
+            ),
+            ResearchAgentCapability(
+                name="read_result",
+                description="Open a report or read a filtered page of one result table.",
+                required_scope=ResearchAgentScope.RESEARCH_READ,
+                input_model=ResultQuery, output_model=ResultRead,
+                annotations=READ_ONLY_TOOL_ANNOTATIONS, handler=self.read_result,
             ),
             ResearchAgentCapability(
                 name="run_experiment",
@@ -836,12 +846,18 @@ class ResearchAgentCapabilityRegistry:
             ),
         )
 
+    def _can_invoke(self, capability: ResearchAgentCapability) -> bool:
+        if (capability.name == "read_result"
+                and self._authority.permits(ResearchAgentScope.TRACKING_READ)):
+            return True
+        return self._authority.permits(capability.required_scope)
+
     def accessible_capabilities(self) -> tuple[ResearchAgentCapability, ...]:
         return tuple(
             capability
             for capability in self._capabilities
             if capability.name in self._allowed_tools
-            and self._authority.permits(capability.required_scope)
+            and self._can_invoke(capability)
         )
 
     @property
@@ -879,9 +895,7 @@ class ResearchAgentCapabilityRegistry:
                     tool_name=capability.name,
                 )
             )
-        try:
-            self._require(capability.required_scope)
-        except ResearchAgentForbidden:
+        if not self._can_invoke(capability):
             return ResearchAgentInvocation(
                 error=self._tool_error(
                     ResearchAgentErrorCode.FORBIDDEN,
@@ -1041,6 +1055,12 @@ class ResearchAgentCapabilityRegistry:
         self._require(ResearchAgentScope.RESEARCH_READ)
         return self._modules.catalog.lookup(
             self._authority.researcher_id, CatalogQuery.model_validate(arguments),
+        )
+
+    def read_result(self, **arguments) -> ResultRead:
+        return self._modules.results.read(
+            self._authority.researcher_id, ResultQuery.model_validate(arguments),
+            history_read=self._authority.permits(ResearchAgentScope.RESEARCH_READ),
         )
 
     def run_experiment(self, **arguments) -> ExperimentReceipt:

@@ -93,6 +93,70 @@ async def _exercise_experiments(rest, settings, sessions, tmp_path):
         assert_worker_succeeded(run_research_worker_once(settings))
         published = await call("get_experiment", {"id": id})
         assert published["state"] == "succeeded" and published["result_ref"], published
+        ref = published["result_ref"]
+        manifest = await call("read_result", {"result_ref": ref})
+        http_manifest = rest.get(f"/api/results/{ref}")
+        assert http_manifest.status_code == 200, http_manifest.text
+        assert manifest == http_manifest.json()
+        assert manifest["owner"] == {"kind": "experiment", "experiment_id": id}
+        assert (
+            manifest["plan_ref"] == first["plan_ref"] and manifest["data_ref"] == info["data_ref"]
+        )
+        assert {t["name"] for t in manifest["tables"]} == {
+            "factor_summary",
+            "factor_daily_stats",
+            "factor_missing_counts",
+        }
+        assert manifest["coverage"]["eligible"] == 357 and manifest["coverage"]["paired"] == 51
+        assert [metric["key"] for metric in manifest["metrics"]] == [
+            {"id": "mean_daily_rank_ic", "version": "1"}
+        ]
+        summary = await call("read_result", {"result_ref": ref, "table": "factor_summary"})
+        assert summary["rows"][0]["values"]["valid_sessions"] == 0
+        assert summary["rows"][0]["values"]["reason"] == "no_valid_sessions"
+        projection = ["session", "eligible", "scored", "labeled", "paired"]
+        daily_args = {
+            "result_ref": ref,
+            "table": "factor_daily_stats",
+            "select": projection,
+            "limit": 1,
+        }
+        page1 = await call("read_result", daily_args)
+        assert page1["rows"] == [
+            {
+                "values": {
+                    "session": sessions[20],
+                    "eligible": 51,
+                    "scored": 51,
+                    "labeled": 51,
+                    "paired": 51,
+                }
+            }
+        ]
+        page2 = rest.get(
+            f"/api/results/{ref}/tables/factor_daily_stats",
+            params={
+                "select": projection,
+                "cursor": page1["next_cursor"],
+                "limit": 1,
+            },
+        )
+        assert page2.status_code == 200, page2.text
+        assert page2.json()["rows"][0]["values"]["session"] == sessions[21]
+        assert page2.json()["rows"][0]["values"]["paired"] == 0
+        reasons = await call(
+            "read_result",
+            {
+                "result_ref": ref,
+                "table": "factor_missing_counts",
+                "where": {"session": sessions[21], "stage": "label"},
+            },
+        )
+        assert reasons["rows"][0]["values"]["count"] == 51
+        miss = rest.get(
+            f"/api/results/{ref}/tables/factor_daily_stats", params={"select": "unknown"}
+        )
+        assert miss.status_code == 422 and miss.json()["error"]["code"] == "INVALID_INPUT"
         assert submit(arguments) == {**first, "replayed": True}
         second_args = {
             **arguments,
@@ -105,3 +169,102 @@ async def _exercise_experiments(rest, settings, sessions, tmp_path):
         assert (await call("get_experiment", {"id": second["experiment_id"]}))["state"] == "queued"
         with rest.app.state.core_runtime.database.transaction() as tx:
             assert tx.execute("SELECT count(*) AS n FROM research_runs.runs").fetchone()["n"] == 2
+
+
+def _wait_at_prepared_result(settings, pipe):
+    """Expose the staged object reference, then let the parent kill this Worker."""
+    from thesistrace.entrypoints.runtime import open_core_runtime
+
+    with open_core_runtime(settings) as runtime:
+        prepare = runtime.publication.prepare
+
+        def prepare_and_wait(**arguments):
+            result = prepare(**arguments)
+            if result.kind == "research.result":
+                pipe.send(result.manifest_sha256)
+                pipe.recv()
+            return result
+
+        runtime.publication.prepare = prepare_and_wait
+        runtime.research_runs.process_next()
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
+def test_concurrent_submission_and_worker_loss_before_result_commit(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from multiprocessing import get_context
+    from threading import Barrier
+
+    settings = isolated_core_settings(tmp_path / "data")
+    settings.data_mount.mkdir(parents=True)
+    drop_product_schemas(settings)
+    initialize_core(settings.database_url)
+    try:
+        sessions = publish_current_data(settings)
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            info = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+            draft = momentum(info["catalog_ref"], info["data_ref"], sessions)
+            args = {
+                "request_id": "race",
+                "plan": draft["plan"],
+                "run": {**draft["context"]["run"], "evidence_level": "standard"},
+            }
+            barrier = Barrier(2)
+
+            def submit():
+                barrier.wait(timeout=10)
+                response = rest.post("/api/experiments", json=args)
+                assert response.status_code == 202, response.text
+                return response.json()
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                receipts = [f.result() for f in [pool.submit(submit), pool.submit(submit)]]
+            experiment_id = receipts[0]["experiment_id"]
+            assert {r["experiment_id"] for r in receipts} == {experiment_id}
+            assert {r["replayed"] for r in receipts} == {True, False}
+            ctx = get_context("spawn")
+            reader, child = ctx.Pipe()
+            worker = ctx.Process(target=_wait_at_prepared_result, args=(settings, child))
+            worker.start()
+            child.close()
+            try:
+                assert reader.poll(40), "Worker did not finish staging the result"
+                staged = reader.recv()
+                before = rest.get(f"/api/experiments/{experiment_id}").json()
+                assert (before["state"], before["result_ref"]) == ("running", None)
+                hidden = rest.get(f"/api/results/{staged}")
+                assert hidden.status_code == 404 and hidden.json()["error"]["code"] == "NOT_FOUND"
+            finally:
+                worker.kill()
+                worker.join(timeout=10)
+                reader.close()
+            assert worker.exitcode is not None and worker.exitcode != 0
+            with rest.app.state.core_runtime.database.transaction() as tx:
+                assert (
+                    tx.execute(
+                        "UPDATE research_runs.attempts "
+                        "SET lease_expires_at=now()-interval '1 second' "
+                        "WHERE run_id=%s AND status='running'",
+                        (experiment_id,),
+                    ).rowcount
+                    == 1
+                )
+            assert_worker_succeeded(run_research_worker_once(settings))
+            after = rest.get(f"/api/experiments/{experiment_id}").json()
+            assert after["state"] == "succeeded"
+            published = rest.get(f"/api/results/{after['result_ref']}")
+            assert (
+                published.status_code == 200
+                and published.json()["result_ref"] == after["result_ref"]
+            )
+            with rest.app.state.core_runtime.database.transaction() as tx:
+                assert (
+                    tx.execute(
+                        "SELECT count(*) AS n FROM research_runs.attempts "
+                        "WHERE run_id=%s AND status='succeeded'",
+                        (experiment_id,),
+                    ).fetchone()["n"]
+                    == 1
+                )
+    finally:
+        drop_product_schemas(settings)

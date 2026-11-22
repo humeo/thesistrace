@@ -1,0 +1,77 @@
+{
+  "factor_summary": {
+    "name": "factor_summary",
+    "kind": "result",
+    "primary_key": ["metric_id", "metric_version", "horizon_sessions", "period_from", "period_to"],
+    "default_select": ["metric_id", "metric_version", "horizon_sessions", "period_from", "period_to", "value", "unit", "valid_sessions", "reason"],
+    "columns": [
+      {"name": "metric_id", "type": "string", "unit": null, "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "metric_version", "type": "string", "unit": null, "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "horizon_sessions", "type": "integer", "unit": "session", "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "period_from", "type": "date", "unit": null, "nullable": false, "filter_ops": ["eq", "range", "in"]},
+      {"name": "period_to", "type": "date", "unit": null, "nullable": false, "filter_ops": ["eq", "range", "in"]},
+      {"name": "value", "type": "number", "unit": null, "nullable": true, "filter_ops": []},
+      {"name": "unit", "type": "string", "unit": null, "nullable": false, "filter_ops": []},
+      {"name": "valid_sessions", "type": "integer", "unit": "session", "nullable": false, "filter_ops": []},
+      {"name": "reason", "type": "string", "unit": null, "nullable": true, "filter_ops": ["eq", "in"]}
+    ]
+  },
+  "factor_daily_stats": {
+    "name": "factor_daily_stats",
+    "kind": "result",
+    "primary_key": ["session", "horizon_sessions"],
+    "default_select": ["session", "horizon_sessions", "paired", "rank_ic", "reason"],
+    "columns": [
+      {"name": "session", "type": "date", "unit": null, "nullable": false, "filter_ops": ["eq", "range", "in"]},
+      {"name": "horizon_sessions", "type": "integer", "unit": "session", "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "eligible", "type": "integer", "unit": "instrument", "nullable": false, "filter_ops": []},
+      {"name": "scored", "type": "integer", "unit": "instrument", "nullable": false, "filter_ops": []},
+      {"name": "labeled", "type": "integer", "unit": "instrument", "nullable": false, "filter_ops": []},
+      {"name": "paired", "type": "integer", "unit": "instrument", "nullable": false, "filter_ops": []},
+      {"name": "rank_ic", "type": "number", "unit": "ratio", "nullable": true, "filter_ops": ["eq", "range", "in"]},
+      {"name": "reason", "type": "string", "unit": null, "nullable": true, "filter_ops": ["eq", "in"]}
+    ]
+  },
+  "factor_missing_counts": {
+    "name": "factor_missing_counts",
+    "kind": "result",
+    "primary_key": ["session", "stage", "horizon_sessions", "reason"],
+    "default_select": ["session", "stage", "horizon_sessions", "reason", "count"],
+    "columns": [
+      {"name": "session", "type": "date", "unit": null, "nullable": false, "filter_ops": ["eq", "range", "in"]},
+      {"name": "stage", "type": "string", "unit": null, "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "horizon_sessions", "type": "integer", "unit": "session", "nullable": true, "filter_ops": ["eq", "in"]},
+      {"name": "reason", "type": "string", "unit": null, "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "count", "type": "integer", "unit": "instrument", "nullable": false, "filter_ops": []}
+    ]
+  },
+  "factor_quantile_returns": {
+    "name": "factor_quantile_returns",
+    "kind": "result",
+    "primary_key": ["session", "horizon_sessions", "quantile"],
+    "default_select": ["session", "horizon_sessions", "quantile", "paired", "mean_return", "reason"],
+    "columns": [
+      {"name": "session", "type": "date", "unit": null, "nullable": false, "filter_ops": ["eq", "range", "in"]},
+      {"name": "horizon_sessions", "type": "integer", "unit": "session", "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "quantile", "type": "integer", "unit": null, "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "paired", "type": "integer", "unit": "instrument", "nullable": false, "filter_ops": []},
+      {"name": "mean_return", "type": "number", "unit": "ratio", "nullable": true, "filter_ops": ["eq", "range", "in"]},
+      {"name": "reason", "type": "string", "unit": null, "nullable": true, "filter_ops": ["eq", "in"]}
+    ]
+  },
+  "factor_samples": {
+    "name": "factor_samples",
+    "kind": "evidence",
+    "primary_key": ["session", "asset", "horizon_sessions"],
+    "default_select": ["session", "asset", "horizon_sessions", "score", "forward_return", "label_status", "reason"],
+    "columns": [
+      {"name": "session", "type": "date", "unit": null, "nullable": false, "filter_ops": ["eq", "range", "in"]},
+      {"name": "asset", "type": "string", "unit": null, "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "horizon_sessions", "type": "integer", "unit": "session", "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "score", "type": "number", "unit": null, "nullable": true, "filter_ops": []},
+      {"name": "forward_return", "type": "number", "unit": "ratio", "nullable": true, "filter_ops": ["eq", "range", "in"]},
+      {"name": "label_status", "type": "string", "unit": null, "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "reason", "type": "string", "unit": null, "nullable": true, "filter_ops": ["eq", "in"]}
+    ]
+  }
+}

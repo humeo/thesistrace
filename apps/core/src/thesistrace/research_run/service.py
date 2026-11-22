@@ -2393,6 +2393,16 @@ class ResearchRunService:
             result=result,
         )
 
+    def published_experiment(self, owner: UUID, ref: str):
+        with self._database.transaction() as tx:
+            return tx.execute(
+                "SELECT run.id, run.immutable_input, run.result_provenance, attempt.finished_at "
+                "AS published_at FROM research_runs.runs run JOIN research_runs.attempts attempt "
+                "ON attempt.run_id=run.id AND attempt.status='succeeded' "
+                "WHERE run.researcher_id=%s AND run.result_manifest_sha256=%s "
+                "AND run.status='succeeded'", (owner, ref),
+            ).fetchone()
+
     def experiment_row(
         self,
         researcher_id: UUID,

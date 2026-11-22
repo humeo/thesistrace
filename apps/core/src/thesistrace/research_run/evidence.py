@@ -24,6 +24,7 @@ from thesistrace.research_run.factor_result import (
     read_factor_daily_partition,
 )
 from thesistrace.research_run.models import ImmutableRunInput
+from thesistrace.research_run.reporting import factor_report
 from thesistrace.research_run.result import (
     COMMON_INPUT_OBSERVATIONS_CONTRACT,
     RESULT_DAILY_PARTITION_SESSION_COUNT,
@@ -490,6 +491,10 @@ class ResultEvidence:
             ):
                 raise ResearchResultError("Factor Batch evidence coverage is incomplete")
             payloads.update(self._factor.finish(summary=final_values["factor_summary"]))
+            if (frozen := self.scope.input.research_plan) is not None:
+                payloads["research_report"] = factor_report(
+                    frozen, payloads["factor_period_statistics"].value,
+                )
         else:
             payloads.update(self._strategy.finish())
         return AssembledResultEvidence(payloads, holdings, self.scope.sessions)

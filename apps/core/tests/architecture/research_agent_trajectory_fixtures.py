@@ -57,6 +57,7 @@ def trajectory_registry(
             scopes=scopes,
         ),
         modules=ResearchAgentModules(
+            results=unused,
             experiments=unused,
             plans=unused,
             catalog=unused,

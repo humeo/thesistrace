@@ -104,3 +104,29 @@ class CollectionPagination:
             return build(kept, next_cursor)
 
         return fit_page(items[offset : offset + limit], render, byte_budget=byte_budget)
+
+    def immutable_page[Item: BaseModel, Page: BaseModel](
+        self, *, identity: str, query: dict, version: str, cursor: str | None, limit: int,
+        read: Callable[[list | None, int], list[tuple[list, Item]]],
+        build: Callable[[list[Item], str | None], Page],
+    ) -> Page:
+        """Resume an immutable, sorted report at the last row actually sent."""
+        key = self._query_key(identity, query)
+        after = None
+        if cursor:
+            token = self._decode(cursor, identity, query)
+            if (token["scope"] != "rows" or token["version"] != version
+                    or not isinstance(token["after"], list)):
+                raise InvalidPageCursor("Cursor does not select this result version")
+            after = token["after"]
+        selected = read(after, limit + 1)
+
+        def render(kept: list[Item]) -> Page:
+            continuation = None
+            if len(kept) < len(selected) and kept:
+                payload = {"query": key, "scope": "rows", "version": version,
+                           "after": selected[len(kept) - 1][0]}
+                continuation = self._cipher.encrypt(json.dumps(payload).encode()).decode("ascii")
+            return build(kept, continuation)
+
+        return fit_page([item for _, item in selected[:limit]], render)

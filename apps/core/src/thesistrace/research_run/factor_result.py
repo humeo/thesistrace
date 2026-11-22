@@ -33,7 +33,7 @@ _QUANTILES = ("q1", "q2", "q3", "q4", "q5")
 
 FACTOR_DAILY_CONTRACT = ParquetWriterContract(
     name="research-result-factor-daily-observations",
-    version=1,
+    version=2,
     schema=pa.schema(
         [
             pa.field("horizon", pa.int64(), nullable=False),
@@ -51,6 +51,8 @@ FACTOR_DAILY_CONTRACT = ParquetWriterContract(
             ),
             *(pa.field("alpha_" + reason, pa.int64(), nullable=False) for reason in _ALPHA_REASONS),
             *(pa.field("label_" + reason, pa.int64(), nullable=False) for reason in _LABEL_REASONS),
+            *(pa.field("unscored_" + reason, pa.int64(), nullable=False)
+              for reason in (*_LABEL_REASONS, "invalid_market_open")),
             pa.field("ic", pa.float64()),
             pa.field("rank_ic", pa.float64()),
             pa.field("correlation_reason", pa.string()),
@@ -70,6 +72,7 @@ def factor_daily_payload(rows: Sequence[Mapping[str, object]]) -> ParquetRowsPay
     for value in values:
         alpha = value.pop("alpha_exclusions")
         labels = value.pop("label_exclusions")
+        unscored = value.pop("unscored_label_exclusions")
         returns = value.pop("quantile_returns")
         counts = value.pop("quantile_counts")
         encoded.append(
@@ -77,6 +80,8 @@ def factor_daily_payload(rows: Sequence[Mapping[str, object]]) -> ParquetRowsPay
                 **value,
                 **{"alpha_" + reason: alpha.get(reason, 0) for reason in _ALPHA_REASONS},
                 **{"label_" + reason: labels.get(reason, 0) for reason in _LABEL_REASONS},
+                **{"unscored_" + reason: unscored.get(reason, 0)
+                   for reason in (*_LABEL_REASONS, "invalid_market_open")},
                 **{name + "_return": returns[name] for name in _QUANTILES},
                 **{name + "_count": counts[name] for name in _QUANTILES},
             }
@@ -97,8 +102,13 @@ def read_factor_daily_partition(data: bytes) -> list[dict[str, object]]:
     for row in table.to_pylist():
         alpha = {reason: row.pop("alpha_" + reason) for reason in _ALPHA_REASONS}
         labels = {reason: row.pop("label_" + reason) for reason in _LABEL_REASONS}
+        unscored = {reason: row.pop("unscored_" + reason)
+                    for reason in (*_LABEL_REASONS, "invalid_market_open")}
         rows.append(
             {
+                "unscored_label_exclusions": {
+                    reason: count for reason, count in unscored.items() if count
+                },
                 "alpha_exclusions": {reason: count for reason, count in alpha.items() if count},
                 "label_exclusions": {reason: count for reason, count in labels.items() if count},
                 "quantile_returns": {name: row.pop(name + "_return") for name in _QUANTILES},
