@@ -51,7 +51,8 @@ class DatasetAdmissionSnapshot:
     first_trade: Callable[[str, str], str | None] | None = None
     asset_in_universe: Callable[[str, str, set[str]], bool] | None = None
     available_universe_sessions: Callable[[str, set[str]], set[str]] | None = None
-    position_closes: Callable[[str, set[str]], dict] | None = None
+    adjustment_factor_manifest: str | None = None
+    position_marks: Callable[[str, set[str]], dict] | None = None
     benchmark_closes: Callable[[str, str], dict[str, str]] | None = None
 
     def research_period(self, start: date, end: date) -> tuple[date, ...]:
@@ -166,7 +167,11 @@ class DatasetAdmissionService:
             available_universe_sessions=lambda universe, sessions: (
                 self._generations.available_universe_sessions(generation, universe, sessions)
             ),
-            position_closes=lambda session, assets: self._generations.position_closes(
+            adjustment_factor_manifest=next(
+                family.manifest_sha256 for family in admission.generation.families
+                if family.family_id == "equity.adjustment_factor"
+            ),
+            position_marks=lambda session, assets: self._generations.position_marks(
                 generation, session, assets
             ),
             publication_ref=publication_ref,

@@ -1321,17 +1321,17 @@ class MountedGenerationStore:
                                             columns={"instrument_id", "session", "first_trade_at"})
         return {r["instrument_id"]: r["first_trade_at"] for r in rows if r["session"] == session}
 
-    def position_closes(self, manifest_sha256, session, instruments):
-        """Closing marks for settled assets on this exact generation and session."""
+    def position_marks(self, manifest_sha256, session, instruments):
+        """Closing prices and adjustment scales for assets on a frozen trading session."""
         if not instruments:
             return {}
         root = self._read_family_generation_root(manifest_sha256)
         spec, ref = self._family_table_reference(root, "equity.eod_price", "eod_prices")
         rows = self._open_table_sessions(
             spec, ref, selected_sessions={session}, instrument_ids=frozenset(instruments),
-            columns={"session_date", "instrument_id", "close_adj"},
+            columns={"session_date", "instrument_id", "close_adj", "adjustment_scale"},
         )
-        return {row["instrument_id"]: row["close_adj"] for row in rows
+        return {row["instrument_id"]: row for row in rows
                 if row["close_adj"] is not None and row["close_adj"] > 0}
 
     def read_market_slice(

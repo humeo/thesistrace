@@ -300,10 +300,13 @@ class ResearchResults:
                 raise ResearchOperationError("REF_KIND_MISMATCH", "Expected an account reference")
             raise ResearchOperationError("NOT_FOUND", "Published account was not found")
         try:
-            _, _, ref, report = self._published(actor, result_ref)
+            record, _, ref, report = self._published(actor, result_ref)
             if "account_snapshot" not in report:
                 raise ResearchOperationError("REF_KIND_MISMATCH", "Expected a strategy account")
-            return report["account_snapshot"], list(_terminal_positions(self._publication, ref))
+            return (
+                report["account_snapshot"], list(_terminal_positions(self._publication, ref)),
+                record["data_ref"],
+            )
         except PublicationNotFoundError as error:
             self._unavailable_or_deleted(result_ref, error)
 

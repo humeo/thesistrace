@@ -1,4 +1,5 @@
 from copy import deepcopy
+from decimal import Decimal
 
 import anyio
 import pytest
@@ -176,15 +177,7 @@ async def _handover(rest, settings, days, tmp_path):
 
         await _account_permissions(rest, settings, target)
         missing = momentum_market()
-        for table in ("prices", "price_limits"):
-            missing[table] = [
-                row
-                for row in missing[table]
-                if not (row["session"] == days[23] and row["instrument_id"] == "equity:000001.SZ")
-            ]
-        for state in missing["trading_states"]:
-            if state["session"] == days[23] and state["instrument_id"] == "equity:000001.SZ":
-                state["state"] = "full_session_suspension"
+        _suspend_first_stock(missing, days[23])
         publish_current_data(settings, market=missing, previous=cat["data_ref"])
         newer = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
         no_close = deepcopy(target)
@@ -206,6 +199,17 @@ async def _handover(rest, settings, days, tmp_path):
         assert refused.is_error
         assert refused.structured_content["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
 
+
+
+def _suspend_first_stock(market, session):
+    for table in ("prices", "price_limits"):
+        market[table] = [
+            row for row in market[table]
+            if (row["session"], row["instrument_id"]) != (session, "equity:000001.SZ")
+        ]
+    for state in market["trading_states"]:
+        if (state["session"], state["instrument_id"]) == (session, "equity:000001.SZ"):
+            state["state"] = "full_session_suspension"
 
 
 async def _account_permissions(rest, settings, target):
@@ -249,6 +253,112 @@ async def _account_permissions(rest, settings, target):
             assert rest.post("/api/experiments", json=command).status_code == 404
         finally:
             rest.app.dependency_overrides.pop(research_session_actor)
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
+def test_switching_adjustment_units_preserves_the_settled_account(tmp_path):
+    settings = isolated_core_settings(tmp_path / "data")
+    settings.data_mount.mkdir(parents=True)
+    drop_product_schemas(settings)
+    initialize_core(settings.database_url)
+    try:
+        market = momentum_market()
+        for day, price in [(22, 11), (23, 12)]:
+            for field in ("open", "high", "low", "close"):
+                market["prices"][day * 30][field + "_raw"] = f"{price:.4f}"
+                market["prices"][day * 30][field + "_adj"] = f"{price:.8f}"
+        days = publish_current_data(settings, market=market)
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            cat = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+            source = monthly_cash(cat, days)
+            source["run"]["initial_state"]["amount"] = "1000.00"
+            source["plan"]["task"]["strategy"]["execution"]["cost_model_ref"] = "zero_costs_v1"
+            submitted = rest.post("/api/experiments", json=source)
+            assert submitted.status_code == 202, submitted.text
+            assert_worker_succeeded(run_research_worker_once(settings))
+            detail = rest.get("/api/experiments/" + submitted.json()["experiment_id"]).json()
+            account = rest.get("/api/results/" + detail["result_ref"]).json()["account_snapshot"]
+            assert account["cash"] == "0.00"
+
+            for quote in market["prices"]:
+                if quote["instrument_id"] == "equity:000001.SZ":
+                    quote["adjustment_factor"] = "2.00000000"
+                    for field in ("open", "high", "low", "close"):
+                        quote[field + "_adj"] = f"{Decimal(quote[field + '_raw']) * 2:.8f}"
+            publish_current_data(settings, market=market, previous=cat["data_ref"])
+            revised = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+            assert revised["data_ref"] != cat["data_ref"]
+            target = monthly_cash(revised, days)
+            target["request_id"] = "same-assets-different-price-units"
+            target["run"].update(
+                period={"decision_from": days[23], "decision_to": days[23]},
+                initial_state={"kind": "snapshot", "account_ref": account["account_ref"]},
+            )
+            anyio.run(_check_rebased_account, rest, settings, target, tmp_path)
+
+            # B still has the baseline close, but cannot identify the unit of A's final lot.
+            _suspend_first_stock(market, days[21])
+            publish_current_data(settings, market=market, previous=revised["data_ref"])
+            third = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+            target["run"]["data_ref"] = third["data_ref"]
+            target["request_id"] = "unverifiable-settlement-unit"
+            anyio.run(_check_missing_settlement_basis, rest, settings, target, tmp_path)
+    finally:
+        drop_product_schemas(settings)
+
+
+async def _check_rebased_account(rest, settings, target, tmp_path):
+    async with _mcp_client(settings, tmp_path / "rebased-account.stderr.log") as mcp:
+        submission = await mcp.call_tool("run_experiment", target)
+        assert not submission.is_error, submission.structured_content
+        assert_worker_succeeded(run_research_worker_once(settings))
+        eid = submission.structured_content["experiment_id"]
+        detail = rest.get("/api/experiments/" + eid).json()
+        assert detail["state"] == "succeeded", detail
+        ref = detail["result_ref"]
+        report = rest.get("/api/results/" + ref).json()
+        assert report["return_baseline"]["net_asset_value"] == "1100.00"
+        assert report["account_snapshot"]["cash"] == "0.00"
+        holdings = await mcp.call_tool(
+            "read_result",
+            {
+                "result_ref": ref,
+                "table": "terminal_holdings",
+                "select": ["shares", "sellable_shares", "close_value"],
+            },
+        )
+        assert not holdings.is_error, holdings.structured_content
+        assert holdings.structured_content["rows"][0]["values"] == {
+            "shares": 100,
+            "sellable_shares": 100,
+            "close_value": "1200.00",
+        }
+
+
+async def _check_missing_settlement_basis(rest, settings, target, tmp_path):
+    validation = {"plan": target["plan"], "context": {"mode": "historical", "run": target["run"]}}
+    async with _mcp_client(settings, tmp_path / "unverifiable-account.log") as mcp:
+        preview = await mcp.call_tool("validate_plan", validation)
+        assert not preview.is_error
+        assert (
+            rest.post("/api/research-plans/validate", json=validation).json()
+            == preview.structured_content
+        )
+        issue = preview.structured_content["issues"][0]
+        assert (issue["code"], issue["path"]) == (
+            "INVALID_PLAN",
+            "/context/run/initial_state/account_ref",
+        )
+        submission = await mcp.call_tool("run_experiment", target)
+        refusal = rest.post("/api/experiments", json=target)
+        assert submission.is_error and refusal.status_code == 422
+        for error in (submission.structured_content["error"], refusal.json()["error"]):
+            assert (error["code"], error["path"]) == (
+                "INVALID_PLAN",
+                "/run/initial_state/account_ref",
+            )
+    with rest.app.state.core_runtime.database.transaction() as tx:
+        assert tx.execute("SELECT count(*) AS n FROM research_runs.runs").fetchone()["n"] == 2
 
 
 @pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")

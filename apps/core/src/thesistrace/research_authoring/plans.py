@@ -7,7 +7,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, time
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from functools import cache
 from hashlib import sha256
 from typing import Literal
@@ -46,7 +46,7 @@ from thesistrace.research_contract import (
 )
 from thesistrace.research_definition import RESEARCH_UNIVERSES
 from thesistrace.research_errors import Issue, ResearchOperationError, Span, json_pointer
-from thesistrace.research_kernel.numeric import MAX_INITIAL_CASH_CNY
+from thesistrace.research_kernel.numeric import ACCOUNTING_CONTEXT, MAX_INITIAL_CASH_CNY
 from thesistrace.research_kernel.strategy_program_runtime import StrategyValidationUnavailable
 
 _MARKET = ZoneInfo("Asia/Shanghai")
@@ -467,8 +467,18 @@ class ResearchPlans:
             estimate, maturity = _historical_period(run, task, snapshot, warmup, universes)
             if not is_factor:
                 if initial.get("kind") == "snapshot":
-                    account, holdings = self._read_account(actor, initial["account_ref"])
-                    starting_portfolio = _handover(account, holdings, snapshot, run["period"])
+                    account, holdings, source_ref = self._read_account(
+                        actor, initial["account_ref"]
+                    )
+                    with localcontext(ACCOUNTING_CONTEXT):
+                        starting_portfolio = _handover(
+                            account,
+                            holdings,
+                            snapshot,
+                            run,
+                            source_ref,
+                            self._snapshots,
+                        )
                 observation = _strategy_observation(snapshot, task["strategy"], run["period"])
         fingerprint = sha256(
             canonical_json_bytes(
@@ -577,37 +587,66 @@ def _maturity(calendar, index):
     return exchange[offset]
 
 
-def _handover(account, holdings, snapshot, period):
+def _handover(account, holdings, snapshot, run, source_ref, snapshots):
+    period = run["period"]
     path = "/context/run/initial_state/account_ref"
     first = snapshot.research_sessions.index(date.fromisoformat(period["decision_from"]))
     if first == 0:
         raise PlanProblem("INVALID_PLAN", path, "Previous trading session is unavailable")
     base = snapshot.research_sessions[first - 1]
     close = datetime.combine(base, time(15), _MARKET)
-    if account["currency"] != "CNY" or datetime.fromisoformat(account["as_of"]) > close:
+    settled = datetime.fromisoformat(account["as_of"]).astimezone(_MARKET)
+    if account["currency"] != "CNY" or settled > close:
         raise PlanProblem("INVALID_PLAN", path, "Account currency or settlement time is unsuitable")
     assets = {row["instrument_id"] for row in holdings}
-    prices = snapshot.position_closes(base.isoformat(), assets)
+    marks = snapshot.position_marks(base.isoformat(), assets)
+    units_by_asset = {row["instrument_id"]: Decimal(row["adjusted_units"]) for row in holdings}
+    if assets and source_ref != run["data_ref"]:
+        source = snapshots.resolve(source_ref)
+        if source is None:
+            raise PlanProblem("INVALID_PLAN", path, "The source account price basis is unavailable")
+        if source.adjustment_factor_manifest != snapshot.adjustment_factor_manifest:
+            # Compare the two price scales at the same settlement date. Later price movement
+            # belongs to the destination market and must not enter the unit conversion.
+            session = settled.date().isoformat()
+            original = source.position_marks(session, assets)
+            revised = marks if settled.date() == base else snapshot.position_marks(session, assets)
+            for asset in sorted(assets):
+                if asset not in original or asset not in revised:
+                    raise PlanProblem(
+                        "INVALID_PLAN", path, f"Missing settlement price basis for {asset}"
+                    )
+                old_scale = original[asset]["adjustment_scale"]
+                new_scale = revised[asset]["adjustment_scale"]
+                if old_scale != new_scale:
+                    units_by_asset[asset] = units_by_asset[asset] * old_scale / new_scale
     equity = Decimal(account["cash"])
     positions = {}
     for row in holdings:
         asset = row["instrument_id"]
-        if asset not in prices:
+        if asset not in marks:
             raise PlanProblem("INVALID_PLAN", path, f"Missing baseline close for {asset}")
-        units = Decimal(row["adjusted_units"])
-        value = units * prices[asset]
+        units = units_by_asset[asset]
+        price = marks[asset]["close_adj"]
+        value = units * price
         equity += value
         # Carry the settled units across adjustments. New cost and age belong to B.
         # Same-day buys in A unlock by the next trading day under the A-share rule.
         positions[asset] = {
-            "shares": row["execution_shares"], "units": str(units),
-            "close": str(prices[asset]), "cost": str(value),
+            "shares": row["execution_shares"],
+            "units": str(units),
+            "close": str(price),
+            "cost": str(value),
         }
     equity = equity.quantize(Decimal("0.01"))
     if equity <= 0:
         raise PlanProblem("INVALID_PLAN", path, "Account equity is outside the supported range")
-    return {"as_of": close.isoformat(), "cash": account["cash"], "positions": positions,
-            "net_asset_value": str(equity)}
+    return {
+        "as_of": close.isoformat(),
+        "cash": account["cash"],
+        "positions": positions,
+        "net_asset_value": str(equity),
+    }
 
 
 def _historical_period(run, task, snapshot, warmup, universes):
