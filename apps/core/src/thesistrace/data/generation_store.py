@@ -1440,7 +1440,11 @@ class MountedGenerationStore:
             )
         except MarketSeriesError as error:
             raise GenerationStoreError(str(error)) from error
-        return MountedMarketSeries(generation=descriptor, research_data=research_data)
+        return MountedMarketSeries(generation=descriptor, research_data=replace(
+            research_data, first_trade_loader=lambda day, assets: self.first_trade_times(
+                manifest_sha256, day, assets,
+            ),
+        ))
 
     def read_composite_slice(
         self,

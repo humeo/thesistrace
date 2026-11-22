@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -73,7 +73,11 @@ class AlignedResearchData:
 
     first_trades: dict[Coordinate, str] = field(default_factory=dict)
 
+    first_trade_loader: Callable | None = field(default=None, repr=False, compare=False)
+
     def first_trade_times(self, session, assets):
+        if self.first_trade_loader is not None:
+            return self.first_trade_loader(session, assets)
         return {asset: self.first_trades[(session, asset)] for asset in assets
                 if (session, asset) in self.first_trades}
 
@@ -139,6 +143,7 @@ def slice_research_sessions(
 
     return AlignedResearchData(
         sessions=selected_sessions,
+        first_trade_loader=data.first_trade_loader,
         first_trades={k: v for k, v in data.first_trades.items() if k[0] in selected},
         instruments=deepcopy(data.instruments),
         fields={

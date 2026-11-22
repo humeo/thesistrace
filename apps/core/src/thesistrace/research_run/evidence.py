@@ -557,10 +557,9 @@ class ResultEvidence:
         else:
             payloads.update(self._strategy.finish())
             if (frozen := self.scope.input.research_plan) is not None:
-                last_session = self.scope.sessions[-1]
                 payloads["research_report"] = portfolio_report(
                     frozen, final_values, self.scope.sessions,
-                    self._strategy.buys_on(last_session),
+                    self._strategy.buys_on,
                     self.scope.input.strategy["config"],
                     self._closing_nav, self._closing_drawdown,
                 )

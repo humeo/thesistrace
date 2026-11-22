@@ -504,6 +504,11 @@ def _execute_strategy(
                 deferred = {asset for asset, stamp in observed.items() if stamp > cutoff_time}
                 latest = max((t for t in observed.values() if t <= cutoff_time), default=None)
                 last_open_at = latest.astimezone(cutoff_time.tzinfo).isoformat() if latest else None
+                # A rebalance needs the same pre-trade account value for every target.
+                # Until every held asset has opened the sale proceeds and budgets are unresolved.
+                if deferred.intersection(positions) and pending_target:
+                    deferred.update(assets)
+                    last_open_at = None
             global_index = calendar.index(session)
             report_index = global_index - origin_index
             marks, valuation_events = mark_positions(
@@ -524,7 +529,7 @@ def _execute_strategy(
             execution_signal: dict[str, object] | None = None
 
             signal_index = global_index - 1
-            if pending_target is not None:
+            if pending_target is not None and not (partial_session and last_open_at is None):
                 if report_index <= 0:
                     raise StrategyCalculationError("Initial baseline cannot execute a prior target")
                 rebalance = True

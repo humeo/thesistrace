@@ -58,6 +58,15 @@ def test_refresh_preserves_first_trade_before_window_and_replaces_within_it(tmp_
         first(days[0], "10:30")["first_trade_at"], None, first(days[4], "11:00")["first_trade_at"]
     ]
 
+    for market_slice in (
+        store.read_market_slice(changed.manifest_sha256, sessions=days, universe_name="top300",
+            neutralization="none", field_bindings={}).research_data,
+        store.read_columnar_slice(changed.manifest_sha256, sessions=days, universe_name="top300",
+            neutralization="none", field_bindings={}, fact_instrument_ids=frozenset()),
+    ):
+        assert market_slice.first_trade_times(days[0], {"equity:A.SH"}) == {
+            "equity:A.SH": first(days[0], "10:30")["first_trade_at"]
+        }
     market["first_trades"] = []
     cleared = store.materialize_refresh(predecessor_manifest_sha256=changed.manifest_sha256,
         replacement_canonical=market, replace_from_session=days[0], **args)

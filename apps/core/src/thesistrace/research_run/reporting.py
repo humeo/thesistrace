@@ -113,7 +113,7 @@ def factor_report(frozen: FrozenResearchPlan, periods: list[dict]) -> JsonPayloa
 
 
 def portfolio_report(
-    frozen, final_values, sessions, bought_on_last_day, config, closing_nav, drawdown
+    frozen, final_values, sessions, buys_on, config, closing_nav, drawdown
 ):
     benchmark_levels = config.get("benchmark_levels", {})
     partial = config.get("settled_at")
@@ -228,7 +228,7 @@ def portfolio_report(
                 "reason": None if basis is not None else "benchmark_close_unavailable",
             },
             "benchmark_levels": benchmark_levels,
-            "locked_shares": bought_on_last_day,
+            "locked_shares": buys_on(at[:10]),
             "pending_assets": pending_assets(terminal),
             "pending_target_id": (
                 strategy_event_id(

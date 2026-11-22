@@ -290,3 +290,113 @@ def test_ranked_targets_settle_only_observed_opens(tmp_path):
                 )
     finally:
         drop_product_schemas(settings)
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
+def test_later_sale_yields_a_pending_rebalance_before_cash_is_known(tmp_path):
+    settings = isolated_core_settings(tmp_path / "data")
+    settings.data_mount.mkdir(parents=True)
+    drop_product_schemas(settings)
+    initialize_core(settings.database_url)
+    try:
+        market = momentum_market()
+        days = market["research_calendar"]
+        for index, value in [(21 * 30 + 1, "11"), (22 * 30, "10"), (22 * 30 + 1, "10")]:
+            quote = market["prices"][index]
+            for field in ("open", "high", "low", "close"):
+                quote[field + "_raw"] = f"{Decimal(value):.4f}"
+                quote[field + "_adj"] = f"{Decimal(value):.8f}"
+        market["first_trades"] = [
+            {
+                "session": days[22],
+                "instrument_id": "equity:000001.SZ",
+                "first_trade_at": days[22] + "T10:30:00+08:00",
+            },
+            {
+                "session": days[22],
+                "instrument_id": "equity:000002.SZ",
+                "first_trade_at": days[22] + "T09:30:00+08:00",
+            },
+        ]
+        publish_current_data(settings, market=market)
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            catalog = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+            signal = momentum(catalog["catalog_ref"], catalog["data_ref"], days)["plan"]["task"][
+                "signal"
+            ]
+            signal["expression"] = "rank(close)"
+            args = {
+                "plan": {
+                    "language_version": 1,
+                    "catalog_ref": catalog["catalog_ref"],
+                    "task": {
+                        "kind": "strategy_backtest",
+                        "strategy": {
+                            "schedule": {
+                                "at": "after_close",
+                                "every_sessions": 1,
+                                "anchor": "first_decision",
+                            },
+                            "policy": {
+                                "kind": "top_k_equal_weight",
+                                "score": signal,
+                                "k": 1,
+                                "tie_break": "asset_id",
+                                "fee_budget": "within_target",
+                            },
+                            "execution": {
+                                "at": "next_open",
+                                "market_rules_ref": "cn_a_daily_lots_v1",
+                                "cost_model_ref": "cn_a_commission_3bp_v1",
+                            },
+                        },
+                    },
+                },
+                "run": {
+                    "initial_state": {"kind": "cash", "amount": "5000.00", "currency": "CNY"},
+                    "data_ref": catalog["data_ref"],
+                    "period": {"decision_from": days[20], "decision_to": days[21]},
+                },
+            }
+            for clock in ("09:29", "09:30", "10:30"):
+                args["run"]["period"]["observe_through"] = days[22] + "T" + clock + ":00+08:00"
+                args["request_id"] = "stage-" + clock.replace(":", "")
+                receipt = rest.post("/api/experiments", json=args)
+                assert receipt.status_code == 202, receipt.text
+                assert_worker_succeeded(run_research_worker_once(settings))
+                detail = rest.get("/api/experiments/" + receipt.json()["experiment_id"]).json()
+                assert detail["state"] == "succeeded", detail
+                report = rest.get("/api/results/" + detail["result_ref"]).json()
+                uri = "/api/results/" + detail["result_ref"] + "/tables/"
+                held = rest.get(uri + "terminal_holdings").json()["rows"][0]["values"]
+                totals = rest.get(
+                    uri + "portfolio_summary", params={"select": ["metric_id", "value"]}
+                ).json()["rows"]
+                turnover = next(
+                    row["values"]["value"]
+                    for row in totals
+                    if row["values"]["metric_id"] == "turnover"
+                )
+                events_ref = next(
+                    t["evidence_ref"] for t in report["tables"] if t["name"] == "execution_events"
+                )
+                events = [
+                    r["values"] for r in rest.get("/api/evidence/" + events_ref).json()["rows"]
+                ]
+                if clock == "10:30":
+                    assert held["asset"] == "000002.SZ" and held["shares"] == 400
+                    assert any(
+                        r["session"] == days[22] and r["event_kind"] == "filled" for r in events
+                    )
+                else:
+                    assert report["account_snapshot"]["as_of"][:10] == days[21]
+                    assert held["asset"] == "000001.SZ" and held["sellable_shares"] == 0
+                    assert {
+                        r["asset"] for r in events if r["event_kind"] == "pending_at_cutoff"
+                    } == {"000001.SZ", "000002.SZ"}
+                    if clock == "09:29":
+                        before = turnover
+                    else:
+                        assert turnover == before
+    finally:
+        drop_product_schemas(settings)
