@@ -124,8 +124,8 @@ async def _ranking_pages(rest, settings, tmp_path):
             tx.execute(
                 "INSERT INTO research_runs.runs(researcher_id,id,folder_id,name,"
                 "requested_start_date,requested_end_date,status,immutable_input,"
-                "report_metrics,created_at) "
-                "VALUES(%s,%s,'folder_default',%s,%s,%s,%s,%s,%s,%s)",
+                "report_metrics,created_at,hypothesis) "
+                "VALUES(%s,%s,'folder_default',%s,%s,%s,%s,%s,%s,%s,%s)",
                 (
                     owner,
                     record,
@@ -136,6 +136,7 @@ async def _ranking_pages(rest, settings, tmp_path):
                     Jsonb(immutable),
                     Jsonb(values),
                     date(2026, 1, day),
+                    immutable["hypothesis"],
                 ),
             )
 

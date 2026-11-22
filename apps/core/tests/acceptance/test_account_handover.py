@@ -292,8 +292,110 @@ def test_gains_on_settled_assets_can_exceed_the_new_cash_contribution_limit(tmp_
             assert report["account_snapshot"]["cash"] == account["cash"]
             service = rest.app.state.core_runtime.research_runs
             from core_runtime import TEST_RESEARCHER
-            polling = service.get_polling_detail(TEST_RESEARCHER.researcher_id, detail["experiment_id"])
+            polling = service.get_polling_detail(
+                TEST_RESEARCHER.researcher_id, detail["experiment_id"]
+            )
             assert polling.input.initial_cash_cny == "1000000100"
 
     finally:
         drop_product_schemas(settings)
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
+def test_handover_stop_loss_and_holding_age_share_the_settlement_clock(tmp_path):
+    settings = isolated_core_settings(tmp_path / "data")
+    settings.data_mount.mkdir(parents=True)
+    drop_product_schemas(settings)
+    initialize_core(settings.database_url)
+    try:
+        market = momentum_market()
+        for index, price in ((23, 8), (24, 8), (25, 7.2), (26, 7.2)):
+            quote = market["prices"][index * 30]
+            for field in ("close", "high", "low", "open"):
+                quote[field + "_raw"] = f"{price:.4f}"
+                quote[field + "_adj"] = f"{price:.8f}"
+        days = publish_current_data(settings, market=market)
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            anyio.run(_risk_programs, rest, settings, days, tmp_path)
+    finally:
+        drop_product_schemas(settings)
+
+
+async def _risk_programs(rest, settings, days, tmp_path):
+    cat = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+    source = monthly_cash(cat, days)
+    source["run"]["period"]["decision_to"] = days[22]
+    source["run"]["initial_state"]["amount"] = "1000.00"
+    strategy = source["plan"]["task"]["strategy"]
+    strategy["execution"]["cost_model_ref"] = "zero_costs_v1"
+    strategy["schedule"] = {"at": "after_close", "rule": "every_session"}
+    strategy["policy"] = {
+        "kind": "direct_python",
+        "universe_ref": "top300",
+        "program": {"source": SOURCE, "runtime_ref": "python.daily.v5"},
+    }
+    seed = rest.post("/api/experiments", json=source)
+    assert seed.status_code == 202, seed.text
+    assert_worker_succeeded(run_research_worker_once(settings))
+    ref = rest.get("/api/experiments/" + seed.json()["experiment_id"]).json()["result_ref"]
+    account = rest.get("/api/results/" + ref).json()["account_snapshot"]["account_ref"]
+    checks = [
+        (
+            "stop-loss",
+            'Decimal(p["adjusted_units"]) * Decimal(p["last_close_adjusted_price"]) '
+            '<= Decimal(p["remaining_acquisition_cost_cny"]) * Decimal("0.90")',
+        ),
+        ("holding-age", 'p["holding_age"] >= 2'),
+    ]
+    async with _mcp_client(settings, tmp_path / "risk-handover.log") as mcp:
+        for name, trigger in checks:
+            command = deepcopy(source)
+            command["request_id"] = name
+            command["run"].update(
+                initial_state={"kind": "snapshot", "account_ref": account},
+                period={
+                    "decision_from": days[24],
+                    "decision_to": days[25],
+                    "observe_through": days[26] + "T15:00:00+08:00",
+                },
+            )
+            command["plan"]["task"]["strategy"]["policy"]["program"]["source"] = (
+                "from decimal import Decimal\nfrom quantgrove import target_weights\n"
+                "def decide(data, account, state):\n"
+                "    p = account.positions[0]\n"
+                '    if Decimal(p["remaining_acquisition_cost_cny"]) != 800:\n'
+                '        raise ValueError("Unexpected handover basis")\n'
+                f"    return target_weights({{}}) if {trigger} else None\n"
+            )
+            receipt = await mcp.call_tool("run_experiment", command)
+            assert not receipt.is_error, receipt.structured_content
+            assert_worker_succeeded(run_research_worker_once(settings))
+            detail = rest.get(
+                "/api/experiments/" + receipt.structured_content["experiment_id"]
+            ).json()
+            assert detail["state"] == "succeeded", detail
+            ref = detail["result_ref"]
+            result = await mcp.call_tool("read_result", {"result_ref": ref})
+            assert result.structured_content["return_baseline"]["net_asset_value"] == "800.00"
+            assert result.structured_content["account_snapshot"]["cash"] == "720.00"
+            page = rest.get(
+                "/api/results/" + ref + "/tables/portfolio_daily_account",
+                params={"select": ["session", "cash", "positions_value"]},
+            ).json()
+            assert [r["values"] for r in page["rows"]] == [
+                {"session": days[24], "cash": "0.00", "positions_value": "800.00"},
+                {"session": days[25], "cash": "0.00", "positions_value": "720.00"},
+                {"session": days[26], "cash": "720.00", "positions_value": "0.00"},
+            ]
+            fills = await mcp.call_tool(
+                "read_evidence",
+                {
+                    "evidence_ref": "execution_events." + ref,
+                    "where": {"event_kind": "filled"},
+                    "select": ["session", "asset", "filled_shares"],
+                },
+            )
+            assert not fills.is_error, fills.structured_content
+            assert [r["values"] for r in fills.structured_content["rows"]] == [
+                {"session": days[26], "asset": "000001.SZ", "filled_shares": 100},
+            ]

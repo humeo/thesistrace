@@ -2,16 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
 from uuid import UUID
 
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from thesistrace.alpha_language.models import (
-    FormulaContext,
-    FormulaDiagnostics,
-)
 from thesistrace.daily_track.forward import (
     ForwardDetail,
     ForwardList,
@@ -71,12 +66,6 @@ from thesistrace.research_run.lists import ExperimentListQuery, ExperimentPage
 from thesistrace.research_run.reports import EvidenceQuery, ResearchResults, ResultQuery, ResultRead
 
 
-class AlphaAuthoringLanguage(Protocol):
-    def diagnose(
-        self, source: str, *, context: FormulaContext = "signal",
-    ) -> FormulaDiagnostics: ...
-
-
 @dataclass(frozen=True)
 class ResearchAgentModules:
     catalog: ResearchCatalog
@@ -118,36 +107,10 @@ class ResearchAgentInvocation:
             raise ValueError("Research Agent exception requires an error outcome")
 
 
-class ResearchAgentForbidden(PermissionError):
-    pass
-
-
-class ResearchAgentExpectedFailure(RuntimeError):
-    def __init__(
-        self,
-        code: ResearchAgentErrorCode,
-        *,
-        retryable: bool = False,
-        retry_after_seconds: int | None = None,
-        issues: list[ResearchAgentInputIssue] | None = None,
-    ) -> None:
-        super().__init__(code.value)
-        self.code = code
-        self.retryable = retryable
-        self.retry_after_seconds = retry_after_seconds
-        self.issues = issues or []
-
-
 READ_ONLY_TOOL_ANNOTATIONS = ToolAnnotations(
     read_only_hint=True,
     destructive_hint=False,
     idempotent_hint=True,
-    open_world_hint=False,
-)
-DETAIL_READ_TOOL_ANNOTATIONS = ToolAnnotations(
-    read_only_hint=False,
-    destructive_hint=False,
-    idempotent_hint=False,
     open_world_hint=False,
 )
 EFFECTFUL_TOOL_ANNOTATIONS = ToolAnnotations(
@@ -461,18 +424,6 @@ class ResearchAgentCapabilityRegistry:
                 context=safe_tool_call_context(capability.name, validated_arguments,
                                                known_tool_names=RESEARCH_AGENT_TOOL_NAMES),
             ))
-        except ResearchAgentExpectedFailure as error:
-            return ResearchAgentInvocation(
-                error=self._tool_error(
-                    error.code,
-                    arguments=validated_arguments,
-                    trace_id=trace_id,
-                    tool_name=capability.name,
-                    retryable=error.retryable,
-                    retry_after_seconds=error.retry_after_seconds,
-                    issues=error.issues,
-                )
-            )
         except Exception as exception:
             return ResearchAgentInvocation(
                 error=self._tool_error(
@@ -525,7 +476,7 @@ class ResearchAgentCapabilityRegistry:
 
 
     def lookup_catalog(self, **arguments: object) -> CatalogPage:
-        self._require(ResearchAgentScope.RESEARCH_READ)
+        self._authority.require(ResearchAgentScope.RESEARCH_READ)
         return self._modules.catalog.lookup(
             self._authority.researcher_id, CatalogQuery.model_validate(arguments),
         )
@@ -541,7 +492,6 @@ class ResearchAgentCapabilityRegistry:
         )
 
     def run_experiment(self, **arguments) -> ExperimentReceipt:
-        self._require(ResearchAgentScope.RESEARCH_EXECUTE)
         return self._modules.experiments.submit(
             self._authority, ExperimentCommand.model_validate(arguments),
         )
@@ -573,7 +523,7 @@ class ResearchAgentCapabilityRegistry:
         )
 
     def validate_plan(self, plan: dict, context: dict) -> PlanValidation:
-        self._require(ResearchAgentScope.RESEARCH_READ)
+        self._authority.require(ResearchAgentScope.RESEARCH_READ)
         return self._modules.plans.compile(
             self._authority, PlanRequest(plan=plan, context=context),
         ).preview
@@ -599,13 +549,6 @@ class ResearchAgentCapabilityRegistry:
 
     def submit_research_batch(self, **params):
         return self._modules.research_batches.submit(self._authority, BatchCommand(**params))
-
-
-    def _require(self, scope: ResearchAgentScope) -> None:
-        if not self._authority.permits(scope):
-            raise ResearchAgentForbidden(
-                f"{self._authority.subject} lacks required scope {scope.value}"
-            )
 
 
 def local_operator_authority(
