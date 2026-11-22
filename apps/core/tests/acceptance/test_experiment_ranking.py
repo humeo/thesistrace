@@ -197,13 +197,14 @@ async def _ranking_pages(rest, settings, tmp_path):
             "state": "succeeded",
             "name": "zero",
         }
-        page = read({**base, "limit": 1}).json()
-        assert page["items"] == full["items"][:1]
         from concurrent.futures import ThreadPoolExecutor
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             requests = [pool.submit(read, {**base, "limit": 1}) for _ in range(2)]
-            assert all(job.result().status_code == 200 for job in requests)
+            responses = [job.result() for job in requests]
+            assert all(response.status_code == 200 for response in responses)
+            page = responses[0].json()
+            assert page["items"] == full["items"][:1]
         with db.transaction() as tx:
             assert (
                 tx.execute("SELECT count(*) n FROM research_runs.list_snapshot_rows").fetchone()[

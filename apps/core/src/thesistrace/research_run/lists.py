@@ -85,9 +85,11 @@ class ListSnapshots:
 
         if cursor:
             version = self.pagination.version(cursor, identity=identity, query=query)
+            snapshot, deadline = version.split("/", 1)
             if not tx.execute(
-                "SELECT 1 FROM research_runs.list_snapshots WHERE id=%s AND expires_at>now()",
-                (version,),
+                "SELECT 1 FROM research_runs.list_snapshots WHERE id=%s AND expires_at=%s "
+                "AND expires_at>now()",
+                (snapshot, deadline),
             ).fetchone():
                 raise ResearchOperationError("CURSOR_EXPIRED", "Run the list query again")
 
@@ -96,7 +98,7 @@ class ListSnapshots:
                     "SELECT ordinal,value FROM research_runs.list_snapshot_rows "
                     "WHERE snapshot_id=%s "
                     "AND ordinal>%s ORDER BY ordinal LIMIT %s",
-                    (version, after[0], count),
+                    (snapshot, after[0], count),
                 ).fetchall()
                 return [([r["ordinal"]], r["value"]) for r in rows]
 
@@ -110,27 +112,40 @@ class ListSnapshots:
         page = render("00000000-0000-0000-0000-000000000000", initial)
         if not page.next_cursor:
             return page
-        # Hash fixed-width digests in result order. Equal projections within this retention
-        # window share one immutable copy, including simultaneous first-page requests.
+        # Identical ordered projections share their storage. Include the exact expiry in the
+        # signed cursor so refreshing a later identical query never revives an expired cursor.
         state = tx.execute(
             "SELECT encode(sha256(string_agg(sha256(convert_to(value::text, 'UTF8')), "
-            "''::bytea ORDER BY ordinal)), 'hex') AS digest, "
-            "floor(extract(epoch FROM now())/900)::bigint AS window FROM (" + statement + ") f",
+            "''::bytea ORDER BY ordinal)), 'hex') AS digest FROM (" + statement + ") f",
             params,
         ).fetchone()
-        version = str(uuid5(NAMESPACE_URL, json.dumps([identity, query, state], sort_keys=True)))
-        inserted = tx.execute(
+        snapshot = str(uuid5(NAMESPACE_URL, json.dumps([identity, query, state], sort_keys=True)))
+        insert = tx.execute(
             "INSERT INTO research_runs.list_snapshots(id) VALUES(%s) "
-            "ON CONFLICT DO NOTHING RETURNING id",
-            (version,),
+            "ON CONFLICT DO NOTHING RETURNING expires_at",
+            (snapshot,),
         ).fetchone()
-        if inserted:
+        if insert:
+            deadline = insert["expires_at"]
             tx.execute(
                 "INSERT INTO research_runs.list_snapshot_rows(snapshot_id,ordinal,value) "
                 "SELECT %s,ordinal,value FROM (" + statement + ") f",
-                [version, *params],
+                [snapshot, *params],
             )
-        return render(version, initial)
+        else:
+            active = tx.execute(
+                "SELECT expires_at FROM research_runs.list_snapshots "
+                "WHERE id=%s AND expires_at>now()",
+                (snapshot,),
+            ).fetchone()
+            if active is None:
+                active = tx.execute(
+                    "UPDATE research_runs.list_snapshots SET expires_at=DEFAULT "
+                    "WHERE id=%s RETURNING expires_at",
+                    (snapshot,),
+                ).fetchone()
+            deadline = active["expires_at"]
+        return render(f"{snapshot}/{deadline.isoformat()}", initial)
 
 
 def list_experiments(actor, request, pages):

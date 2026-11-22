@@ -123,7 +123,7 @@ def migrate(database, publication, *, apply=False):
         verify(tx, target, current=True)
         if tx.execute("SELECT to_regrole('core_runtime') role").fetchone()["role"]:
             tx.execute(
-                "GRANT SELECT, INSERT, DELETE ON research_runs.list_snapshots, "
+                "GRANT SELECT, INSERT, UPDATE, DELETE ON research_runs.list_snapshots, "
                 "research_runs.list_snapshot_rows TO core_runtime"
             )
         tx.execute(

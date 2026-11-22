@@ -232,3 +232,12 @@ def test_result_pages_backfill_reads_verified_reports_and_rolls_back(
                 "reason": None,
             }
         ]
+
+    with db.transaction() as tx:
+        tx.execute("GRANT USAGE ON SCHEMA research_runs TO core_runtime")
+        tx.execute("SET LOCAL ROLE core_runtime")
+        tx.execute("INSERT INTO research_runs.list_snapshots(id,expires_at) VALUES(%s,now())", (uuid4(),))
+        row = tx.execute("DELETE FROM research_runs.list_snapshots WHERE id=(SELECT id FROM "
+                         "research_runs.list_snapshots WHERE expires_at<=now() ORDER BY expires_at "
+                         "LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id").fetchone()
+        assert row
