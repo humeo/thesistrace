@@ -157,10 +157,11 @@ async def _handover(rest, settings, days, tmp_path):
         assert fills["availability"] == "available" and fills["rows"] == []
         wrong_kind = deepcopy(target)
         wrong_kind["request_id"] = "wrong-account-ref"
-        wrong_kind["run"]["initial_state"]["account_ref"] = source_ref
-        rejected_kind = rest.post("/api/experiments", json=wrong_kind)
-        assert rejected_kind.status_code == 422
-        assert rejected_kind.json()["error"]["code"] == "REF_KIND_MISMATCH"
+        for wrong_ref in (source_ref, evidence):
+            wrong_kind["run"]["initial_state"]["account_ref"] = wrong_ref
+            rejected_kind = rest.post("/api/experiments", json=wrong_kind)
+            assert rejected_kind.status_code == 422
+            assert rejected_kind.json()["error"]["code"] == "REF_KIND_MISMATCH"
         rejected = deepcopy(target)
         rejected["request_id"] = "account-too-late"
         rejected["run"]["period"] = {"decision_from": days[22], "decision_to": days[22]}
@@ -197,6 +198,14 @@ async def _handover(rest, settings, days, tmp_path):
         assert rest.post("/api/experiments", json=no_close).status_code == 422
         with rest.app.state.core_runtime.database.transaction() as tx:
             assert tx.execute("SELECT count(*) AS n FROM research_runs.runs").fetchone()["n"] == 2
+            tx.execute("UPDATE research_runs.runs SET result_provenance='{}'::jsonb WHERE id=%s",
+                       (submitted.json()["experiment_id"],))
+        damaged = {**target, "request_id":"damaged-account"}
+        assert rest.post("/api/experiments", json=damaged).status_code == 503
+        refused = await mcp.call_tool("validate_plan", validate)
+        assert refused.is_error
+        assert refused.structured_content["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
+
 
 
 async def _account_permissions(rest, settings, target):
@@ -240,3 +249,46 @@ async def _account_permissions(rest, settings, target):
             assert rest.post("/api/experiments", json=command).status_code == 404
         finally:
             rest.app.dependency_overrides.pop(research_session_actor)
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
+def test_gains_on_settled_assets_can_exceed_the_new_cash_contribution_limit(tmp_path):
+    settings = isolated_core_settings(tmp_path / "data")
+    settings.data_mount.mkdir(parents=True)
+    drop_product_schemas(settings)
+    initialize_core(settings.database_url)
+    try:
+        # A buys one lot from a billion of funding. One yuan of appreciation adds 100 to equity.
+        market = momentum_market()
+        for day in (22, 23):
+            quote = market["prices"][day * 30]
+            for field in ("close", "high", "low", "open"):
+                quote[field + "_raw"], quote[field + "_adj"] = "11.0000", "11.00000000"
+        days = publish_current_data(settings, market=market)
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            catalog = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+            source = monthly_cash(catalog, days)
+            source["run"]["initial_state"]["amount"] = "1000000000.00"
+            source["plan"]["task"]["strategy"]["execution"]["cost_model_ref"] = "zero_costs_v1"
+            a = rest.post("/api/experiments", json=source)
+            assert a.status_code == 202, a.text
+            assert_worker_succeeded(run_research_worker_once(settings))
+            a_ref = rest.get("/api/experiments/" + a.json()["experiment_id"]).json()["result_ref"]
+            account = rest.get("/api/results/" + a_ref).json()["account_snapshot"]
+            assert account["cash"] == "999999000.00"
+            target = monthly_cash(catalog, days)
+            target["request_id"] = "appreciated-account"
+            target["run"].update(
+                period={"decision_from": days[23], "decision_to": days[23]},
+                initial_state={"kind": "snapshot", "account_ref": account["account_ref"]},
+            )
+            b = rest.post("/api/experiments", json=target)
+            assert b.status_code == 202, b.text
+            assert_worker_succeeded(run_research_worker_once(settings))
+            detail = rest.get("/api/experiments/" + b.json()["experiment_id"]).json()
+            assert detail["state"] == "succeeded", detail
+            report = rest.get("/api/results/" + detail["result_ref"]).json()
+            assert report["return_baseline"]["net_asset_value"] == "1000000100.00"
+            assert report["account_snapshot"]["cash"] == account["cash"]
+    finally:
+        drop_product_schemas(settings)

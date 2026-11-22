@@ -495,6 +495,17 @@ class ResearchRunService:
 
     @staticmethod
     def _has_reference(tx, owner, ref):
+        prefix, _, manifest = ref.partition(".")
+        source_kind = {
+            "account": "strategy_backtest", "execution_events": "strategy_backtest",
+            "factor_samples": "factor_evaluation",
+        }.get(prefix)
+        if source_kind and manifest:
+            return tx.execute(
+                "SELECT 1 FROM research_runs.runs WHERE researcher_id=%s AND status='succeeded' "
+                "AND immutable_input ? 'research_plan' AND immutable_input->>'research_kind'=%s "
+                "AND result_manifest_sha256=%s LIMIT 1", (owner, source_kind, manifest),
+            ).fetchone()
         return tx.execute(
             "SELECT 1 FROM research_runs.runs WHERE researcher_id=%s AND "
             "(id=%s OR result_manifest_sha256=%s OR immutable_input #>> "
@@ -3264,7 +3275,8 @@ class ResearchRunService:
         try:
             require_current_numeric_contract(immutable_input.numeric_execution_contract)
             spec = TypeAdapter(ResearchSpec | PolicyStrategySpec).validate_python(
-                immutable_input.authorable_value()
+                immutable_input.authorable_value(),
+                context=immutable_input.account_validation_context,
             )
             compiled = (alpha_language.compile(spec.formula) if spec.has_alpha else None)
             exposure = (
@@ -4818,11 +4830,9 @@ def _strategy_comparison_facts(
 def _authorable_input(row: object) -> ResearchRunAuthorableInput:
     assert isinstance(row, dict)
     immutable_input = ImmutableRunInput.model_validate(row["immutable_input"])
-    plan = immutable_input.research_plan
-    account = plan.run.get("initial_state", {}) if plan else {}
     return ResearchRunAuthorableInput.model_validate(
         immutable_input.authorable_value(),
-        context={"settled_assets": account.get("kind") == "snapshot"},
+        context=immutable_input.account_validation_context,
     )
 
 

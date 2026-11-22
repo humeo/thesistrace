@@ -30,7 +30,7 @@ from thesistrace.data.dependencies import resolve_data_dependencies
 from thesistrace.data.generation_store import GenerationStoreError
 from thesistrace.data.head_store import DatasetHeadError
 from thesistrace.data.lifecycle import DataLifecycleError
-from thesistrace.publication import PublicationUnavailableError
+from thesistrace.publication import PublicationNotFoundError, PublicationVerificationError
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_access import ResearchActor, ResearchScope
 from thesistrace.research_authoring.catalog import (
@@ -295,7 +295,8 @@ class ResearchPlans:
         try:
             return self._compile(actor, request)
         except (OperationalError, PoolTimeout, DatasetHeadError, DataLifecycleError,
-                PublicationUnavailableError, FileNotFoundError, GenerationStoreError) as error:
+                PublicationNotFoundError, PublicationVerificationError,
+                FileNotFoundError, GenerationStoreError) as error:
             raise ResearchOperationError(
                 "TEMPORARILY_UNAVAILABLE", "Research inputs are temporarily unavailable"
             ) from error

@@ -13,6 +13,7 @@ from pydantic import (
     StrictInt,
     Tag,
     TypeAdapter,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -548,15 +549,13 @@ class ImmutableRunInput(BaseModel):
             raise ValueError("Strategy Backtest immutable input requires Strategy values")
         if self.costs is not None:
             SimulationCosts.model_validate(self.costs)
-        account = self.research_plan.run.get("initial_state", {}) if self.research_plan else {}
-        starting_account = {"settled_assets": account.get("kind") == "snapshot"}
         if self.strategy and self.strategy.get("kind") == "policy":
             if self.research_plan is None or self.strategy["config"]["policy"] != (
                 self.research_plan.definition["task"]["strategy"]["policy"]
             ):
                 raise ValueError("Built-in policy must match its frozen plan")
             TypeAdapter(InitialCash).validate_python(
-                self.strategy["initial_cash_cny"], context=starting_account
+                self.strategy["initial_cash_cny"], context=self.account_validation_context
             )
             return self
         if self.is_direct:
@@ -588,7 +587,7 @@ class ImmutableRunInput(BaseModel):
             ):
                 raise ValueError("Frozen Python data or execution environment is invalid")
             TypeAdapter(InitialCash).validate_python(
-                self.strategy["initial_cash_cny"], context=starting_account
+                self.strategy["initial_cash_cny"], context=self.account_validation_context
             )
             return self
         if self.strategy is not None and self.strategy.get("kind") != "framework":
@@ -621,7 +620,7 @@ class ImmutableRunInput(BaseModel):
             if set(self.strategy) != expected:
                 raise ValueError("Frozen Strategy input does not match the current contract")
             TypeAdapter(InitialCash).validate_python(
-                self.strategy["initial_cash_cny"], context=starting_account
+                self.strategy["initial_cash_cny"], context=self.account_validation_context
             )
             if programs and not isinstance(self.strategy["environment"], dict):
                 raise ValueError("Framework programs require a frozen execution environment")
@@ -700,6 +699,11 @@ class ImmutableRunInput(BaseModel):
 
     def kernel_strategy(self):
         return kernel_strategy_from_frozen(self.strategy, self.costs)
+
+    @property
+    def account_validation_context(self):
+        account = self.research_plan.run.get("initial_state", {}) if self.research_plan else {}
+        return {"settled_assets": account.get("kind") == "snapshot"}
 
     def authorable_value(self) -> dict[str, object]:
         return authorable_research_input(self.model_dump())
@@ -896,11 +900,11 @@ class ResearchRunAuthorableInput(BaseModel):
     modules: FrameworkModules | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
-    def validate_research_kind_contract(self) -> ResearchRunAuthorableInput:
+    def validate_research_kind_contract(self, info: ValidationInfo) -> ResearchRunAuthorableInput:
         if self.research_kind == "strategy_backtest" and self.costs is None:
             raise ValueError("Strategy authorable input requires frozen Simulation Costs")
         TypeAdapter(ResearchSpec | PolicyStrategySpec).validate_python(
-            self.model_dump(exclude_none=True)
+            self.model_dump(exclude_none=True), context=info.context
         )
         return self
 
