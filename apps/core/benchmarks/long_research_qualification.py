@@ -329,7 +329,7 @@ def _cancel_sample(log_path: Path, *, research_kind: str) -> dict[str, object]:
         cancelled = _request_json(
             api_origin,
             "POST",
-            f"/api/research-runs/{run_id}/cancel",
+            f"/api/experiments/{run_id}/cancel",
             {"request_id": f"qualification-{research_kind}-cancel-command"},
         )
     finally:
@@ -337,7 +337,7 @@ def _cancel_sample(log_path: Path, *, research_kind: str) -> dict[str, object]:
         process.stdin.write(b"release\n")
         process.stdin.flush()
         process.stdin.close()
-    if cancelled["status"] not in {"cancelling", "cancelled"}:
+    if cancelled["state"] not in {"cancelling", "cancelled"}:
         raise RuntimeError(f"qualification cancellation was not accepted: {cancelled}")
     detail = _wait_for_public_status(api_origin, run_id, "cancelled", timeout=5)
     latency_ms = round((time.perf_counter() - started) * 1000, 3)

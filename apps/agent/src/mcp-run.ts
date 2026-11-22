@@ -197,8 +197,8 @@ function coreToolFailureCode(result: unknown): AgentFailureCode {
   if (result !== null && typeof result === "object" && "outcome" in result && result.outcome === "rejected") {
     return "TOOL_REJECTION";
   }
-  const code = result !== null && typeof result === "object" && "code" in result ? result.code : undefined;
-  return toolFailureCode(code);
+  const error = result !== null && typeof result === "object" && "error" in result ? result.error : undefined;
+  return toolFailureCode(error !== null && typeof error === "object" && "code" in error ? error.code : undefined);
 }
 
 /** The MCP SDK may wrap HTTP errors; inspect bounded typed status fields only. */

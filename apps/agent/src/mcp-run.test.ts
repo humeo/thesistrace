@@ -43,20 +43,16 @@ const discoveredTools = {
     description: "Structured Core rejection",
     execute: async () => adaptedCoreResult({
       content: [{
-        text: JSON.stringify({
-          code: "TEMPORARILY_UNAVAILABLE",
-          retry_after_seconds: 3,
-          retryable: true,
-        }),
+        text: JSON.stringify({ error: {
+          code: "TEMPORARILY_UNAVAILABLE", retry_after_ms: 3000, retryable: true,
+        } }),
         type: "text",
       }],
       _meta: { [TOOL_OUTCOME_META_KEY]: "failed" },
       isError: true,
-      structuredContent: {
-        code: "TEMPORARILY_UNAVAILABLE",
-        retry_after_seconds: 3,
-        retryable: true,
-      },
+      structuredContent: { error: {
+        code: "TEMPORARILY_UNAVAILABLE", retry_after_ms: 3000, retryable: true,
+      } },
     }),
     id: "structured_error_tool",
   } as Tool<any, any, any, any>,
@@ -74,13 +70,13 @@ describe("per-Run MCP lifecycle", () => {
     ["INVALID_INPUT", "TOOL_REJECTION", false],
     ["FORBIDDEN", "MCP_AUTHENTICATION", true],
     ["TEMPORARILY_UNAVAILABLE", "MCP_TRANSIENT", false],
-    ["INTERNAL", "TOOL_ERROR", false],
+    ["EXECUTION_FAILED", "TOOL_ERROR", false],
   ])("classifies %s without a Host retry or losing Core guidance", async (code, category, fatal) => {
     const result = adaptedCoreResult({ _meta: { [TOOL_OUTCOME_META_KEY]: "failed" },
-      content: [], isError: true, structuredContent: { code, retry_after_seconds: 3 } });
+      content: [], isError: true, structuredContent: { error: { code, retry_after_ms: 3000 } } });
     const execute = vi.fn(async () => result);
     const run = await fixtureRun(execute);
-    await expect(run.tools.fixture.execute?.({}, toolOptions("call"))).resolves.toMatchObject({ code, retry_after_seconds: 3 });
+    await expect(run.tools.fixture.execute?.({}, toolOptions("call"))).resolves.toMatchObject({ error: { code, retry_after_ms: 3000 } });
     expect(run.toolFailure("call")).toEqual({ code: category, fatal });
     expect(run.hasFatalToolFailure()).toBe(fatal);
     expect(execute).toHaveBeenCalledOnce();
@@ -154,9 +150,7 @@ describe("per-Run MCP lifecycle", () => {
       ),
     ).resolves.toEqual({
       [DURABLE_TOOL_OUTCOME_FIELD]: DURABLE_TOOL_FAILURE,
-      code: "TEMPORARILY_UNAVAILABLE",
-      retry_after_seconds: 3,
-      retryable: true,
+      error: { code: "TEMPORARILY_UNAVAILABLE", retry_after_ms: 3000, retryable: true },
     });
     expect(run.toolFailure("business-call")).toEqual({ code: "MCP_TRANSIENT", fatal: false });
     expect(run.hasFatalToolFailure()).toBe(false);

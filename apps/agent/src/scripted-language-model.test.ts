@@ -535,11 +535,9 @@ test("honors transient guidance and replays the exact effect command", async () 
       case "get_alpha_catalog": return alphaCatalog();
       case "diagnose_alpha_formula": return { diagnostics: [], valid: true };
       case "submit_research_run": return occurrence === 1
-        ? {
-            code: "TEMPORARILY_UNAVAILABLE",
-            retry_after_seconds: 3,
-            retryable: true,
-          }
+        ? { error: {
+            code: "TEMPORARILY_UNAVAILABLE", retry_after_ms: 3000, retryable: true,
+          } }
         : acceptedRun();
       case "get_research_run": return pollingDetail(
         input,

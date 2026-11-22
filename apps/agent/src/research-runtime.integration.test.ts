@@ -3786,14 +3786,13 @@ describe.sequential("durable Research Agent runtime", () => {
 
   it("keeps a structured Core business rejection model-visible and browser-safe", async () => {
     let observedMcpRun: McpRun | undefined;
-    const businessError = {
+    const businessError = { error: {
       code: "TEMPORARILY_UNAVAILABLE",
-      context: { tool_name: "get_research_context" },
       message: "Business error model detail",
-      retry_after_seconds: 3,
+      retry_after_ms: 3000,
       retryable: true,
       trace_id: "private-business-trace-canary",
-    };
+    } };
     const disconnect = vi.fn(async () => undefined);
     const businessFactory = createMcpRunFactory(settings, {
       fetch: async () => Response.json({

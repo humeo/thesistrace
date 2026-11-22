@@ -257,17 +257,15 @@ class ResearchRunContractMismatch(RuntimeError):
 
 
 class ResearchRunCancelConflict(RuntimeError):
-    code = "RUN_NOT_CANCELLABLE"
+    code = "STATE_CONFLICT"
 
 
 class ResearchRunCancelIdempotencyConflict(ResearchRunCancelConflict):
-    code = "CANCEL_REQUEST_CONFLICT"
+    code = "IDEMPOTENCY_CONFLICT"
 
 
 class ResearchRunCancelStateConflict(ResearchRunCancelConflict):
-    def __init__(self, message: str, *, code: str = "RUN_NOT_CANCELLABLE") -> None:
-        super().__init__(message)
-        self.code = code
+    pass
 
 
 class ResearchRunStartTrackingConflict(RuntimeError):
@@ -1945,7 +1943,6 @@ class ResearchRunService:
             if row["execution_owner"] != "ordinary":
                 raise ResearchRunCancelStateConflict(
                     "Batch-owned ResearchRun cancellation is controlled by its Research Batch",
-                    code="BATCH_CANCELLATION_REQUIRED",
                 )
             if row["status"] == "running":
                 cancelling_attempt = transaction.execute(

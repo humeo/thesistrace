@@ -168,9 +168,9 @@ async def _exercise_stdio(settings: CoreSettings, stderr_path: Path) -> None:
                 },
             )
             assert malformed.is_error is True
-            assert malformed.structured_content["code"] == "INVALID_INPUT"
-            assert malformed.structured_content["retryable"] is False
-            assert malformed.structured_content["trace_id"].startswith("trace_")
+            assert malformed.structured_content["error"]["code"] == "INVALID_INPUT"
+            assert malformed.structured_content["error"]["retryable"] is False
+            assert malformed.structured_content["error"]["trace_id"].startswith("trace_")
 
     assert executable.is_file()
     assert os.access(executable, os.X_OK)

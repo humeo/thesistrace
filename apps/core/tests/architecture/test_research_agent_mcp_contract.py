@@ -2202,9 +2202,9 @@ def test_inventory_scopes_descriptions_annotations_and_schemas_are_exact() -> No
     canonical = _canonical_contract()
 
     assert sha256(canonical).hexdigest() == (
-        "12a94887d1458372ee780060c6a91a0153a0390a7c098eb4fccbe02e4b9a2cfb"
+        "b0ad11c70d5823aaf4878cb694817dff8a43dafc048fa16d92a5bdc320bdcdc8"
     )
-    assert len(canonical) == 359241
+    assert len(canonical) == 342798
 
 
 def test_v1_ingress_limits_are_fixed_and_cover_the_maximum_valid_batch() -> None:
@@ -2769,8 +2769,8 @@ async def _exercise_in_memory_protocol() -> None:
             assert tool.output_schema is not None
             assert tool.output_schema["type"] == "object"
             assert len(tool.output_schema["anyOf"]) == 2
-            error_definition = tool.output_schema["$defs"]["ResearchAgentToolError"]
-            assert "context" in error_definition["required"]
+            error_definition = tool.output_schema["$defs"]["ErrorResponse"]
+            assert error_definition["required"] == ["error"]
             assert tool.annotations is not None
             assert tool.annotations.destructive_hint is False
             assert tool.annotations.idempotent_hint is (
@@ -3049,7 +3049,7 @@ async def _exercise_in_memory_protocol() -> None:
             },
         )
         assert incomplete_strategy.is_error is True
-        assert incomplete_strategy.structured_content["code"] == "INVALID_INPUT"
+        assert incomplete_strategy.structured_content["error"]["code"] == "INVALID_INPUT"
 
         factor_result = await client.call_tool(
             "get_research_run_result",
@@ -3066,7 +3066,7 @@ async def _exercise_in_memory_protocol() -> None:
             {"run_id": "run_test", "section": "factor", "limit": 20},
         )
         assert invalid_section_fields.is_error is True
-        assert invalid_section_fields.structured_content["code"] == "INVALID_INPUT"
+        assert invalid_section_fields.structured_content["error"]["code"] == "INVALID_INPUT"
 
         track_observations_result = await client.call_tool(
             "get_daily_track_result",
@@ -3083,7 +3083,7 @@ async def _exercise_in_memory_protocol() -> None:
             {"track_id": "track_test", "section": "strategy_observations", "limit": 51},
         )
         assert invalid_track_section_fields.is_error is True
-        assert invalid_track_section_fields.structured_content["code"] == "INVALID_INPUT"
+        assert invalid_track_section_fields.structured_content["error"]["code"] == "INVALID_INPUT"
 
     assert [event.context["outcome"] for event in events] == [
         "succeeded",
@@ -3151,7 +3151,14 @@ async def _exercise_destructive_cancel_protocol() -> None:
             },
         )
         assert rejected_confirmation.is_error is True
-        assert rejected_confirmation.structured_content["code"] == "INVALID_INPUT"
+        assert rejected_confirmation.structured_content["error"]["code"] == "INVALID_INPUT"
+        contract = json.loads(Path("docs/research-api.schema.json").read_text())
+        output = {
+            **contract["x-tools"]["cancel_experiment"]["outputSchema"], "$defs": contract["$defs"],
+        }
+        validator = Draft202012Validator(output)
+        validator.validate(result.structured_content)
+        validator.validate(rejected_confirmation.structured_content)
         assert events[-2].context["run_id"] == "run_test"
         assert events[-1].context["run_id"].startswith("run_id_")
 
@@ -3203,20 +3210,13 @@ async def _exercise_sanitized_failure() -> None:
     assert "private-formula-canary" not in result.content[0].text
     assert result.meta is not None
     assert result.meta[RESEARCH_AGENT_TOOL_OUTCOME_META_KEY] == "failed"
-    assert result.structured_content == {
-        "code": "INTERNAL",
+    assert result.structured_content == {"error": {
+        "code": "EXECUTION_FAILED",
         "message": "Tool execution failed",
         "retryable": False,
         "trace_id": "trace_test_0",
-        "retry_after_seconds": None,
-        "context": {
-            "tool_name": "get_alpha_catalog",
-            "run_id": None,
-            "batch_id": None,
-            "track_id": None,
-            "request_id": None,
-        },
-    }
+    }}
+    assert events[0].context["tool_name"] == "get_alpha_catalog"
     assert events[0].context["failure_code"] == "INTERNAL"
     assert events[0].context["trace_id"] == "trace_test_0"
     serialized_diagnostics = str(result.model_dump()) + str(events[0].context)
@@ -3273,8 +3273,8 @@ async def _exercise_registry_factory_failure() -> None:
         result = await client.call_tool("get_research_context", {})
 
     assert result.is_error is True
-    assert result.structured_content["code"] == "INTERNAL"
-    assert result.structured_content["context"]["tool_name"] == "get_research_context"
+    assert result.structured_content["error"]["code"] == "EXECUTION_FAILED"
+    assert events[0].context["tool_name"] == "get_research_context"
     assert len(events) == 1
     assert events[0].context["outcome"] == "failed"
     assert events[0].context["failure_code"] == "INTERNAL"
@@ -3320,11 +3320,10 @@ async def _exercise_safe_call_context() -> None:
     assert read.is_error is False
     assert submitted.is_error is False
     assert invalid.is_error is True
-    assert invalid.structured_content["context"]["run_id"].startswith("run_id_")
-    assert invalid.structured_content["context"]["tool_name"] == "get_research_run"
-    assert spaced_request.structured_content["context"]["request_id"] == (
-        normalized_request.structured_content["context"]["request_id"]
-    )
+    assert "context" not in invalid.structured_content["error"]
+    assert events[2].context["tool_name"] == "get_research_run"
+    assert spaced_request.is_error and normalized_request.is_error
+    assert events[3].context["request_id"] == events[4].context["request_id"]
     assert events[0].context["run_id"] == "run_test"
     assert events[1].context["request_id"].startswith("request_")
     assert events[1].context["run_id"] == "run_test"
@@ -3360,8 +3359,8 @@ async def _exercise_surrogate_context() -> None:
             )
 
         assert result.is_error is True
-        assert result.structured_content["code"] == "INVALID_INPUT"
-        assert result.structured_content["context"]["request_id"].startswith("request_")
+        assert result.structured_content["error"]["code"] == "INVALID_INPUT"
+        assert events[0].context["request_id"].startswith("request_")
         assert len(events) == 1
         assert events[0].context["subject"].startswith(
             "stdio_" if transport == "stdio" else "oauth_"
@@ -3419,7 +3418,9 @@ async def _exercise_transport_business_outcomes() -> None:
             async with Client(server) as client:
                 result = await client.call_tool(tool_name, arguments)
             assert result.is_error is True
-            assert result.structured_content["code"] == expected_code
+            assert result.structured_content["error"]["code"] == (
+                "EXECUTION_FAILED" if expected_code == "INTERNAL" else expected_code
+            )
             assert len(events) == 1
             assert events[0].context["failure_code"] == expected_code
             assert events[0].context["transport"] == transport
@@ -3540,7 +3541,7 @@ async def _exercise_wire_response_ceiling() -> None:
         result = await client.call_tool("get_alpha_catalog", {})
 
     assert result.is_error is True
-    assert result.structured_content["code"] == "INTERNAL"
+    assert result.structured_content["error"]["code"] == "EXECUTION_FAILED"
     serialized = result.model_dump_json(by_alias=True, exclude_none=True)
     assert len(serialized.encode()) < RESEARCH_AGENT_MAX_WIRE_RESPONSE_BYTES
     assert canary not in serialized
@@ -3571,7 +3572,7 @@ async def _exercise_wire_request_ceiling() -> None:
         )
 
     assert result.is_error is True
-    assert result.structured_content["code"] == "INVALID_INPUT"
+    assert result.structured_content["error"]["code"] == "INVALID_INPUT"
     assert registry_calls == 0
     assert "request-size-canary" not in result.model_dump_json()
 
@@ -3595,8 +3596,8 @@ async def _exercise_principal_rate_limit() -> None:
         independent = await client.call_tool("get_research_context", {})
 
     assert limited.is_error is True
-    assert limited.structured_content["code"] == "TEMPORARILY_UNAVAILABLE"
-    assert limited.structured_content["retry_after_seconds"] == 60
+    assert limited.structured_content["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
+    assert limited.structured_content["error"]["retry_after_ms"] == 60000
     assert independent.is_error is False
 
 
@@ -3615,8 +3616,8 @@ async def _exercise_principal_concurrency_limit() -> None:
             reader.release.set()
 
     assert limited.is_error is True
-    assert limited.structured_content["code"] == "TEMPORARILY_UNAVAILABLE"
-    assert limited.structured_content["retry_after_seconds"] == 1
+    assert limited.structured_content["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
+    assert limited.structured_content["error"]["retry_after_ms"] == 1000
     assert len(results) == RESEARCH_AGENT_MAX_CONCURRENT_CALLS
     assert all(result.is_error is False for result in results)
 
@@ -3648,7 +3649,7 @@ async def _exercise_concurrency_across_rate_window() -> None:
         admitted_after_release = await client.call_tool("get_research_context", {})
 
     assert limited.is_error is True
-    assert limited.structured_content["code"] == "TEMPORARILY_UNAVAILABLE"
+    assert limited.structured_content["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
     assert admitted_after_release.is_error is False
     assert len(results) == RESEARCH_AGENT_MAX_CONCURRENT_CALLS
 
@@ -3704,7 +3705,7 @@ async def _exercise_stale_discovery_authority() -> None:
         denied = await client.call_tool("get_research_context", {})
 
     assert denied.is_error is True
-    assert denied.structured_content["code"] == "FORBIDDEN"
+    assert denied.structured_content["error"]["code"] == "FORBIDDEN"
 
 
 async def _exercise_oauth_subject_event() -> None:
@@ -3916,7 +3917,7 @@ def test_source_rerun_mcp_requires_source_read_authority(source, read_scope):
             if permitted:
                 assert result.structured_content["outcome"] == "accepted"
             else:
-                assert result.structured_content["code"] == "FORBIDDEN"
+                assert result.structured_content["error"]["code"] == "FORBIDDEN"
     anyio.run(exercise)
 
 

@@ -61,7 +61,7 @@ test("an existing Origin on a later List page is reused, never restarted", async
 
 test.each(["get_research_run", "list_daily_tracks", "start_daily_track", "get_daily_track", "get_daily_track_result"])("transient %s preserves the exact call and retry guidance", async (name) => {
   const output = await runScriptedTrajectory(options(startPrompt), (call) => call.name === name && call.occurrence === 1
-    ? { code: "TEMPORARILY_UNAVAILABLE", retryable: true, retry_after_seconds: 2 }
+    ? { error: { code: "TEMPORARILY_UNAVAILABLE", retryable: true, retry_after_ms: 2000 } }
     : dailyTrackFixtureOutput(call));
   const attempts = output.calls.filter((call) => call.name === name);
   expect(attempts.length).toBeGreaterThanOrEqual(2);
@@ -78,7 +78,7 @@ test.each(["STATE_CONFLICT", "IDEMPOTENCY_CONFLICT", "FORBIDDEN", "NOT_FOUND", "
 });
 
 test("repeated dependency failures end within a bounded model turn", async () => {
-  const output = await runScriptedTrajectory(options(startPrompt), () => ({ code: "TEMPORARILY_UNAVAILABLE", retry_after_seconds: 2 }));
+  const output = await runScriptedTrajectory(options(startPrompt), () => ({ error: { code: "TEMPORARILY_UNAVAILABLE", retry_after_ms: 2000 } }));
   expect(output.calls).toHaveLength(3);
   expect(output.waits).toEqual([2, 2]);
   expect(output.text).toContain("TEMPORARILY_UNAVAILABLE");

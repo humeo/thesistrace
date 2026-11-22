@@ -462,7 +462,7 @@ def _failure_result(
 
 
 def _tool_error_result(error: ResearchAgentToolError) -> CallToolResult:
-    structured_error = error.model_dump(mode="json")
+    structured_error = error.response().model_dump(mode="json")
     return CallToolResult(
         content=[TextContent(type="text", text=_model_result_text(structured_error))],
         structured_content=structured_error,

@@ -112,6 +112,7 @@ from thesistrace.research_batch import (
     ResearchBatchList,
     ResearchBatchTemporarilyUnavailable,
 )
+from thesistrace.research_errors import ErrorResponse, json_pointer
 from thesistrace.research_folder import (
     CreateResearchFolder,
     RenameResearchFolder,
@@ -517,6 +518,15 @@ def create_app(
         request: Request,
         error: RequestValidationError,
     ):
+        if request.url.path.startswith("/api/experiments/"):
+            first = error.errors()[0]
+            location = tuple(first["loc"][1:])
+            path = json_pointer([
+                part if part in {"id", "request_id"} else "*" for part in location
+            ])
+            return JSONResponse(status_code=422, content=ErrorResponse.from_code(
+                "INVALID_INPUT", "Experiment input is invalid", path=path,
+            ).model_dump(mode="json"))
         if request.url.path in {
             "/api/operator/data/refreshes/dataset",
             "/api/operator/data/refreshes/financial",
@@ -1344,19 +1354,24 @@ def create_app(
         request: Request,
         id: ResearchResourceId,
         command: ResearchRunCancelCommand,
-    ) -> CancelExperimentReceipt:
+    ) -> CancelExperimentReceipt | JSONResponse:
         try:
             outcome = _runtime(request).research_runs.cancel(
                 _researcher_id(request), id, command
             )
         except ResearchRunCancelConflict as error:
-            raise HTTPException(status_code=409, detail={"code": error.code}) from error
-        except ResearchRunTemporarilyUnavailable as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
-        except ValueError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
+            return JSONResponse(status_code=409, content=ErrorResponse.from_code(
+                error.code, str(error)
+            ).model_dump(mode="json"))
+        except ResearchRunTemporarilyUnavailable:
+            return JSONResponse(status_code=503, content=ErrorResponse.from_code(
+                "TEMPORARILY_UNAVAILABLE", "Experiment cancellation is temporarily unavailable",
+                retry_after_ms=2000,
+            ).model_dump(mode="json"))
         if outcome is None:
-            raise HTTPException(status_code=404, detail="ResearchRun not found")
+            return JSONResponse(status_code=404, content=ErrorResponse.from_code(
+                "NOT_FOUND", "Requested resource was not found",
+            ).model_dump(mode="json"))
         return outcome
 
     @app.post(

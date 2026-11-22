@@ -64,12 +64,20 @@ def test_queued_cancel_replays_and_conflicts_without_malformed_receipt(
             research_kind=research_kind,
         )
 
+        for bad_key in (" space", "x" * 129):
+            response = client.post(
+                f"/api/experiments/{run_id}/cancel", json={"request_id": bad_key},
+            )
+            assert response.status_code == 422
+            assert response.json()["error"]["path"] == "/request_id"
+        assert _cancel_receipt_count(runtime.database) == 0
+
         with ThreadPoolExecutor(max_workers=8) as executor:
             concurrent = list(
                 executor.map(
                     lambda _index: client.post(
                         f"/api/experiments/{run_id}/cancel",
-                        json={"request_id": f"current-data-cancel-{research_kind}"},
+                        json={"request_id": f"current.data~cancel-{research_kind}"},
                     ),
                     range(8),
                 )
@@ -96,7 +104,7 @@ def test_queued_cancel_replays_and_conflicts_without_malformed_receipt(
 
         replay = client.post(
             f"/api/experiments/{run_id}/cancel",
-            json={"request_id": f"current-data-cancel-{research_kind}"},
+            json={"request_id": f"current.data~cancel-{research_kind}"},
         )
         assert replay.status_code == 200
         assert replay.json() == {**cancelled.json(), "replayed": True}
@@ -104,10 +112,10 @@ def test_queued_cancel_replays_and_conflicts_without_malformed_receipt(
 
         conflict = client.post(
             f"/api/experiments/{second_id}/cancel",
-            json={"request_id": f"current-data-cancel-{research_kind}"},
+            json={"request_id": f"current.data~cancel-{research_kind}"},
         )
         assert conflict.status_code == 409
-        assert conflict.json()["detail"] == {"code": "CANCEL_REQUEST_CONFLICT"}
+        assert conflict.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
         malformed = client.post(
             f"/api/experiments/{second_id}/cancel",
             json={"unexpected": "field"},
@@ -145,9 +153,11 @@ def test_temporary_database_cancel_failure_rolls_back_product_state(tmp_path: Pa
             _remove_transient_cancel_failure(settings)
 
         assert unavailable.status_code == 503
-        assert unavailable.json()["detail"] == (
-            "ResearchRun cancellation is temporarily unavailable"
-        )
+        assert unavailable.json()["error"] == {
+            "code": "TEMPORARILY_UNAVAILABLE",
+            "message": "Experiment cancellation is temporarily unavailable",
+            "retryable": True, "retry_after_ms": 2000,
+        }
         assert _run_storage(runtime.database, run_id) == before
         assert _cancel_receipt_count(runtime.database) == 0
 
@@ -721,10 +731,16 @@ def test_terminal_run_wins_over_late_cancel(tmp_path: Path) -> None:
 
     with TestClient(create_app(settings)) as client:
         runtime = client.app.state.core_runtime
-        run_id = _admit_run(client, request_id="current-data-terminal-cancel")
+        run_id = _admit_run(
+            client, request_id="current-data-terminal-cancel", research_kind="factor_evaluation"
+        )
         assert runtime.research_runs.process_next() is True
         before = client.get(f"/api/research-runs/{run_id}").json()
         assert before["status"] == "succeeded"
+        table = f"/api/research-runs/{run_id}/factor-observations?horizon=5"
+        published = client.get(table)
+        assert published.status_code == 200
+        assert published.json()["items"]
 
         outcome = client.post(
             f"/api/experiments/{run_id}/cancel",
@@ -743,6 +759,9 @@ def test_terminal_run_wins_over_late_cancel(tmp_path: Path) -> None:
         )
         assert replay.json() == {**outcome.json(), "replayed": True}
         assert client.get(f"/api/research-runs/{run_id}").json() == before
+        restored = client.get(table)
+        assert restored.status_code == 200
+        assert restored.json() == published.json()
 
 
 @pytest.mark.skipif(

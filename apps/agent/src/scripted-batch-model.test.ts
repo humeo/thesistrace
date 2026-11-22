@@ -109,7 +109,7 @@ test.each(["INVALID_CARDINALITY", "DUPLICATE_ITEM_KEY", "RESEARCH_BATCH_EXCEEDS_
 
 test("transient submission repeats exactly the same request and ordered item keys", async () => {
   const output = await trajectory((call) => call.name === "submit_research_batch" && call.occurrence === 1
-    ? { code: "TEMPORARILY_UNAVAILABLE", retry_after_seconds: 3 }
+    ? { error: { code: "TEMPORARILY_UNAVAILABLE", retry_after_ms: 3000 } }
     : batchFixtureOutput("factor_evaluation", call));
   const submissions = output.calls.filter((call) => call.name === "submit_research_batch");
   expect(submissions).toHaveLength(2);

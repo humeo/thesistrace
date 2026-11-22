@@ -22,8 +22,12 @@ def safe_tool_call_context(
         )
     }
     for field in ("run_id", "batch_id", "track_id"):
+        input_key, output_key = (
+            ("id", "experiment_id") if (tool_name, field) == ("cancel_experiment", "run_id")
+            else (field, field)
+        )
         canonical = _canonical_response_identifier(
-            field,
+            output_key,
             tool_name,
             structured_response,
         )
@@ -33,8 +37,7 @@ def safe_tool_call_context(
                 else digested_identifier(field, canonical)
             )
             continue
-        argument_field = "id" if (tool_name, field) == ("cancel_experiment", "run_id") else field
-        supplied = arguments.get(argument_field)
+        supplied = arguments.get(input_key)
         if isinstance(supplied, str) and supplied:
             values[field] = digested_identifier(field, supplied)
     request_id = arguments.get("request_id")
@@ -55,10 +58,7 @@ def _canonical_response_identifier(
 ) -> str | None:
     if not isinstance(structured_response, dict):
         return None
-    response_field = (
-        "experiment_id" if (tool_name, field) == ("cancel_experiment", "run_id") else field
-    )
-    direct = structured_response.get(response_field)
+    direct = structured_response.get(field)
     if isinstance(direct, str) and direct:
         return direct
     resource_field = {

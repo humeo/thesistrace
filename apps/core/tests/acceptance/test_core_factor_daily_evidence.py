@@ -319,7 +319,7 @@ async def _check_native_factor_evidence(
                 },
             )
             assert rejected.is_error
-            assert rejected.structured_content["code"] == "INVALID_INPUT"
+            assert rejected.structured_content["error"]["code"] == "INVALID_INPUT"
         query = {
             "run_id": long_id,
             "section": "factor_periods",
@@ -350,7 +350,7 @@ async def _check_native_factor_evidence(
             },
         )
         assert changed.is_error
-        assert changed.structured_content["code"] == "INVALID_INPUT"
+        assert changed.structured_content["error"]["code"] == "INVALID_INPUT"
     async with _mcp_client(
         settings,
         tmp_path / "factor-other-owner.stderr",
@@ -360,4 +360,4 @@ async def _check_native_factor_evidence(
     ) as other:
         denied = await other.call_tool("get_research_run_result", daily_query)
         assert denied.is_error
-        assert denied.structured_content["code"] == "NOT_FOUND"
+        assert denied.structured_content["error"]["code"] == "NOT_FOUND"

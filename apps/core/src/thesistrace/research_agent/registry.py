@@ -122,6 +122,7 @@ from thesistrace.research_batch import (
 from thesistrace.research_batch import (
     ResearchBatchCancelOutcome as DomainResearchBatchCancelOutcome,
 )
+from thesistrace.research_errors import ErrorResponse
 from thesistrace.research_folder.models import ResearchFolderList
 from thesistrace.research_folder.service import ResearchFolderTemporarilyUnavailable
 from thesistrace.research_run import (
@@ -132,8 +133,7 @@ from thesistrace.research_run import (
     ResearchRunAdmissionConflict,
     ResearchRunAdmissionOutcome,
     ResearchRunCancelCommand,
-    ResearchRunCancelIdempotencyConflict,
-    ResearchRunCancelStateConflict,
+    ResearchRunCancelConflict,
     ResearchRunInvalidCursor,
     ResearchRunList,
     ResearchRunPollingDetail,
@@ -328,7 +328,7 @@ class ResearchAgentCapability:
         return deepcopy(_model_schema(self.input_model))
 
     def output_schema(self) -> dict[str, object]:
-        return deepcopy(_model_schema(self.output_model | ResearchAgentToolError))  # type: ignore[operator]
+        return deepcopy(_model_schema(self.output_model | ErrorResponse))  # type: ignore[operator]
 
 
 @lru_cache(maxsize=128)
@@ -1350,12 +1350,8 @@ class ResearchAgentCapabilityRegistry:
                 id,
                 ResearchRunCancelCommand(request_id=request_id),
             )
-        except ResearchRunCancelIdempotencyConflict as error:
-            raise ResearchAgentExpectedFailure(
-                ResearchAgentErrorCode.IDEMPOTENCY_CONFLICT
-            ) from error
-        except ResearchRunCancelStateConflict as error:
-            raise ResearchAgentExpectedFailure(ResearchAgentErrorCode.STATE_CONFLICT) from error
+        except ResearchRunCancelConflict as error:
+            raise ResearchAgentExpectedFailure(ResearchAgentErrorCode(error.code)) from error
         except ResearchRunTemporarilyUnavailable as error:
             raise _temporarily_unavailable() from error
         if outcome is None:

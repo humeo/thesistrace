@@ -20,6 +20,7 @@ from thesistrace.research_batch.models import (
     ResearchBatchAdmissionIssue,
     ResearchBatchStatus,
 )
+from thesistrace.research_errors import ErrorResponse, Issue, json_pointer
 from thesistrace.research_folder.models import ResearchFolderSummary
 from thesistrace.research_run.models import (
     RequestId,
@@ -93,6 +94,18 @@ class ResearchAgentToolError(BaseModel):
         default_factory=list, max_length=20, exclude_if=lambda value: not value,
         description="Up to 20 safe input diagnostics; values and unknown field names are omitted.",
     )
+
+    def response(self) -> ErrorResponse:
+        issues = [
+            Issue(code=issue.code, message=issue.message, path=json_pointer(issue.path))
+            for issue in self.issues
+        ]
+        return ErrorResponse.from_code(
+            "EXECUTION_FAILED" if self.code == ResearchAgentErrorCode.INTERNAL else self.code.value,
+            self.message, path=issues[0].path if issues else None, issues=issues,
+            retry_after_ms=self.retry_after_seconds * 1000 if self.retry_after_seconds else None,
+            trace_id=self.trace_id,
+        )
 
     @model_validator(mode="after")
     def validate_retry_contract(self) -> ResearchAgentToolError:

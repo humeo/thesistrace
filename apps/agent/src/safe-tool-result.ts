@@ -33,8 +33,9 @@ export function projectSafeToolResult(
   if (failed) {
     const payload = unwrapToolResult(rawResult);
     const marker = parseSafeToolResult(rawResult);
+    const failure = isRecord(payload) && isRecord(payload.error) ? payload.error : payload;
     return encodeMarker({ outcome: "failed", failureCode: marker?.outcome === "failed"
-      ? marker.failureCode : toolFailureCode(isRecord(payload) ? payload.code : undefined) });
+      ? marker.failureCode : toolFailureCode(isRecord(failure) ? failure.code : undefined) });
   }
   const resource = readResearchRunResource(rawResult);
   return resource === undefined

@@ -93,7 +93,7 @@ export function toolObservations(
       observations.push({
         input: call.input,
         name,
-        output,
+        output: isRecord(output.error) ? output.error : output,
         promptIndex,
         toolCallId: part.toolCallId,
       });
@@ -253,6 +253,12 @@ export function effectRequestId(
 }
 
 export function readRetryAfter(output: JsonRecord): number | undefined {
+  if (output.code === "TEMPORARILY_UNAVAILABLE") {
+    const delay = output.retry_after_ms;
+    return typeof delay === "number" && Number.isSafeInteger(delay) && delay > 0
+      ? Math.ceil(delay / 1000)
+      : undefined;
+  }
   const value = output.retry_after_seconds;
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 60
     ? value

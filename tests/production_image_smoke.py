@@ -1720,10 +1720,10 @@ def _after_worker_loss(
     cancelled = _request_json(
         api_origin,
         "POST",
-        f"/api/research-runs/{cancel_run_id}/cancel",
+        f"/api/experiments/{cancel_run_id}/cancel",
         {"request_id": "production-image-smoke-cancel-command"},
     )
-    assert cancelled["status"] in {"cancelling", "cancelled"}
+    assert cancelled["state"] in {"cancelling", "cancelled"}
     terminal = _wait_for_run_status(api_origin, cancel_run_id, "cancelled", timeout=5)
     cancellation_latency_ms = round((time.monotonic() - cancel_started) * 1000, 3)
     assert cancellation_latency_ms <= 5_000

@@ -180,6 +180,13 @@ def test_mounted_oauth_streamable_http_read_loop_and_fail_closed_boundaries(
         assert str(start_event.context["request_id"]).startswith("request_")
         assert start_event.context["run_id"]
         assert start_event.context["track_id"]
+        conflict_event = next(
+            event for event in mcp_events if event.context["tool_name"] == "stop_daily_track"
+            and event.context.get("failure_code") == "IDEMPOTENCY_CONFLICT"
+        )
+        assert "run_id" not in conflict_event.context and "batch_id" not in conflict_event.context
+        assert conflict_event.context["track_id"].startswith("track_id_")
+        assert conflict_event.context["request_id"].startswith("request_")
         assert raw_subject not in serialized_events
         assert _SIGNING_KEY not in serialized_events
         assert "eyJ" not in serialized_events
@@ -360,7 +367,7 @@ async def _exercise_http_contract(
             assert json.loads(denied_after_discovery.content[0].text) == (
                 denied_after_discovery.structured_content
             )
-            assert denied_after_discovery.structured_content["code"] == "FORBIDDEN"
+            assert denied_after_discovery.structured_content["error"]["code"] == "FORBIDDEN"
             issuer.replace_grant(read_token, (ResearchAgentScope.RESEARCH_READ.value,))
 
         async with _mcp_client(app, action_token) as client:
@@ -413,7 +420,9 @@ async def _exercise_http_contract(
                 },
             )
             assert rejected_batch_conflict.is_error is True
-            assert rejected_batch_conflict.structured_content["code"] == ("IDEMPOTENCY_CONFLICT")
+            assert rejected_batch_conflict.structured_content["error"]["code"] == (
+                "IDEMPOTENCY_CONFLICT"
+            )
             concurrent_batch_command = _batch_command("http-batch-concurrent-accepted")
             concurrent_batch_results = await _concurrent_batch_submits(
                 app,
@@ -461,7 +470,9 @@ async def _exercise_http_contract(
                 },
             )
             assert concurrent_submit_conflict.is_error is True
-            assert concurrent_submit_conflict.structured_content["code"] == ("IDEMPOTENCY_CONFLICT")
+            assert concurrent_submit_conflict.structured_content["error"]["code"] == (
+                "IDEMPOTENCY_CONFLICT"
+            )
             unchanged_concurrent_batch = await client.call_tool(
                 "get_research_batch",
                 {"batch_id": concurrent_batch_results[0].structured_content["batch_id"]},
@@ -538,7 +549,9 @@ async def _exercise_http_contract(
                     },
                 )
                 assert batch_cancel_conflict.is_error is True
-                assert batch_cancel_conflict.structured_content["code"] == ("IDEMPOTENCY_CONFLICT")
+                assert batch_cancel_conflict.structured_content["error"]["code"] == (
+                    "IDEMPOTENCY_CONFLICT"
+                )
                 untouched_conflict_target = await client.call_tool(
                     "get_research_batch",
                     {"batch_id": batch_conflict_target.structured_content["batch_id"]},
@@ -595,7 +608,7 @@ async def _exercise_http_contract(
                     },
                 )
                 assert denied_after_discovery.is_error is True
-                assert denied_after_discovery.structured_content["code"] == "FORBIDDEN"
+                assert denied_after_discovery.structured_content["error"]["code"] == "FORBIDDEN"
                 issuer.replace_grant(action_token, action_scopes)
 
                 rejected_confirmation = await client.call_tool(
@@ -607,7 +620,7 @@ async def _exercise_http_contract(
                     },
                 )
                 assert rejected_confirmation.is_error is True
-                assert rejected_confirmation.structured_content["code"] == "INVALID_INPUT"
+                assert rejected_confirmation.structured_content["error"]["code"] == "INVALID_INPUT"
 
                 cancelled = await client.call_tool(
                     "cancel_experiment",
@@ -644,7 +657,9 @@ async def _exercise_http_contract(
                     },
                 )
                 assert idempotency_conflict.is_error is True
-                assert idempotency_conflict.structured_content["code"] == ("IDEMPOTENCY_CONFLICT")
+                assert idempotency_conflict.structured_content["error"]["code"] == (
+                    "IDEMPOTENCY_CONFLICT"
+                )
 
                 _install_transient_cancel_failure(settings)
                 try:
@@ -658,12 +673,12 @@ async def _exercise_http_contract(
                 finally:
                     _remove_transient_cancel_failure(settings)
                 assert temporarily_unavailable.is_error is True
-                assert temporarily_unavailable.structured_content["code"] == (
+                assert temporarily_unavailable.structured_content["error"]["code"] == (
                     "TEMPORARILY_UNAVAILABLE"
                 )
-                assert temporarily_unavailable.structured_content["retryable"] is True
-                assert temporarily_unavailable.structured_content["retry_after_seconds"] == 2
-                assert temporarily_unavailable.structured_content["trace_id"]
+                assert temporarily_unavailable.structured_content["error"]["retryable"] is True
+                assert temporarily_unavailable.structured_content["error"]["retry_after_ms"] == 2000
+                assert temporarily_unavailable.structured_content["error"]["trace_id"]
 
                 conflict_state = await client.call_tool(
                     "get_research_run",
@@ -676,7 +691,7 @@ async def _exercise_http_contract(
                     {"id": "run_missing", "request_id": "http-cancel-missing"},
                 )
                 assert missing.is_error is True
-                assert missing.structured_content["code"] == "NOT_FOUND"
+                assert missing.structured_content["error"]["code"] == "NOT_FOUND"
             finally:
                 release_worker.set()
                 await _join_or_stop_worker_process(worker_process)
@@ -695,7 +710,7 @@ async def _exercise_http_contract(
                 },
             )
             assert terminal_conflict.is_error is True
-            assert terminal_conflict.structured_content["code"] == "STATE_CONFLICT"
+            assert terminal_conflict.structured_content["error"]["code"] == "STATE_CONFLICT"
 
             strategy = await client.call_tool(
                 "submit_research_run",
@@ -757,7 +772,7 @@ async def _exercise_http_contract(
                 },
             )
             assert duplicate_origin.is_error is True
-            assert duplicate_origin.structured_content["code"] == "STATE_CONFLICT"
+            assert duplicate_origin.structured_content["error"]["code"] == "STATE_CONFLICT"
 
             _advance_current_data(settings)
             waiting_track = await client.call_tool(
@@ -792,7 +807,7 @@ async def _exercise_http_contract(
                 },
             )
             assert refresh_state_conflict.is_error is True
-            assert refresh_state_conflict.structured_content["code"] == "STATE_CONFLICT"
+            assert refresh_state_conflict.structured_content["error"]["code"] == "STATE_CONFLICT"
             blocked_worker = await anyio.to_thread.run_sync(
                 _run_tracking_worker_once,
                 settings,
@@ -832,7 +847,7 @@ async def _exercise_http_contract(
                 },
             )
             assert retry_state_conflict.is_error is True
-            assert retry_state_conflict.structured_content["code"] == "STATE_CONFLICT"
+            assert retry_state_conflict.structured_content["error"]["code"] == "STATE_CONFLICT"
             await _exercise_http_live_tracking_stop(
                 app,
                 client,
@@ -880,7 +895,7 @@ async def _exercise_http_contract(
                 },
             )
             assert changed_fingerprint.is_error is True
-            assert changed_fingerprint.structured_content["code"] == "IDEMPOTENCY_CONFLICT"
+            assert changed_fingerprint.structured_content["error"]["code"] == "IDEMPOTENCY_CONFLICT"
             unchanged_after_conflict = await client.call_tool(
                 "start_daily_track",
                 {
@@ -897,7 +912,7 @@ async def _exercise_http_contract(
                 },
             )
             assert refresh_fingerprint_conflict.is_error is True
-            assert refresh_fingerprint_conflict.structured_content["code"] == (
+            assert refresh_fingerprint_conflict.structured_content["error"]["code"] == (
                 "IDEMPOTENCY_CONFLICT"
             )
             retry_fingerprint_conflict = await client.call_tool(
@@ -908,7 +923,9 @@ async def _exercise_http_contract(
                 },
             )
             assert retry_fingerprint_conflict.is_error is True
-            assert retry_fingerprint_conflict.structured_content["code"] == ("IDEMPOTENCY_CONFLICT")
+            assert retry_fingerprint_conflict.structured_content["error"]["code"] == (
+                "IDEMPOTENCY_CONFLICT"
+            )
             denied_stop = await client.call_tool(
                 "stop_daily_track",
                 {
@@ -917,7 +934,7 @@ async def _exercise_http_contract(
                 },
             )
             assert denied_stop.is_error is True
-            assert denied_stop.structured_content["code"] == "FORBIDDEN"
+            assert denied_stop.structured_content["error"]["code"] == "FORBIDDEN"
 
         async with _mcp_client(app, stop_token) as stopper:
             stop_tools = {tool.name: tool for tool in (await stopper.list_tools()).tools}
@@ -932,7 +949,7 @@ async def _exercise_http_contract(
                 },
             )
             assert rejected_confirmation.is_error is True
-            assert rejected_confirmation.structured_content["code"] == "INVALID_INPUT"
+            assert rejected_confirmation.structured_content["error"]["code"] == "INVALID_INPUT"
             concurrent_stops = await _concurrent_track_stops(
                 app,
                 stop_token,
@@ -968,13 +985,10 @@ async def _exercise_http_contract(
                 },
             )
             assert stop_fingerprint_conflict.is_error is True
-            assert stop_fingerprint_conflict.structured_content["code"] == ("IDEMPOTENCY_CONFLICT")
-            conflict_context = stop_fingerprint_conflict.structured_content["context"]
-            assert conflict_context["tool_name"] == "stop_daily_track"
-            assert conflict_context["run_id"] is None
-            assert conflict_context["batch_id"] is None
-            assert conflict_context["track_id"].startswith("track_id_")
-            assert conflict_context["request_id"].startswith("request_")
+            assert stop_fingerprint_conflict.structured_content["error"]["code"] == (
+                "IDEMPOTENCY_CONFLICT"
+            )
+            assert "context" not in stop_fingerprint_conflict.structured_content["error"]
             stop_state_conflict = await stopper.call_tool(
                 "stop_daily_track",
                 {
@@ -983,7 +997,7 @@ async def _exercise_http_contract(
                 },
             )
             assert stop_state_conflict.is_error is True
-            assert stop_state_conflict.structured_content["code"] == "STATE_CONFLICT"
+            assert stop_state_conflict.structured_content["error"]["code"] == "STATE_CONFLICT"
 
         async with _mcp_client(app, no_grant_token) as client:
             assert (await client.list_tools()).tools == []
@@ -1150,8 +1164,8 @@ async def _exercise_real_transport_parity_and_redaction(
         http_result = await http_client.call_tool(tool_name, arguments)
         assert stdio_result.is_error is True
         assert http_result.is_error is True
-        assert stdio_result.structured_content["code"] == expected_code
-        assert http_result.structured_content["code"] == expected_code
+        assert stdio_result.structured_content["error"]["code"] == expected_code
+        assert http_result.structured_content["error"]["code"] == expected_code
         assert _without_trace_id(stdio_result.structured_content) == _without_trace_id(
             http_result.structured_content
         )
@@ -1318,7 +1332,7 @@ async def _exercise_real_transport_parity_and_redaction(
                     http_action,
                     "get_research_run",
                     {"run_id": seed_run_id},
-                    "INTERNAL",
+                    "EXECUTION_FAILED",
                 )
             finally:
                 _restore_research_run_input(settings, seed_run_id, original_input)
@@ -1355,7 +1369,7 @@ async def _exercise_real_transport_parity_and_redaction(
         assert json.loads(raw_stdio_result["content"][0]["text"]) == (
             raw_stdio_result["structuredContent"]
         )
-        assert raw_stdio_result["structuredContent"]["code"] == "INVALID_INPUT"
+        assert raw_stdio_result["structuredContent"]["error"]["code"] == "INVALID_INPUT"
 
         async with _raw_http_client(app) as raw_client:
             health_live = await raw_client.get("/health/live")
@@ -1425,7 +1439,7 @@ async def _exercise_real_transport_parity_and_redaction(
 
 
 def _without_trace_id(payload: dict[str, object]) -> dict[str, object]:
-    return {**payload, "trace_id": "trace_transport_specific"}
+    return {**payload, "error": {**payload["error"], "trace_id": "trace_transport_specific"}}
 
 
 def _raw_stdio_probe(
@@ -1840,7 +1854,7 @@ async def _exercise_http_live_tracking_stop(
             {"track_id": track_id, "request_id": "http-retry-during-claim"},
         )
         assert retry_during_claim.is_error is True
-        assert retry_during_claim.structured_content["code"] == "STATE_CONFLICT"
+        assert retry_during_claim.structured_content["error"]["code"] == "STATE_CONFLICT"
 
         async with _mcp_client(app, stop_token) as stopper:
             stopping = await stopper.call_tool(
@@ -1861,14 +1875,14 @@ async def _exercise_http_live_tracking_stop(
                 {"track_id": track_id, "request_id": "http-stop-while-stopping"},
             )
             assert fresh_stop_while_stopping.is_error is True
-            assert fresh_stop_while_stopping.structured_content["code"] == "STATE_CONFLICT"
+            assert fresh_stop_while_stopping.structured_content["error"]["code"] == "STATE_CONFLICT"
 
         retry_while_stopping = await action_client.call_tool(
             "retry_daily_track",
             {"track_id": track_id, "request_id": "http-retry-while-stopping"},
         )
         assert retry_while_stopping.is_error is True
-        assert retry_while_stopping.structured_content["code"] == "STATE_CONFLICT"
+        assert retry_while_stopping.structured_content["error"]["code"] == "STATE_CONFLICT"
         stopping_detail = await action_client.call_tool(
             "get_daily_track",
             {"track_id": track_id},
@@ -1896,7 +1910,7 @@ async def _exercise_http_live_tracking_stop(
         {"track_id": track_id, "request_id": "http-retry-stopped"},
     )
     assert retry_stopped.is_error is True
-    assert retry_stopped.structured_content["code"] == "STATE_CONFLICT"
+    assert retry_stopped.structured_content["error"]["code"] == "STATE_CONFLICT"
 
 
 def _run_tracking_worker_once(
@@ -1930,13 +1944,13 @@ async def _exercise_allowlist_intersection(app, token: str) -> None:
             assert [tool.name for tool in discovered.tools] == ["get_research_context"]
             denied = await client.call_tool("get_alpha_catalog", {})
             assert denied.is_error is True
-            assert denied.structured_content["code"] == "FORBIDDEN"
+            assert denied.structured_content["error"]["code"] == "FORBIDDEN"
             denied_cancel = await client.call_tool(
                 "cancel_experiment",
                 {"id": "run_missing", "request_id": "allowlist-cancel"},
             )
             assert denied_cancel.is_error is True
-            assert denied_cancel.structured_content["code"] == "FORBIDDEN"
+            assert denied_cancel.structured_content["error"]["code"] == "FORBIDDEN"
 
 
 def _research_command(request_id: str) -> dict[str, object]:
