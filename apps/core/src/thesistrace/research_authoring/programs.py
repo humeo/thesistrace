@@ -78,6 +78,11 @@ def _program(value, path, module):
 
 def compile_program_policy(policy, resolved, *, draft=False):
     kind = policy.get("kind")
+    if draft and kind is None:
+        if "program" in policy:
+            kind = "direct_python"
+        elif "modules" in policy or "signals" in policy:
+            kind = "framework"
     if kind not in {"direct_python", "framework"}:
         return None
     result = {"universe": policy.get("universe_ref")}
@@ -91,7 +96,7 @@ def compile_program_policy(policy, resolved, *, draft=False):
     result.update(strategy_mode="framework", modules={})
     modules = policy.get("modules", {})
     with strategy_validation_scope(
-        enabled=any(m.get("kind") == "python" for m in modules.values())
+        enabled=any("program" in m for m in modules.values())
     ):
         for slot, module in modules.items():
             path = POLICY_PATH + "/modules/" + slot

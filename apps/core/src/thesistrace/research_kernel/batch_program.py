@@ -67,6 +67,13 @@ class PreparedProgramBlock:
     def _evaluate(self, session, state, account, count):
         start = self._sessions.index(session)
         sessions = self._sessions[start : start + count]
+        # BatchData.history has a continuous trading-day axis. A skipped decision
+        # separates two compute blocks even when both belong to the same worker chunk.
+        index = self._indices[session]
+        for offset, day in enumerate(sessions):
+            if self._indices[day] != index + offset:
+                sessions = sessions[:offset]
+                break
         instruments = tuple(
             sorted(
                 set().union(

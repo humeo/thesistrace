@@ -26,6 +26,11 @@ def decide(data, account, state):
     if history.sessions[-1] != data.session:
         raise ValueError("history ends on the wrong date")
     if account.positions and data.session == "2025-09-02":
+        position = account.positions[0]
+        if Decimal(position["last_adjusted_price"]) != 10:
+            raise ValueError("Position Open mark must equal 10")
+        if Decimal(position["last_close_adjusted_price"]) != Decimal("10.50"):
+            raise ValueError("Position Close mark must equal 10.50")
         opened = Decimal(account.post_open_net_nav_cny)
         closed = Decimal(account.close_risk_nav_cny)
         if opened != Decimal("4999.7") or closed != Decimal("5049.7"):
@@ -58,9 +63,13 @@ def test_direct_and_four_step_programs_share_the_daily_account(tmp_path):
                 "first_trade_at": "2025-09-02T10:30:00+08:00",
             }
         ]
-        market["first_trades"].append({
-            "session": "2025-09-02", "instrument_id": "equity:000013.SZ",
-            "first_trade_at": "2025-09-02T10:30:00+08:00"})
+        market["first_trades"].append(
+            {
+                "session": "2025-09-02",
+                "instrument_id": "equity:000013.SZ",
+                "first_trade_at": "2025-09-02T10:30:00+08:00",
+            }
+        )
         quote = market["prices"][21 * 30]
         for field in ("close", "high"):
             quote[field + "_raw"] = "10.5000"
@@ -99,6 +108,9 @@ async def _programs(rest, settings, days, tmp_path):
             "universe_ref": "top300",
             "program": {"runtime_ref": runtime, "source": DIRECT},
         }
+        incomplete = {"task": {"strategy": {"policy": {"program": {"runtime_ref": "absent"}}}}}
+        draft = await call("validate_plan", {"plan": incomplete, "context": {"mode": "draft"}})
+        assert draft["issues"][0]["path"] == "/plan/task/strategy/policy/program/runtime_ref"
         args = monthly_cash(catalog, days)
         args["plan"]["task"]["strategy"]["policy"] = policy
         args["plan"]["task"]["strategy"]["schedule"] = {

@@ -513,7 +513,7 @@ def _execute_strategy(
             global_index = calendar.index(session)
             report_index = global_index - origin_index
             opening_nav = None
-            if use_close and strategy["mode"] != "policy":
+            if use_close:
                 # Closing trades can change the account. Capture the opening account first.
                 opened = {item: replace(pos) for item, pos in positions.items()}
                 open_marks, _ = mark_positions(
@@ -946,6 +946,18 @@ def _execute_strategy(
             partial = strategy.get("settled_at")
             close_marks = (marks if partial and partial[:10] == session else
                            mark_close_positions(session, positions, research_data))
+            if use_close:
+                for asset, position in positions.items():
+                    if asset in open_marks:
+                        position.last_adjusted_price = open_marks[asset]
+                    else:
+                        # Newly acquired at the close, with an independent daily Open quote.
+                        opening_price = research_data.execution_prices.get((session, asset))
+                        if opening_price is None:
+                            raise StrategyCalculationError(
+                                f"Missing Open mark for {asset} on {session}"
+                            )
+                        position.last_adjusted_price = Decimal(opening_price.adjusted_open)
             valuation_marks = close_marks if policy else marks
             gross_nav = money(gross_cash + sum_position_values(positions, valuation_marks))
             net_nav = money(net_cash + sum_position_values(positions, valuation_marks))
