@@ -18,6 +18,7 @@ from thesistrace.research_kernel.numeric import (
     ACCOUNTING_CONTEXT,
     MAX_INITIAL_CASH_CNY,
     canonical_decimal,
+    holding_quantity_context,
     require_finite_decimal,
 )
 from thesistrace.research_kernel.serialization import canonical_json_bytes
@@ -1495,8 +1496,8 @@ def execute_order(
         )
     if side == "buy":
         raw_notional = money(Decimal(total_quantity) * execution_price)
-        with accounting_context():
-            added_units = Decimal(total_quantity) / (adjusted_open / raw_open)
+        with holding_quantity_context():
+            added_units = Decimal(total_quantity) * raw_open / adjusted_open
         position = positions.get(instrument_id)
         if position is None:
             positions[instrument_id] = Position(
@@ -1508,20 +1509,23 @@ def execute_order(
                 position.remaining_acquisition_cost_cny + raw_notional + total_cost,
             )
             position.execution_shares += total_quantity
-            position.adjusted_units = money(position.adjusted_units + added_units)
+            with holding_quantity_context():
+                position.adjusted_units += added_units
             position.last_adjusted_price = adjusted_open
         gross_cash = money(gross_cash - raw_notional)
         net_cash = money(net_cash - raw_notional - total_cost)
     else:
         position = positions[instrument_id]
         before_shares = position.execution_shares
-        with accounting_context():
+        with holding_quantity_context():
             if total_quantity == before_shares:
-                removed_units = position.adjusted_units
+                remaining_units = Decimal(0)
             else:
-                removed_units = (
-                    position.adjusted_units * Decimal(total_quantity) / Decimal(before_shares)
+                remaining_units = (
+                    position.adjusted_units * (before_shares - total_quantity) / before_shares
                 )
+            removed_units = position.adjusted_units - remaining_units
+        with accounting_context():
             settlement = removed_units * adjusted_open * execution_factor
         gross_cash = money(gross_cash + settlement)
         net_cash = money(net_cash + settlement - total_cost)
@@ -1534,7 +1538,7 @@ def execute_order(
                     * Decimal(before_shares - total_quantity) / Decimal(before_shares),
                 )
             position.execution_shares -= total_quantity
-            position.adjusted_units = money(position.adjusted_units - removed_units)
+            position.adjusted_units = remaining_units
             position.last_adjusted_price = adjusted_open
     position_after = positions.get(instrument_id)
     units_after = Decimal(0) if position_after is None else position_after.adjusted_units

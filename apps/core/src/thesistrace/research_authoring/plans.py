@@ -46,7 +46,11 @@ from thesistrace.research_contract import (
 )
 from thesistrace.research_definition import RESEARCH_UNIVERSES
 from thesistrace.research_errors import Issue, ResearchOperationError, Span, json_pointer
-from thesistrace.research_kernel.numeric import ACCOUNTING_CONTEXT, MAX_INITIAL_CASH_CNY
+from thesistrace.research_kernel.numeric import (
+    ACCOUNTING_CONTEXT,
+    MAX_INITIAL_CASH_CNY,
+    convert_price_basis,
+)
 from thesistrace.research_kernel.strategy_program_runtime import StrategyValidationUnavailable
 
 _MARKET = ZoneInfo("Asia/Shanghai")
@@ -620,7 +624,7 @@ def _handover(account, holdings, snapshot, run, source_ref, snapshots):
         units = Decimal(row["adjusted_units"])
         if asset in scale_changes:
             old, new = scale_changes[asset]
-            units = units * old / new
+            units = convert_price_basis(units, old, new)
         price = prices[asset]
         value = units * price
         equity += value

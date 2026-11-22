@@ -5,7 +5,7 @@ import math
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
-from decimal import Decimal, localcontext
+from decimal import Decimal
 from fractions import Fraction
 from time import monotonic
 
@@ -31,8 +31,8 @@ from thesistrace.research_kernel.kernel_run import (
     calculation_definition,
 )
 from thesistrace.research_kernel.numeric import (
-    ACCOUNTING_CONTEXT,
     canonical_decimal,
+    convert_price_basis,
     require_current_numeric_contract,
 )
 from thesistrace.research_kernel.serialization import canonical_json_bytes
@@ -1682,26 +1682,27 @@ def _rebase_forward_positions(state, strategy, changes):
         if isinstance(risk, BuiltinRiskModule) and risk.take_profit_tiers:
             modules = state["decision_state"].get("module_states", {})
             cycles = modules.get("risk_management", {}).get("take_profit_cycles", {})
-    with localcontext(ACCOUNTING_CONTEXT):
-        for position in state["positions"]:
-            asset = position["instrument_id"]
-            if asset not in changes:
-                continue
-            old, new = changes[asset]
-            position["adjusted_units"] = canonical_decimal(
-                Decimal(position["adjusted_units"]) * old / new
-            )
-            for key in ("last_adjusted_price", "last_close_adjusted_price"):
-                if position[key] is not None:
-                    position[key] = canonical_decimal(Decimal(position[key]) * new / old)
-            if asset in cycles:
-                cycle = cycles[asset]
-                for key in (
-                    "baseline_adjusted_units",
-                    "executed_reduction_units",
-                    "last_adjusted_units",
-                ):
-                    cycle[key] = canonical_decimal(Decimal(cycle[key]) * old / new)
+    for position in state["positions"]:
+        asset = position["instrument_id"]
+        if asset not in changes:
+            continue
+        old, new = changes[asset]
+        position["adjusted_units"] = canonical_decimal(
+            convert_price_basis(Decimal(position["adjusted_units"]), old, new)
+        )
+        for key in ("last_adjusted_price", "last_close_adjusted_price"):
+            if position[key] is not None:
+                position[key] = canonical_decimal(
+                    convert_price_basis(Decimal(position[key]), new, old)
+                )
+        if asset in cycles:
+            cycle = cycles[asset]
+            for key in (
+                "baseline_adjusted_units",
+                "executed_reduction_units",
+                "last_adjusted_units",
+            ):
+                cycle[key] = canonical_decimal(convert_price_basis(Decimal(cycle[key]), old, new))
 
 
 def rebind_forward_continuation(continuation, run_input, binding, scale_changes):

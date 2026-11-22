@@ -4,7 +4,11 @@ from decimal import Decimal, InvalidOperation, localcontext
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
 
-from thesistrace.research_kernel.numeric import ACCOUNTING_CONTEXT, canonical_decimal
+from thesistrace.research_kernel.numeric import (
+    ACCOUNTING_CONTEXT,
+    canonical_decimal,
+    holding_quantity_context,
+)
 
 
 class TakeProfitCycle(BaseModel):
@@ -101,9 +105,10 @@ def take_profit_decision(*, tiers, account, previous, fills):
             target_units = baseline * (1 - reduction)
             # A cap also prevents a simultaneous ordinary proposal buying back
             # a completed reduction. Existing deeper reductions remain intact.
-            maximum = min(position["execution_shares"], int(
-                target_units * position["execution_shares"] / units,
-            ))
+            with holding_quantity_context():
+                share_cap = baseline * (1 - reduction) * position["execution_shares"] / units
+            # Round the complete ratio to accounting precision before flooring to whole shares.
+            maximum = min(position["execution_shares"], int(+share_cap))
             limits[item] = maximum
             state[item] = cycle
             observations.append({

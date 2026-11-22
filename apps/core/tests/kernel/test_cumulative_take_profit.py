@@ -19,7 +19,7 @@ from thesistrace.research_kernel.strategy import transition_strategy
 from thesistrace.research_series import slice_research_sessions
 
 
-@pytest.mark.parametrize("revised_scale", [False, True])
+@pytest.mark.parametrize("revised_scale", [None, Decimal("2"), Decimal("9.78")])
 def test_take_profit_uses_first_trigger_baseline_for_cumulative_reductions(revised_scale):
     canonical = _canonical(opens={session: {A: "10", B: "10"} for session in SESSIONS})
     _set_alpha_closes(canonical, {SESSIONS[1]: {A: "11"}, SESSIONS[2]: {A: "12"}})
@@ -44,19 +44,7 @@ def test_take_profit_uses_first_trigger_baseline_for_cumulative_reductions(revis
             definition,
             origin_session=SESSIONS[0],
         ).resumable
-        strategy = StrategyRunInput(
-            holdings_count=1,
-            selection_interval=4,
-            initial_cash_cny="10000",
-            modules_json=json.dumps(definition["strategy"]["modules"]).encode(),
-            **definition["costs"],
-        )
-        _rebase_forward_positions(prior, strategy, {A: (Decimal(1), Decimal(2))})
-        for row in canonical["prices"]:
-            if row["instrument_id"] == A:
-                for key in ("close_adj", "open_adj"):
-                    row[key] = str(Decimal(row[key]) * 2)
-        data = aligned_market_data(canonical, universe="manual")
+        data = _switch_price_scale(canonical, definition, prior, revised_scale)
     result = transition_strategy(
         data, matrix, definition, origin_session=SESSIONS[0], continuation=prior
     )
@@ -69,6 +57,93 @@ def test_take_profit_uses_first_trigger_baseline_for_cumulative_reductions(revis
     assert position["execution_shares"] == 400
     assert Decimal(position["remaining_acquisition_cost_cny"]) == 4000
     assert Decimal(result.finalized["daily"][-1]["net_cash"]) == 6000
+
+
+@pytest.mark.parametrize(
+    ("scale", "close", "stop", "expected_sell"),
+    [
+        ("9.78", "11", False, 300),
+        ("9.95", "10.9999", False, 0),
+        ("7", "11", False, 300),
+        ("3", "11", False, 300),
+        ("2.8", "9", True, 1000),
+        ("2.8", "9.0001", True, 0),
+    ],
+)
+def test_scale_conversion_keeps_risk_trigger_and_share_limit(scale, close, stop, expected_sell):
+    risk = (
+        {"stop_loss_threshold": 0.1}
+        if stop
+        else {"take_profit_tiers": [{"profit_threshold": 0.1, "cumulative_reduction": 0.3}]}
+    )
+    destination, matrix, definition, prefix = _held_lot(
+        Decimal(scale), {SESSIONS[2]: {A: close}}, risk
+    )
+    decision = transition_strategy(
+        slice_research_sessions(destination, SESSIONS[:3]),
+        matrix,
+        definition,
+        origin_session=SESSIONS[0],
+        continuation=prefix,
+    )
+    pending = decision.resumable["pending_target"]
+    if expected_sell:
+        assert pending["position_limits"][A] == 1000 - expected_sell
+    else:
+        assert pending is None
+    result = transition_strategy(
+        destination, matrix, definition, origin_session=SESSIONS[0], continuation=decision.resumable
+    ).finalized
+    assert (
+        sum(fill["quantity"] for fill in result["fills"] if fill["side"] == "sell") == expected_sell
+    )
+
+
+@pytest.mark.parametrize("scale", [Decimal("3"), Decimal("13.33333333")])
+def test_rebased_lot_after_partial_sale_still_reaches_the_second_tier(scale):
+    tiers = [
+        {"profit_threshold": 0.1, "cumulative_reduction": 0.3},
+        {"profit_threshold": 0.2, "cumulative_reduction": 0.6},
+    ]
+    destination, matrix, definition, prefix = _held_lot(
+        scale, {SESSIONS[2]: {A: "11"}, SESSIONS[3]: {A: "12"}}, {"take_profit_tiers": tiers}
+    )
+    decision = transition_strategy(
+        destination, matrix, definition, origin_session=SESSIONS[0], continuation=prefix
+    )
+    assert decision.resumable["positions"][0]["execution_shares"] == 700
+    assert decision.resumable["pending_target"]["position_limits"][A] == 400
+
+
+def _held_lot(scale, closes, risk):
+    canonical = _canonical(opens={s: {A: "10", B: "10"} for s in SESSIONS})
+    _set_alpha_closes(canonical, closes)
+    definition = _definition(selection_interval=4)
+    definition["strategy"]["initial_cash_cny"] = "10000"
+    definition["costs"] = dict.fromkeys(definition["costs"], "0")
+    definition["strategy"]["modules"]["risk_management"] = {"kind": "builtin_risk/v1", **risk}
+    data = aligned_market_data(canonical, universe="manual")
+    matrix = _alpha_matrix({s: ((A, 2), (B, 1)) for s in SESSIONS})
+    prefix = transition_strategy(
+        slice_research_sessions(data, SESSIONS[:2]), matrix, definition, origin_session=SESSIONS[0]
+    ).resumable
+    return _switch_price_scale(canonical, definition, prefix, scale), matrix, definition, prefix
+
+
+def _switch_price_scale(canonical, definition, prefix, scale):
+    strategy = StrategyRunInput(
+        holdings_count=1,
+        selection_interval=4,
+        initial_cash_cny="10000",
+        modules_json=json.dumps(definition["strategy"]["modules"]).encode(),
+        **definition["costs"],
+    )
+    _rebase_forward_positions(prefix, strategy, {A: (Decimal(1), scale)})
+    for row in canonical["prices"]:
+        if row["instrument_id"] == A:
+            for key in ("open_adj", "close_adj"):
+                row[key] = str(Decimal(row[key]) * scale)
+    return aligned_market_data(canonical, universe="manual")
 
 
 def test_take_profit_rejects_non_increasing_tiers_at_the_offending_field():

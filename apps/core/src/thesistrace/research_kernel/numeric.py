@@ -49,6 +49,19 @@ def accounting_divide(left: Decimal, right: Decimal) -> Decimal:
     return require_finite_decimal(result)
 
 
+def holding_quantity_context():
+    # Keep guard digits on quantities until they are multiplied by a price or converted
+    # into whole shares. Monetary results still round in the accounting context.
+    context = ACCOUNTING_CONTEXT.copy()
+    context.prec *= 2
+    return localcontext(context)
+
+
+def convert_price_basis(value: Decimal, numerator: Decimal, denominator: Decimal) -> Decimal:
+    with holding_quantity_context():
+        return value * numerator / denominator
+
+
 def canonical_integer(value: int) -> str:
     if isinstance(value, bool) or not isinstance(value, int):
         raise NumericContractError("canonical integer requires an exact integer")
