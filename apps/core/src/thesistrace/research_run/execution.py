@@ -68,6 +68,10 @@ class ResearchExecutionResourceExhausted(ResearchExecutionError):
     pass
 
 
+class ResearchExecutionMemoryExceeded(ResearchExecutionResourceExhausted):
+    """The footprint exceeded the declared tracking or research worker memory."""
+
+
 @dataclass(frozen=True)
 class ResearchExecutionRequest:
     run_id: str
@@ -850,10 +854,12 @@ def _read_message(
     except ChildTransportCancelled as error:
         raise ResearchExecutionCancelled("Research execution was cancelled") from error
     except ChildTransportCgroupOom as error:
-        raise ResearchExecutionResourceExhausted(
+        raise ResearchExecutionMemoryExceeded(
             "Research execution child exceeded its cgroup memory limit"
         ) from error
-    except (ChildTransportEventBudgetExceeded, ChildTransportMemoryBudgetExceeded) as error:
+    except ChildTransportMemoryBudgetExceeded as error:
+        raise ResearchExecutionMemoryExceeded(str(error)) from error
+    except ChildTransportEventBudgetExceeded as error:
         raise ResearchExecutionResourceExhausted(str(error)) from error
     except ChildTransportError as error:
         raise ResearchExecutionError(str(error)) from error
@@ -903,7 +909,7 @@ def _chunk_from_response(
     if set(chunk) - {"factor_samples"} != required:
         raise ResearchExecutionError("Research execution child returned an invalid Chunk")
     if _peak_rss_bytes(response) > execution_memory_bytes:
-        raise ResearchExecutionResourceExhausted(
+        raise ResearchExecutionMemoryExceeded(
             "Research execution child exceeded its execution memory budget"
         )
     return chunk

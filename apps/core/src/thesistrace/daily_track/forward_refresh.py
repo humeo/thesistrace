@@ -72,7 +72,7 @@ def _ready_sessions(track, snapshot, now):
         }
     }
     observations = sorted({f for phase in phases for f in phase["fields"]})
-    signal_fields = {f for phase in phases if phase["stage"] == "signal" for f in phase["fields"]}
+    field_lookbacks = track["origin"]["field_lookbacks"]
     ready = []
 
     def missing(day, field):
@@ -88,7 +88,7 @@ def _ready_sessions(track, snapshot, now):
         if day not in actual:
             return missing(day, "close")
         for field in observations:
-            if index < begin and field not in signal_fields:
+            if index < begin - field_lookbacks.get(field, 0):
                 continue
             field_id, family = fields[field]
             coverage = snapshot.family_coverage.get(family)

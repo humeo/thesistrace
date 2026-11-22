@@ -112,3 +112,44 @@ async def _registration(rest, settings, days, tmp_path):
         assert rest.post("/api/forward-tests", json=snapshot_start).status_code == 422
         current = rest.get("/api/forward-tests/" + tid).json()
         assert current["result_ref"] is None and "plan" not in current
+
+
+def test_only_formula_inputs_require_warmup_history():
+    from datetime import date
+    from types import SimpleNamespace
+
+    from thesistrace.daily_track.forward_refresh import _ready_sessions
+    from thesistrace.data.models import DatasetCoverage
+
+    days = tuple(date(2025, 9, day) for day in (16, 17, 18))
+    snapshot = SimpleNamespace(
+        data_through_session=days[-1],
+        research_sessions=days,
+        family_coverage={
+            "equity.eod_price": DatasetCoverage(start=days[0], end=days[-1]),
+            "equity.industry_membership": DatasetCoverage(start=days[-1], end=days[-1]),
+        },
+        available_field_ids={"price.close.adjusted"},
+        family_gap_ranges={},
+        family_published_through={},
+        available_universe_sessions=lambda universe, sessions: sessions,
+    )
+    origin = {
+        "warmup_sessions": 2,
+        "field_lookbacks": {"close": 2},
+        "dependencies": [
+            {"stage": "signal", "fields": ["close", "industry_membership"], "rule_refs": ["top300"]}
+        ],
+    }
+    track = {"origin": origin, "first_session": days[-1], "decision_through": None}
+    now = datetime.fromisoformat("2025-09-18T16:00:00+08:00")
+    assert _ready_sessions(track, snapshot, now) == ([days[-1]], None)
+    origin["field_lookbacks"]["industry_membership"] = 2
+    days_ready, gap = _ready_sessions(track, snapshot, now)
+    assert not days_ready and gap["missing_input"] == {
+        "session": "2025-09-16",
+        "catalog_id": "industry_membership",
+    }
+    del origin["field_lookbacks"]["industry_membership"]
+    snapshot.available_universe_sessions = lambda universe, sessions: sessions - {"2025-09-18"}
+    assert _ready_sessions(track, snapshot, now)[1]["missing_input"]["catalog_id"] == "top300"

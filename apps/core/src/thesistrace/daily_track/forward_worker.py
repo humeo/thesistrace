@@ -15,6 +15,7 @@ from thesistrace.research_run.evidence import ResultEvidence
 from thesistrace.research_run.execution import (
     ResearchExecutionCancelled,
     ResearchExecutionError,
+    ResearchExecutionMemoryExceeded,
     ResearchExecutionRequest,
     ResearchExecutionResourceExhausted,
     SupervisedResearchExecutor,
@@ -135,14 +136,19 @@ class ForwardWorker:
                             return True
                         if current["status"] == "stopping":
                             self._cancel(tx, current, row)
-                        elif isinstance(error, TrackingCapacity):
+                        elif isinstance(error, (TrackingCapacity, ResearchExecutionMemoryExceeded)):
+                            # An observed OOM proves the prior capacity was insufficient.
+                            # A larger worker may try again after a new manual refresh.
+                            required = (
+                                error.required
+                                if isinstance(error, TrackingCapacity)
+                                else capacity + 1
+                            )
                             tx.execute(
                                 "UPDATE daily_tracks.session_progressions SET "
                                 "provenance=provenance || %s WHERE id=%s",
                                 (
-                                    Jsonb(
-                                        {"capacity_ready": False, "required_bytes": error.required}
-                                    ),
+                                    Jsonb({"capacity_ready": False, "required_bytes": required}),
                                     job["id"],
                                 ),
                             )

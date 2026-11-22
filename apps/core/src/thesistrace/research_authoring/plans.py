@@ -116,6 +116,7 @@ class CompiledResearch:
     observation: dict | None = None
     program_input: dict | None = None
     starting_portfolio: dict | None = None
+    field_lookbacks: dict | None = None
 
 
 class PlanProblem(ValueError):
@@ -375,11 +376,19 @@ class ResearchPlans:
         fields = set()
         universes = set()
         warmup = 0
+        field_lookbacks = {}
         for name, parent, key, path in signal_locations(task):
             signal = self._resolve(actor, "signal", parent[key], tx)
             requirements = _check_formula(signal, path, snapshot, run.get("period"))
             warmup = max(warmup, requirements.effective_lookback)
-            fields.update(requirements.field_bindings.values())
+            signal_fields = set(requirements.field_bindings.values())
+            if requirements.require_industry:
+                signal_fields.add("industry_membership")
+            for field in signal_fields:
+                field_lookbacks[field] = max(
+                    field_lookbacks.get(field, 0), requirements.effective_lookback
+                )
+            fields.update(signal_fields)
             universe = signal["universe_ref"]
             universes.add(universe)
             if requirements.require_industry or signal["neutralization"] == "industry":
@@ -428,8 +437,15 @@ class ResearchPlans:
             estimate=estimate,
         )
         return CompiledResearch(
-            PlanValidation(preview), plan, context, resolved, snapshot, observation, program_input,
+            PlanValidation(preview),
+            plan,
+            context,
+            resolved,
+            snapshot,
+            observation,
+            program_input,
             starting_portfolio,
+            field_lookbacks,
         )
 
     @staticmethod

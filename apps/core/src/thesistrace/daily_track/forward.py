@@ -136,6 +136,11 @@ class ForwardTests:
         actor.require(ResearchScope.TRACKING_EXECUTE)
 
         def register(tx):
+            owner = actor.researcher_id
+            tx.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                (f"daily_tracks.activation.capacity:{owner}",),
+            )
             compilation = self.plans.compile(
                 actor,
                 PlanRequest(
@@ -156,11 +161,6 @@ class ForwardTests:
                     path=preview.issues[0].path,
                     issues=preview.issues,
                 )
-            owner = actor.researcher_id
-            tx.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-                (f"daily_tracks.activation.capacity:{owner}",),
-            )
             try:
                 limit = self.quota_policy(owner).active_daily_track_limit
             except QuotaPolicyUnavailable as error:
@@ -190,6 +190,7 @@ class ForwardTests:
                 "evidence_policy": evidence_policy(plan["task"], {}),
                 "dependencies": [v.model_dump(mode="json") for v in preview.dependencies],
                 "warmup_sessions": preview.warmup_sessions,
+                "field_lookbacks": compilation.field_lookbacks,
             }
             origin["evidence_policy"]["tables"].append(
                 {"table": "input_versions", "retention_days": None, "renewable": False}
