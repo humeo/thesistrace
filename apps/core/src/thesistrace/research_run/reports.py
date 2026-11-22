@@ -6,7 +6,6 @@ import json
 from datetime import date
 from heapq import merge
 from itertools import groupby
-from uuid import UUID
 
 from psycopg import OperationalError
 from psycopg_pool import PoolTimeout
@@ -14,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, RootModel, model_validator
 
 from thesistrace._paging import CollectionPagination, InvalidPageCursor, PageCapacityError
 from thesistrace.publication import Publication, PublicationUnavailableError, PublishedRef
+from thesistrace.research_access import ResearchActor, ResearchScope
 from thesistrace.research_contract import validate_tool_input
 from thesistrace.research_errors import ResearchOperationError, ResourceId
 from thesistrace.research_run.factor_result import read_factor_daily_page
@@ -167,9 +167,9 @@ class ResearchResults:
         self._publication = publication
         self._pages = pages
 
-    def read(self, owner: UUID, query: ResultQuery, *, history_read: bool) -> ResultRead:
+    def read(self, actor: ResearchActor, query: ResultQuery) -> ResultRead:
         try:
-            return self._read(owner, query, history_read)
+            return self._read(actor, query)
         except (OperationalError, PoolTimeout, PublicationUnavailableError) as error:
             raise ResearchOperationError(
                 "TEMPORARILY_UNAVAILABLE", "Result storage is unavailable"
@@ -183,12 +183,12 @@ class ResearchResults:
                 "ROW_TOO_LARGE", "A result row exceeds the page budget"
             ) from error
 
-    def _read(self, owner, query, history_read):
+    def _read(self, actor: ResearchActor, query: ResultQuery):
+        owner = actor.researcher_id
         record = self._runs.published_experiment(owner, query.result_ref)
         if record is None:
             raise ResearchOperationError("NOT_FOUND", "Published result was not found")
-        if not history_read:
-            raise ResearchOperationError("FORBIDDEN", "Historical result access is required")
+        actor.require(ResearchScope.RESEARCH_READ)
         frozen = FrozenResearchPlan.model_validate(record["immutable_input"]["research_plan"])
         ref = PublishedRef(
             manifest_sha256=query.result_ref,

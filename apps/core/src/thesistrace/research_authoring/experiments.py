@@ -6,20 +6,21 @@ from dataclasses import replace
 from datetime import datetime
 from hashlib import sha256
 from typing import Literal
-from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from psycopg import OperationalError
 from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from thesistrace.publication.serialization import canonical_json_bytes
+from thesistrace.research_access import ResearchActor, ResearchScope
 from thesistrace.research_authoring.plans import (
     CompleteValidation,
     PlanRequest,
     ResearchPlans,
     definition_ref,
 )
-from thesistrace.research_contract import validate_tool_input
+from thesistrace.research_contract import canonical_json_numbers, validate_tool_input
 from thesistrace.research_errors import BusinessError, Issue, ResearchOperationError, ResourceId
 from thesistrace.research_folder.service import DEFAULT_FOLDER_ID
 from thesistrace.research_run.models import (
@@ -27,6 +28,7 @@ from thesistrace.research_run.models import (
     FrozenResearchPlan,
     ResearchRunAdmissionRejectedOutcome,
     ResearchRunStatus,
+    research_run_retry_after_seconds,
 )
 from thesistrace.research_run.service import (
     ResearchRunAdmissionConflict,
@@ -68,6 +70,18 @@ class ExperimentReceipt(BaseModel):
     signals: dict[str, str]
     poll_after_ms: int
     evidence_policy: dict
+
+    @classmethod
+    def from_frozen(cls, run_id, request_id, frozen: FrozenResearchPlan, replayed: bool):
+        return cls(
+            request_id=request_id,
+            replayed=replayed,
+            experiment_id=run_id,
+            plan_ref=frozen.plan_ref,
+            signals=frozen.signals,
+            poll_after_ms=research_run_retry_after_seconds("queued") * 1000,
+            evidence_policy=frozen.evidence_policy,
+        )
 
 
 class ExperimentDetail(BaseModel):
@@ -144,14 +158,65 @@ def _factor_metrics(frozen: FrozenResearchPlan, keys: dict) -> list[dict]:
     return metrics[:64]
 
 
+def _request_fingerprint(command: ExperimentCommand) -> str:
+    # Normalize the caller's intent without consulting a live snapshot or source experiment.
+    intent = canonical_json_numbers(command.model_dump(mode="json", exclude={"request_id"}))
+    run = intent["run"]
+    period = run["period"]
+    zone = ZoneInfo("Asia/Shanghai")
+    cutoff = period.get("observe_through")
+    if cutoff is None:
+        cutoff = period["decision_to"] + "T15:00:00+08:00"
+    period["observe_through"] = datetime.fromisoformat(cutoff).astimezone(zone).isoformat()
+    if "initial_state" not in run:
+        run.setdefault("evidence_level", "standard")
+    task = intent["plan"].get("task", {})
+    if task.get("kind") == "factor_evaluation":
+        task["label"]["holding_sessions"].sort()
+        task["metrics"].sort()
+    return sha256(canonical_json_bytes(intent)).hexdigest()
+
+
+def _refuse_admission(outcome: ResearchRunAdmissionRejectedOutcome):
+    reason = outcome.issues[0]
+    if reason.code == "FOLDER_NOT_FOUND":
+        raise ResearchOperationError("NOT_FOUND", "Folder was not found", path="/folder_id")
+    if reason.code == "DAILY_RUN_QUOTA_EXCEEDED":
+        raise ResearchOperationError("QUOTA_EXCEEDED", reason.message)
+    issue = Issue(code=reason.code, path="/run", message=reason.message)
+    raise ResearchOperationError("INVALID_PLAN", reason.message, path=issue.path, issues=[issue])
+
+
 class ResearchExperiments:
     def __init__(self, runs: ResearchRunService, plans: ResearchPlans):
         self._runs = runs
         self._plans = plans
 
-    def submit(self, owner: UUID, command: ExperimentCommand) -> ExperimentReceipt:
+    def submit(self, actor: ResearchActor, command: ExperimentCommand) -> ExperimentReceipt:
+        actor.require(ResearchScope.RESEARCH_EXECUTE)
+        owner = actor.researcher_id
+        fingerprint = _request_fingerprint(command)
+        try:
+            previous = self._runs.experiment_receipt(owner, command.request_id, fingerprint)
+        except ResearchRunAdmissionConflict as error:
+            raise ResearchOperationError(
+                "IDEMPOTENCY_CONFLICT", "Request identifies another experiment", path="/request_id"
+            ) from error
+        except (OperationalError, PoolTimeout) as error:
+            raise ResearchOperationError(
+                "TEMPORARILY_UNAVAILABLE", "Experiment receipt is unavailable"
+            ) from error
+        if previous is not None:
+            if previous["outcome"]["outcome"] == "rejected":
+                _refuse_admission(
+                    ResearchRunAdmissionRejectedOutcome.model_validate(
+                        {**previous["outcome"], "replayed": True}
+                    )
+                )
+            stored = FrozenResearchPlan.model_validate(previous["immutable_input"]["research_plan"])
+            return ExperimentReceipt.from_frozen(previous["id"], command.request_id, stored, True)
         compilation = self._plans.compile(
-            owner,
+            actor,
             PlanRequest(
                 plan=command.plan,
                 context={"mode": "historical", "run": command.run},
@@ -203,14 +268,6 @@ class ResearchExperiments:
             folder_id=command.folder_id,
             hypothesis=command.hypothesis,
         )
-        intent = {
-            "compile_hash": preview.compile_hash,
-            "folder_id": executable.folder_id,
-            "name": executable.name,
-            "hypothesis": command.hypothesis,
-            "derived_from": command.derived_from,
-        }
-        fingerprint = sha256(canonical_json_bytes(intent)).hexdigest()
 
         def prepare():
             if command.derived_from:
@@ -224,6 +281,7 @@ class ResearchExperiments:
                     is None
                 ):
                     raise ResearchOperationError("NOT_FOUND", "The research origin was not found")
+                actor.require(ResearchScope.RESEARCH_READ)
             prepared = self._runs.prepare_child_admission(
                 owner, executable, dataset=compilation.snapshot
             )
@@ -250,34 +308,21 @@ class ResearchExperiments:
                 "TEMPORARILY_UNAVAILABLE", "Experiment admission is unavailable"
             ) from error
         if isinstance(outcome, ResearchRunAdmissionRejectedOutcome):
-            reason = outcome.issues[0]
-            if reason.code == "FOLDER_NOT_FOUND":
-                raise ResearchOperationError("NOT_FOUND", "Folder was not found", path="/folder_id")
-            if reason.code == "DAILY_RUN_QUOTA_EXCEEDED":
-                raise ResearchOperationError("QUOTA_EXCEEDED", reason.message)
-            issue = Issue(code=reason.code, path="/run", message=reason.message)
-            raise ResearchOperationError(
-                "INVALID_PLAN", reason.message, path=issue.path, issues=[issue]
-            )
-        return ExperimentReceipt(
-            request_id=command.request_id,
-            replayed=outcome.replayed,
-            experiment_id=outcome.run.id,
-            plan_ref=frozen.plan_ref,
-            signals=frozen.signals,
-            poll_after_ms=outcome.retry_after_seconds * 1000,
-            evidence_policy=frozen.evidence_policy,
+            _refuse_admission(outcome)
+        return ExperimentReceipt.from_frozen(
+            outcome.run.id, command.request_id, frozen, outcome.replayed
         )
 
-    def get(self, owner: UUID, query: ExperimentQuery) -> ExperimentDetail:
+    def get(self, actor: ResearchActor, query: ExperimentQuery) -> ExperimentDetail:
         try:
-            row = self._runs.experiment_row(owner, query.id)
+            row = self._runs.experiment_row(actor.researcher_id, query.id)
         except (OperationalError, PoolTimeout) as error:
             raise ResearchOperationError(
                 "TEMPORARILY_UNAVAILABLE", "Experiment details are unavailable"
             ) from error
         if row is None:
             raise ResearchOperationError("NOT_FOUND", "Experiment was not found")
+        actor.require(ResearchScope.RESEARCH_READ)
         immutable = row["immutable_input"]
         frozen = FrozenResearchPlan.model_validate(immutable["research_plan"])
         state = row["status"]

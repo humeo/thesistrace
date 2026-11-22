@@ -88,6 +88,7 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
         "_http_body": set(),
         "_memory": set(),
         "research_contract": set(),
+        "research_access": {"research_errors"},
         "research_errors": set(),
         "_postgres": set(),
         "_paging": set(),
@@ -135,6 +136,7 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
         "research_run": {
             "research_contract",
             "research_errors",
+            "research_access",
             "research_definition",
             "daily_holding_evidence",
             "daily_holding_queries",
@@ -173,6 +175,7 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
             "research_folder",
             "research_contract",
             "research_errors",
+            "research_access",
             "_paging",
             "data",
             "publication",
@@ -184,6 +187,7 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
         },
         "research_agent": {
             "research_errors",
+            "research_access",
             "research_contract",
             "_http_body",
             "_paging",
@@ -202,6 +206,7 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
         "entrypoints": {
             "research_contract",
             "research_errors",
+            "research_access",
             "_http_body",
             "daily_holding_queries",
             "strategy_event_wire",

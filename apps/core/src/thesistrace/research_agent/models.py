@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from enum import StrEnum
 from typing import Annotated, Literal
-from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -11,6 +10,7 @@ from thesistrace.alpha_language.models import (
     FormulaContext,
 )
 from thesistrace.data.models import DataOverview
+from thesistrace.research_access import ResearchActor, ResearchScope
 from thesistrace.research_authoring.models import ResearchAuthoringConstraints
 from thesistrace.research_authoring.reference_models import AuthoringGuide
 from thesistrace.research_batch.models import (
@@ -29,14 +29,8 @@ from thesistrace.research_run.models import (
     ResearchSpec,
 )
 
-
-class ResearchAgentScope(StrEnum):
-    RESEARCH_READ = "research:read"
-    RESEARCH_EXECUTE = "research:execute"
-    RESEARCH_CANCEL = "research:cancel"
-    TRACKING_READ = "tracking:read"
-    TRACKING_EXECUTE = "tracking:execute"
-    TRACKING_STOP = "tracking:stop"
+ResearchAgentAuthority = ResearchActor
+ResearchAgentScope = ResearchScope
 
 
 class ResearchAgentErrorCode(StrEnum):
@@ -125,17 +119,6 @@ class ResearchAgentToolError(BaseModel):
         if self.retry_after_seconds is not None and not self.retryable:
             raise ValueError("Permanent Research Agent errors cannot have a retry delay")
         return self
-
-
-class ResearchAgentAuthority(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-    subject: Annotated[str, Field(min_length=1, max_length=200)]
-    researcher_id: UUID
-    scopes: frozenset[ResearchAgentScope]
-
-    def permits(self, scope: ResearchAgentScope) -> bool:
-        return scope in self.scopes
 
 
 class ResearchContextFolders(BaseModel):

@@ -55,10 +55,30 @@ def validate_tool_input(name: str, arguments: object) -> None:
     """Validate the JSON as transmitted, before Python coerces numbers or inserts defaults."""
     error = next(input_validator(name).iter_errors(arguments), None)
     if error is not None:
+        location = list(error.absolute_path)
+        if error.validator == "required" and isinstance(error.instance, dict):
+            location.append(next(key for key in error.validator_value if key not in error.instance))
         raise ValidationError.from_exception_data(name, [{
-            "type": "value_error", "loc": tuple(error.absolute_path), "input": None,
+            "type": "value_error", "loc": tuple(location), "input": None,
             "ctx": {"error": ValueError("Input does not satisfy the research contract")},
         }])
+
+@cache
+def input_field_names(tool: str) -> frozenset[str]:
+    fields = set()
+
+    def collect(node):
+        if isinstance(node, dict):
+            fields.update(node.get("properties", {}))
+            for value in node.values():
+                collect(value)
+        elif isinstance(node, list):
+            for value in node:
+                collect(value)
+
+    collect(tool_schema(tool, "inputSchema"))
+    return frozenset(fields)
+
 
 @cache
 def partial_definition_validator(name: str) -> Draft202012Validator:

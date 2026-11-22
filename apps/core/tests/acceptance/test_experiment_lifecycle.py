@@ -157,6 +157,19 @@ async def _exercise_experiments(rest, settings, sessions, tmp_path):
             f"/api/results/{ref}/tables/factor_daily_stats", params={"select": "unknown"}
         )
         assert miss.status_code == 422 and miss.json()["error"]["code"] == "INVALID_INPUT"
+        stale = {**arguments, "run": {**arguments["run"], "data_ref": "no-longer-present"}}
+        assert submit(stale, 409)["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+        wrong_view = rest.get(f"/api/experiments/{id}", params={"include_plans": True})
+        assert wrong_view.status_code == 422
+        assert (await call("get_experiment", {"id": id, "include_plans": True}))["error"][
+            "code"
+        ] == "INVALID_INPUT"
+        with pytest.MonkeyPatch.context() as patch:
+            from thesistrace.data.admission import DatasetAdmissionService
+
+            patch.setattr(DatasetAdmissionService, "resolve", lambda self, ref: None)
+            assert submit(arguments) == {**first, "replayed": True}
+        await _restricted_reads(rest, settings, id, ref)
         assert submit(arguments) == {**first, "replayed": True}
         second_args = {
             **arguments,
@@ -268,3 +281,50 @@ def test_concurrent_submission_and_worker_loss_before_result_commit(tmp_path):
                 )
     finally:
         drop_product_schemas(settings)
+
+
+async def _restricted_reads(rest, settings, id, ref):
+    from uuid import uuid4
+
+    from core_runtime import TEST_RESEARCHER
+    from test_core_research_agent_mcp_http import _app, _DeterministicOAuthIssuer
+    from test_core_research_agent_mcp_http import _mcp_client as http_mcp
+
+    from thesistrace.entrypoints.http import research_session_actor
+    from thesistrace.research_access import ResearchActor, ResearchScope
+
+    grant = frozenset({ResearchScope.TRACKING_READ})
+    delegate = ResearchActor(
+        subject="test", researcher_id=TEST_RESEARCHER.researcher_id, scopes=grant
+    )
+    issuer = _DeterministicOAuthIssuer()
+    app = _app(settings, issuer)
+    token = issuer.issue(scopes=(ResearchScope.TRACKING_READ.value,))
+    rest.app.dependency_overrides[research_session_actor] = lambda: delegate
+    try:
+        async with app.router.lifespan_context(app), http_mcp(app, token) as client:
+            for op, args, path in (
+                ("get_experiment", {"id": id}, f"/api/experiments/{id}"),
+                ("read_result", {"result_ref": ref}, f"/api/results/{ref}"),
+            ):
+                denied = rest.get(path)
+                response = await client.call_tool(op, args)
+                assert (denied.status_code, denied.json()["error"]["code"]) == (403, "FORBIDDEN")
+                assert (
+                    response.is_error
+                    and response.structured_content["error"]["code"] == "FORBIDDEN"
+                )
+                absent = str(uuid4())
+                hidden = rest.get(path.rsplit("/", 1)[0] + "/" + absent)
+                response = await client.call_tool(op, dict.fromkeys(args, absent))
+                assert (hidden.status_code, hidden.json()["error"]["code"]) == (404, "NOT_FOUND")
+                assert (
+                    response.is_error
+                    and response.structured_content["error"]["code"] == "NOT_FOUND"
+                )
+        foreign = delegate.model_copy(update={"researcher_id": uuid4()})
+        rest.app.dependency_overrides[research_session_actor] = lambda: foreign
+        assert rest.get(f"/api/experiments/{id}").status_code == 404
+        assert rest.get(f"/api/results/{ref}").status_code == 404
+    finally:
+        rest.app.dependency_overrides.pop(research_session_actor)

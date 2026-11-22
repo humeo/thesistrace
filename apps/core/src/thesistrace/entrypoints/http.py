@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
@@ -90,6 +90,7 @@ from thesistrace.operational_events import (
     emit_operational_event,
     sanitized_exception_context,
 )
+from thesistrace.research_access import ResearchActor, ResearchScope
 from thesistrace.research_agent import (
     ResearchAgentHTTPConfiguration,
     ResearchAgentModules,
@@ -121,6 +122,7 @@ from thesistrace.research_batch import (
     ResearchBatchList,
     ResearchBatchTemporarilyUnavailable,
 )
+from thesistrace.research_contract import input_field_names
 from thesistrace.research_errors import (
     ErrorResponse,
     ResearchOperationError,
@@ -313,6 +315,13 @@ class DataRefreshActionReceipt(BaseModel):
     kind: DataRefreshKind
     observation_through_session: str | None
     status: Literal["accepted", "cancelled"]
+
+
+def research_session_actor(request: Request) -> ResearchActor:
+    return ResearchActor.owner(_researcher_id(request))
+
+
+SessionActor = Annotated[ResearchActor, Depends(research_session_actor)]
 
 
 def create_app(
@@ -549,23 +558,22 @@ def create_app(
         request: Request,
         error: RequestValidationError,
     ):
-        if request.url.path in {
-            "/api/catalog/entries", "/api/research-plans/validate", "/api/experiments",
-        }:
-            part = error.errors()[0]["loc"][1:]
-            known_fields = {*CatalogQuery.model_fields, "plan", "context", "run", "task"}
-            path = json_pointer([key if key in known_fields else "*" for key in part])
+        research_tools = {
+            "/api/catalog/entries": "lookup_catalog",
+            "/api/research-plans/validate": "validate_plan",
+            "/api/experiments": "run_experiment",
+        }
+        tool = research_tools.get(request.url.path)
+        if request.url.path.startswith("/api/experiments/"):
+            tool = "cancel_experiment" if request.method == "POST" else "get_experiment"
+        if request.url.path.startswith("/api/results/"):
+            tool = "read_result"
+        if tool:
+            known = input_field_names(tool) | {"ref"}
+            parts = error.errors()[0]["loc"][1:]
+            path = json_pointer([p if isinstance(p, int) or p in known else "*" for p in parts])
             return JSONResponse(status_code=422, content=ErrorResponse.from_code(
                 "INVALID_INPUT", "Research request is invalid", path=path,
-            ).model_dump(mode="json"))
-        if request.url.path.startswith(("/api/experiments/", "/api/results/")):
-            first = error.errors()[0]
-            location = tuple(first["loc"][1:])
-            path = json_pointer([
-                part if part in {"id", "request_id"} else "*" for part in location
-            ])
-            return JSONResponse(status_code=422, content=ErrorResponse.from_code(
-                "INVALID_INPUT", "Experiment input is invalid", path=path,
             ).model_dump(mode="json"))
         if request.url.path in {
             "/api/operator/data/refreshes/dataset",
@@ -603,31 +611,34 @@ def create_app(
 
     @app.post("/api/research-plans/validate", response_model=PlanValidation,
               responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 503)})
-    def validate_plan(request: Request, command: PlanRequest):
-        return _runtime(request).plans.compile(_researcher_id(request), command).preview
+    def validate_plan(request: Request, command: PlanRequest, actor: SessionActor):
+        actor.require(ResearchScope.RESEARCH_READ)
+        return _runtime(request).plans.compile(actor, command).preview
 
     @app.post("/api/experiments", response_model=ExperimentReceipt, status_code=202,
               responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 429, 503)})
-    def run_experiment(request: Request, command: ExperimentCommand):
-        return _runtime(request).experiments.submit(_researcher_id(request), command)
+    def run_experiment(request: Request, command: ExperimentCommand, actor: SessionActor):
+        return _runtime(request).experiments.submit(actor, command)
 
     @app.get("/api/experiments/{id}", response_model=ExperimentDetail,
              responses={code: {"model": ErrorResponse} for code in (403, 404, 422, 503)})
-    def get_experiment(request: Request, id: ResourceId, include_plan: bool = False):
+    def get_experiment(request: Request, id: ResourceId, actor: SessionActor,
+                       include_plan: bool = False):
+        if set(request.query_params) - {"include_plan"}:
+            raise ResearchOperationError("INVALID_INPUT", "Unknown experiment query parameter")
         query = ExperimentQuery(id=id, include_plan=include_plan)
-        return _runtime(request).experiments.get(_researcher_id(request), query)
+        return _runtime(request).experiments.get(actor, query)
 
     @app.get("/api/results/{ref}", response_model=ResultRead,
              responses={code: {"model": ErrorResponse} for code in (403, 404, 422, 503)})
-    def result_manifest(request: Request, ref: ResourceId):
+    def result_manifest(request: Request, ref: ResourceId, actor: SessionActor):
         if request.query_params:
             raise ResearchOperationError("INVALID_INPUT", "Select a result table to query rows")
-        return _runtime(request).results.read(_researcher_id(request), ResultQuery(result_ref=ref),
-                                              history_read=True)
+        return _runtime(request).results.read(actor, ResultQuery(result_ref=ref))
 
     @app.get("/api/results/{ref}/tables/{table}", response_model=ResultRead,
              responses={code: {"model": ErrorResponse} for code in (403, 404, 413, 422, 503)})
-    def result_table(request: Request, ref: ResourceId, table: str,
+    def result_table(request: Request, ref: ResourceId, table: str, actor: SessionActor,
                      select: Annotated[list[str] | None, Query()] = None,
                      where: Annotated[str | None, Query(description="JSON filter")] = None,
                      limit: int = 20, cursor: str | None = None):
@@ -649,7 +660,7 @@ def create_app(
             })
         except ValidationError as error:
             raise ResearchOperationError("INVALID_INPUT", "Invalid result table query") from error
-        return _runtime(request).results.read(_researcher_id(request), query, history_read=True)
+        return _runtime(request).results.read(actor, query)
 
     install_alpha_http(app)
 

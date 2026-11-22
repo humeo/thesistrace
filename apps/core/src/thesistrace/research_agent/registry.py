@@ -895,7 +895,7 @@ class ResearchAgentCapabilityRegistry:
                     tool_name=capability.name,
                 )
             )
-        if not self._can_invoke(capability):
+        if not self._can_invoke(capability) and name not in {"get_experiment", "read_result"}:
             return ResearchAgentInvocation(
                 error=self._tool_error(
                     ResearchAgentErrorCode.FORBIDDEN,
@@ -942,6 +942,8 @@ class ResearchAgentCapabilityRegistry:
             return ResearchAgentInvocation(error=ResearchAgentToolError(
                 code=ResearchAgentErrorCode(diagnostic.code), message=diagnostic.message[:200],
                 retryable=diagnostic.retryable, trace_id=trace_id, diagnostic=diagnostic,
+                retry_after_seconds=(None if diagnostic.retry_after_ms is None
+                                     else (diagnostic.retry_after_ms + 999) // 1000),
                 context=safe_tool_call_context(capability.name, validated_arguments,
                                                known_tool_names=RESEARCH_AGENT_TOOL_NAMES),
             ))
@@ -1059,26 +1061,24 @@ class ResearchAgentCapabilityRegistry:
 
     def read_result(self, **arguments) -> ResultRead:
         return self._modules.results.read(
-            self._authority.researcher_id, ResultQuery.model_validate(arguments),
-            history_read=self._authority.permits(ResearchAgentScope.RESEARCH_READ),
+            self._authority, ResultQuery.model_validate(arguments),
         )
 
     def run_experiment(self, **arguments) -> ExperimentReceipt:
         self._require(ResearchAgentScope.RESEARCH_EXECUTE)
         return self._modules.experiments.submit(
-            self._authority.researcher_id, ExperimentCommand.model_validate(arguments),
+            self._authority, ExperimentCommand.model_validate(arguments),
         )
 
     def get_experiment(self, id: str, include_plan: bool = False) -> ExperimentDetail:
-        self._require(ResearchAgentScope.RESEARCH_READ)
         return self._modules.experiments.get(
-            self._authority.researcher_id, ExperimentQuery(id=id, include_plan=include_plan),
+            self._authority, ExperimentQuery(id=id, include_plan=include_plan),
         )
 
     def validate_plan(self, plan: dict, context: dict) -> PlanValidation:
         self._require(ResearchAgentScope.RESEARCH_READ)
         return self._modules.plans.compile(
-            self._authority.researcher_id, PlanRequest(plan=plan, context=context),
+            self._authority, PlanRequest(plan=plan, context=context),
         ).preview
 
     def diagnose_alpha_formula(

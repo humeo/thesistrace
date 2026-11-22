@@ -1173,6 +1173,15 @@ class ResearchRunService:
             raise ResearchRunAdmissionRejected(outcome.issues)
         return outcome.run
 
+    def experiment_receipt(self, owner: UUID, key: str, fingerprint: str) -> dict | None:
+        with self._database.transaction() as tx:
+            row = _admission_receipt(tx, owner, key)
+        if row is None:
+            return None
+        if fingerprint != row["request_fingerprint"]:
+            raise ResearchRunAdmissionConflict("Request identifies another experiment")
+        return row
+
     def admit_with_outcome(
         self,
         researcher_id: UUID,
@@ -2329,7 +2338,7 @@ class ResearchRunService:
             ) from error
 
     def get_detail(self, researcher_id: UUID, run_id: str) -> ResearchRunDetail | None:
-        row = self.experiment_row(researcher_id, run_id)
+        row = self._run_row(researcher_id, run_id)
         if row is None:
             return None
         summary = _summary(row)
@@ -2400,10 +2409,15 @@ class ResearchRunService:
                 "AS published_at FROM research_runs.runs run JOIN research_runs.attempts attempt "
                 "ON attempt.run_id=run.id AND attempt.status='succeeded' "
                 "WHERE run.researcher_id=%s AND run.result_manifest_sha256=%s "
-                "AND run.status='succeeded'", (owner, ref),
+                "AND run.immutable_input ? 'research_plan' AND run.status='succeeded'",
+                (owner, ref),
             ).fetchone()
 
-    def experiment_row(
+    def experiment_row(self, researcher_id: UUID, run_id: str):
+        row = self._run_row(researcher_id, run_id)
+        return row if row and row["immutable_input"].get("research_plan") is not None else None
+
+    def _run_row(
         self,
         researcher_id: UUID,
         run_id: str,
@@ -2689,7 +2703,7 @@ class ResearchRunService:
         researcher_id: UUID,
         run_id: str,
     ) -> ResearchRunPollingDetail | None:
-        row = self.experiment_row(researcher_id, run_id)
+        row = self._run_row(researcher_id, run_id)
         if row is None:
             return None
         summary = _summary(row)
