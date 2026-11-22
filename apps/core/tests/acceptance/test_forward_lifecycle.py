@@ -97,7 +97,7 @@ async def _exercise(rest, delegate, issuer, days, settings):
         }
         command = {
             "request_id": "from-tracked-account",
-            "plan": strategy["plan"],
+            "plan": {"plan_ref": stored["plan_ref"]},
             "run": run,
             "derived_from": {"kind": "forward_result", "result_ref": refs[0]},
         }

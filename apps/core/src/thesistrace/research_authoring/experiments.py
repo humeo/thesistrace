@@ -205,7 +205,10 @@ class ResearchExperiments:
                 if command.derived_from["kind"] == "experiment"
                 else ResearchScope.TRACKING_READ
             )
-        unresolved = self._plans.authorize_replay_definitions(actor, command.plan)
+        # A submitted experiment can itself become the last remaining owner of
+        # the plan hash. Its creation must not revoke the original grant path.
+        recorded = actor.permits_recorded_sources(grants)
+        unresolved = not recorded and self._plans.authorize_replay_definitions(actor, command.plan)
         initial = command.run.get("initial_state", {})
         if initial.get("kind") == "snapshot":
             ref = initial["account_ref"].removeprefix("account.")

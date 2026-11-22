@@ -111,7 +111,11 @@ def recorded_write(
                         "IDEMPOTENCY_CONFLICT", "This key identifies another request"
                     )
                 previous = dict(receipt["outcome"])
-                if unresolved_sources and unresolved_sources(tx):
+                if (
+                    unresolved_sources
+                    and not actor.permits_recorded_sources(previous["source_grants"])
+                    and unresolved_sources(tx)
+                ):
                     actor.require_recorded_sources(previous["source_grants"])
                 previous.pop("source_grants", None)
                 return {**previous, "replayed": True}

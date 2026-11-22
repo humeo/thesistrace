@@ -45,6 +45,9 @@ class ResearchActor(BaseModel):
         if self._source_grants is not None and group not in self._source_grants:
             self._source_grants.append(group)
 
+    def permits_recorded_sources(self, groups):
+        return bool(groups) and all(any(self.permits(ResearchScope(s)) for s in g) for g in groups)
+
     def require_recorded_sources(self, groups):
         for group in groups:
             self.require_source(*(ResearchScope(scope) for scope in group))
