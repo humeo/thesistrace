@@ -275,6 +275,31 @@ async def _check_cutoff(rest, settings, sessions, tmp_path):
             page = rest.get("/api/evidence/" + event["evidence_ref"]).json()
             assert [r["values"]["event_kind"] for r in page["rows"]] == [expected]
             if cutoff == "10:30":
+                import json
+
+                from thesistrace.publication import PublishedRef
+
+                runtime = rest.app.state.core_runtime
+                with runtime.database.transaction() as tx:
+                    provenance = tx.execute(
+                        "SELECT result_provenance FROM research_runs.runs WHERE id=%s",
+                        (detail["experiment_id"],),
+                    ).fetchone()["result_provenance"]
+                public = runtime.publication.read_selected(
+                    PublishedRef(manifest_sha256=ref, kind="research.result", provenance=provenance),
+                    frozenset({"strategy_daily_observations"}),
+                )
+                descriptor = json.loads(public.payloads["strategy_daily_observations"].content)
+                assert descriptor["partitions"][-1]["last_session"] == sessions[20]
+                assert event["window"]["to"] == sessions[21]
+                assert next(t for t in manifest["tables"] if t["name"] ==
+                            "portfolio_daily_account")["window"]["to"] == sessions[20]
+                sums = rest.get(path + "portfolio_summary",
+                    params={"select": ["metric_id", "period_to", "value"]}).json()["rows"]
+                by_metric = {r["values"]["metric_id"]: r["values"] for r in sums}
+                assert by_metric["total_fees"]["period_to"] == sessions[21]
+                assert by_metric["turnover"]["period_to"] == sessions[21]
+                assert by_metric["total_return"]["period_to"] == sessions[20]
                 assert (
                     manifest["account_snapshot"]["as_of"]
                     == args["run"]["period"]["observe_through"]

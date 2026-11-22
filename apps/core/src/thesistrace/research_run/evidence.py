@@ -77,6 +77,12 @@ class EvidenceScope:
             if chunk.first_session.isoformat() <= session <= chunk.last_session.isoformat()
         )
 
+    def valuation_sessions(self, sessions):
+        if self.input.research_kind != "strategy_backtest":
+            return ()
+        partial = self.input.strategy.get("config", {}).get("settled_at")
+        return tuple(day for day in sessions if not partial or day < partial[:10])
+
     def batch_sessions(self, ordinal: int) -> tuple[str, ...]:
         if type(ordinal) is not int or ordinal < 1:
             raise ResearchResultError("Batch evidence ordinal is invalid")
@@ -463,6 +469,7 @@ class ResultEvidence:
                 self._sample_parts[part] = sample
                 self._sample_index.append({"part": part, **descriptor["range"]})
         self.scope.validate_checkpoint_factor(ordinal, factor)
+        valued = self.scope.valuation_sessions(sessions)
         if row["observation_payload"] is not None:
             staged = verified(
                 "strategy_daily_observations",
@@ -470,15 +477,13 @@ class ResultEvidence:
                 STRATEGY_DAILY_OBSERVATIONS_CONTRACT,
             )
             if (
-                not sessions
-                or int(row["observation_row_count"]) != len(sessions)
-                or row["observation_first_session"].isoformat() != sessions[0]
-                or row["observation_last_session"].isoformat() != sessions[-1]
+                not valued
+                or int(row["observation_row_count"]) != len(valued)
+                or row["observation_first_session"].isoformat() != valued[0]
+                or row["observation_last_session"].isoformat() != valued[-1]
             ):
                 raise ResearchCheckpointIntegrityError("Checkpoint observation scope is invalid")
             if self.scope.input.research_plan is not None:
-                config = self.scope.input.strategy["config"]
-                partial = config.get("settled_at")
                 if self._closing_peak is None:
                     self._closing_peak = Decimal(self.scope.input.strategy["initial_cash_cny"])
                 content = bundle.payloads["strategy_daily_observations"].content
@@ -486,14 +491,12 @@ class ResultEvidence:
                     pa.BufferReader(content), columns=["session", "net_nav"]
                 ).to_pylist()
                 for observation in rows:
-                    if partial and observation["session"] == partial[:10]:
-                        continue
                     self._closing_nav = Decimal(observation["net_nav"]).quantize(Decimal("0.01"))
                     self._closing_peak = max(self._closing_peak, self._closing_nav)
                     self._closing_drawdown = max(
                         self._closing_drawdown, 1 - self._closing_nav / self._closing_peak,
                     )
-            self._observations.append((staged, len(sessions), sessions[0], sessions[-1]))
+            self._observations.append((staged, len(valued), valued[0], valued[-1]))
         if sessions and self.scope.input.research_kind == "strategy_backtest":
             references = {
                 name: verified(name, value) for name, value in row["holding_payloads"].items()
@@ -521,11 +524,12 @@ class ResultEvidence:
         kind = self.scope.input.research_kind
         holdings = None
         if kind == "strategy_backtest":
+            valued = self.scope.valuation_sessions(self.scope.sessions)
             if (
                 not self._observations
-                or sum(part[1] for part in self._observations) != len(self.scope.sessions)
-                or self._observations[0][2] != self.scope.sessions[0]
-                or self._observations[-1][3] != self.scope.sessions[-1]
+                or sum(part[1] for part in self._observations) != len(valued)
+                or self._observations[0][2] != valued[0]
+                or self._observations[-1][3] != valued[-1]
             ):
                 raise ResearchResultError("Strategy observation partitions are incomplete")
             holdings = self._holdings.finish()

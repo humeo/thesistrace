@@ -681,10 +681,11 @@ def _execute_strategy_chunk_from_validated_alpha_factor(
         strategy_continuation = None
     exposure_observations = {}
     holding_observations = []
+    definition = calculation_definition(run_input)
     strategy = run_strategy_with_metric_state(
         research_data,
         alpha_factor_outcome._alpha_matrix_for_current_process(),
-        calculation_definition(run_input),
+        definition,
         origin_session=str(run_input.research_start_session),
         continuation=strategy_continuation,
         observe_holdings=holding_observations.append,
@@ -695,8 +696,10 @@ def _execute_strategy_chunk_from_validated_alpha_factor(
     )
     new_daily = [dict(value) for value in strategy["daily"][prior_daily_count:]]
     new_rejections = [dict(value) for value in strategy["rejections"]]
+    settled_at = definition["strategy"].get("settled_at")
+    closed_daily = [row for row in new_daily if not settled_at or row["session"] < settled_at[:10]]
     observations = _strategy_observations(
-        new_daily,
+        closed_daily,
         new_rejections,
         prior_cumulative_cost=prior_cost,
     )

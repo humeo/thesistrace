@@ -3331,11 +3331,9 @@ class ResearchRunService:
                 chain_sha256 = hashlib.sha256(canonical_json_bytes(binding)).hexdigest()
                 is_final = expected_ordinal == len(claim.immutable_input.execution_plan.chunks)
                 expected_phase = "research" if plan_chunk.research_session_count else "warmup"
-                expected_observation_count = (
-                    plan_chunk.research_session_count
-                    if claim.immutable_input.research_kind == "strategy_backtest"
-                    else 0
-                )
+                expected_observation_count = len(evidence.scope.valuation_sessions(
+                    evidence.scope.checkpoint_sessions(expected_ordinal)
+                ))
                 if (
                     int(row["ordinal"]) != expected_ordinal
                     or str(row["chain_sha256"]) != chain_sha256
@@ -3513,11 +3511,8 @@ class ResearchRunService:
             item.research_session_count
             for item in claim.immutable_input.execution_plan.chunks[:ordinal]
         )
-        expected_observation_count = (
-            plan_chunk.research_session_count
-            if claim.immutable_input.research_kind == "strategy_backtest"
-            else 0
-        )
+        evidence = ResultEvidence(claim.immutable_input)
+        valued = evidence.scope.valuation_sessions(evidence.scope.checkpoint_sessions(ordinal))
         if (
             ordinal < 1
             or phase not in {"warmup", "research"}
@@ -3529,7 +3524,7 @@ class ResearchRunService:
             or phase != ("research" if plan_chunk.research_session_count else "warmup")
             or completed_warmup != expected_warmup
             or completed_research != expected_research
-            or len(observations) != expected_observation_count
+            or [row.get("session") for row in observations] != list(valued)
         ):
             raise ResearchResultError("Research Chunk boundary is invalid")
         try:
@@ -3539,7 +3534,7 @@ class ResearchRunService:
             )
         except ValueError as error:
             raise ResearchResultError("Research Chunk continuation is invalid") from error
-        staged = ResultEvidence(claim.immutable_input).stage_checkpoint(
+        staged = evidence.stage_checkpoint(
             ordinal, chunk, self._publication,
             staging_authority=lambda: self._authorize_result_staging(claim),
         )

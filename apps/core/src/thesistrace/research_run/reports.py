@@ -443,6 +443,11 @@ class ResearchResults:
                         ):
                             continue
 
+                        if "event_id" in filters and not _overlaps(
+                            ".".join(low), ".".join(high) + "\uffff", filters["event_id"]
+                        ):
+                            continue
+
                         def candidates(section, part):
                             for raw in read_strategy_event_partition(section, payload(part)):
                                 for row in _execution_rows(section, raw, report):

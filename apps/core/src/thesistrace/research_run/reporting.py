@@ -124,7 +124,12 @@ def portfolio_report(
     last_valued = end + "T15:00:00+08:00"
     at = partial or last_valued
     start = sessions[0]
-    window = {"from": start, "to": end}
+    window = {"from": start, "to": at[:10]}
+    valuation_window = {"from": start, "to": end}
+    table_windows = {
+        "terminal_holdings": {"from": at[:10], "to": at[:10]},
+        "portfolio_daily_account": valuation_window,
+    }
     initial = Decimal(summary["initial_cash_cny"])
     basis = benchmark_levels.get(start)
     last = benchmark_levels.get(end)
@@ -166,11 +171,7 @@ def portfolio_report(
             "tables": [
                 {
                     **report_tables()[item["table"]],
-                    "window": (
-                        {"from": at[:10], "to": at[:10]}
-                        if item["table"] == "terminal_holdings"
-                        else window
-                    ),
+                    "window": table_windows.get(item["table"], window),
                     "availability": "available",
                     "expires_at": None,
                     "evidence_ref": None,
@@ -192,7 +193,7 @@ def portfolio_report(
                     "metric_id": key,
                     "metric_version": version,
                     "period_from": start,
-                    "period_to": end,
+                    "period_to": at[:10] if key in {"total_fees", "turnover"} else end,
                     "value": value,
                     "unit": unit,
                     "reason": benchmark_reason
