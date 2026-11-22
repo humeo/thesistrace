@@ -83,6 +83,7 @@ def _label_session(session: str, offset: float) -> dict[str, object]:
         "samples": samples,
         "resolutions": [],
         "unavailable": {},
+        "unscored_label_exclusions": {},
     }
 
 

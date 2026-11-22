@@ -485,7 +485,9 @@ def _calculate_chunks(
             "frozen Research Chunk plan does not match selected Data Generation"
         )
     continuation = (
-        empty_research_continuation(immutable_input.research_kind)
+        empty_research_continuation(
+            immutable_input.research_kind, immutable_input.factor_labels.holding_sessions
+        )
         if resume_from is None
         else dict(resume_from.continuation)
     )
@@ -557,7 +559,7 @@ def _calculate_chunks(
             first_research_index = calendar.index(research_sessions[0])
             context_session_count = max(
                 immutable_input.expression_admission.effective_lookback,
-                21,
+                immutable_input.factor_labels.lookahead,
                 2,
             )
             context_start = max(
@@ -599,7 +601,7 @@ def _calculate_chunks(
                 binding=alpha_factor_binding,
                 research_data=research_data,
                 forward_labels=(prepare_columnar_forward_labels(
-                    research_data,
+                    research_data, rules=immutable_input.factor_labels,
                     cancellation_check=lambda: _require_not_cancelled(cancel_requested),
                 ) if run_input.research_kind == "factor_evaluation" else None),
                 research_sessions=research_sessions,
@@ -759,6 +761,7 @@ def _kernel_input(
 ) -> RunInput:
     return RunInput(
         research_data=research_data,
+        factor_labels=immutable_input.factor_labels,
         alpha_expression=immutable_input.alpha_expression,
         field_bindings=immutable_input.field_bindings,
         effective_lookback=immutable_input.expression_admission.effective_lookback,

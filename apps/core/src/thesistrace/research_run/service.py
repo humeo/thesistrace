@@ -4649,9 +4649,18 @@ def _result_key_metrics(
             return FactorEvaluationResearchRunKeyMetrics.model_validate(
                 {
                     "research_kind": research_kind,
-                    "one_session_rank_ic": _factor_rank_ic_mean(horizons, "1"),
-                    "five_session_rank_ic": _factor_rank_ic_mean(horizons, "5"),
-                    "twenty_session_rank_ic": _factor_rank_ic_mean(horizons, "20"),
+                    "rank_ic_by_horizon": {
+                        key: _factor_rank_ic_mean(horizons, key) for key in horizons
+                    },
+                    "one_session_rank_ic": _factor_rank_ic_mean(horizons, "1")
+                    if "1" in horizons
+                    else None,
+                    "five_session_rank_ic": _factor_rank_ic_mean(horizons, "5")
+                    if "5" in horizons
+                    else None,
+                    "twenty_session_rank_ic": _factor_rank_ic_mean(horizons, "20")
+                    if "20" in horizons
+                    else None,
                 }
             )
         except ValidationError as error:

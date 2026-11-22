@@ -54,7 +54,7 @@ class FactorCoverage(DurableResultModel):
 
 
 class FactorHorizon(DurableResultModel):
-    horizon: Literal[1, 5, 20]
+    horizon: StrictInt = Field(gt=0)
     alpha_checksum: StrictStr
     label_checksum: StrictStr
     source_checksum: StrictStr
@@ -62,20 +62,14 @@ class FactorHorizon(DurableResultModel):
     coverage: FactorCoverage
 
 
-class FactorHorizons(DurableResultModel):
-    one: FactorHorizon = Field(alias="1")
-    five: FactorHorizon = Field(alias="5")
-    twenty: FactorHorizon = Field(alias="20")
+class FactorSummaryValue(DurableResultModel):
+    horizons: dict[str, FactorHorizon] = Field(min_length=1)
 
     @model_validator(mode="after")
-    def validate_horizon_identity(self) -> FactorHorizons:
-        if (self.one.horizon, self.five.horizon, self.twenty.horizon) != (1, 5, 20):
+    def validate_horizon_identity(self):
+        if any(str(row.horizon) != key for key, row in self.horizons.items()):
             raise ValueError("Factor horizon identity is invalid")
         return self
-
-
-class FactorSummaryValue(DurableResultModel):
-    horizons: FactorHorizons
 
 
 class CashRatioMaximum(DurableResultModel):
@@ -201,7 +195,7 @@ class FactorPeriodCoverage(FactorCoverage):
 
 
 class FactorPeriodStatistic(DurableResultModel):
-    horizon: Literal[1, 5, 20]
+    horizon: StrictInt = Field(gt=0)
     granularity: Literal["all", "month", "year"]
     period: StrictStr
     summary: FactorMetrics

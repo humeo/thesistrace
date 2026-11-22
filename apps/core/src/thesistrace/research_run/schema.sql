@@ -126,13 +126,16 @@ CREATE TABLE research_runs.runs (
             AND (
                 (
                     key_metrics->>'research_kind' = 'factor_evaluation'
+                    AND jsonb_typeof(key_metrics->'rank_ic_by_horizon') = 'object'
                     AND key_metrics ?& ARRAY[
+                        'rank_ic_by_horizon',
                         'one_session_rank_ic',
                         'five_session_rank_ic',
                         'twenty_session_rank_ic'
                     ]
                     AND key_metrics - ARRAY[
                         'research_kind',
+                        'rank_ic_by_horizon',
                         'one_session_rank_ic',
                         'five_session_rank_ic',
                         'twenty_session_rank_ic'

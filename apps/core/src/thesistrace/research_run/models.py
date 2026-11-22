@@ -98,7 +98,11 @@ from thesistrace.research_kernel.common_inputs import requires_common_industry
 from thesistrace.research_kernel.common_observations import CommonInputObservation
 from thesistrace.research_kernel.direct_strategy import PythonProgram
 from thesistrace.research_kernel.exposure import validate_exposure
-from thesistrace.research_kernel.factor_evidence import FactorDailyObservation
+from thesistrace.research_kernel.factor_evidence import (
+    DEFAULT_FACTOR_LABELS,
+    FactorDailyObservation,
+    FactorLabels,
+)
 from thesistrace.research_kernel.framework_strategy import FrameworkModules
 from thesistrace.research_kernel.portfolio_weighting import PortfolioWeighting, VolatilityWindow
 from thesistrace.research_kernel.terminal_state_schema import DecisionState, PendingTarget
@@ -484,6 +488,7 @@ class ImmutableRunInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    factor_labels: FactorLabels = DEFAULT_FACTOR_LABELS
     research_plan: FrozenResearchPlan | None = Field(default=None, exclude_if=lambda v: v is None)
     rerun_origin: CurrentDataRerunOrigin | None = None
     formula_source: str | None
@@ -715,6 +720,7 @@ class FactorEvaluationResearchRunKeyMetrics(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     research_kind: Literal["factor_evaluation"]
+    rank_ic_by_horizon: dict[str, StrictFloat | StrictInt | None] = Field(default_factory=dict)
     one_session_rank_ic: StrictFloat | StrictInt | None
     five_session_rank_ic: StrictFloat | StrictInt | None
     twenty_session_rank_ic: StrictFloat | StrictInt | None

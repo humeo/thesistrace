@@ -38,10 +38,9 @@ class FactorPeriodAccumulator:
                 ("month", session[:7]),
             ):
                 key = (horizon, granularity, period)
-                daily = {str(value): [] for value in (1, 5, 20)}
-                daily[str(horizon)] = [row]
+                daily = {str(horizon): [row]}
                 self._states[key] = advance_factor_state_from_daily(
-                    self._states.get(key, empty_factor_state()), daily
+                    self._states.get(key, empty_factor_state((horizon,))), daily
                 )
                 coverage = self._coverage.setdefault(
                     key,
@@ -78,7 +77,7 @@ class FactorPeriodAccumulator:
 
     def full_summary(self, *, alpha_checksums: dict[int, str]) -> dict[str, object]:
         horizons = {}
-        for horizon in (1, 5, 20):
+        for horizon in alpha_checksums:
             key = (horizon, "all", "all")
             if key not in self._states:
                 raise ValueError("Factor evidence is missing a horizon")

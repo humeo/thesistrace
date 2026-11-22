@@ -23,6 +23,7 @@ from thesistrace.research_authoring.plans import (
 from thesistrace.research_contract import canonical_json_numbers, validate_tool_input
 from thesistrace.research_errors import BusinessError, Issue, ResearchOperationError, ResourceId
 from thesistrace.research_folder.service import DEFAULT_FOLDER_ID
+from thesistrace.research_kernel.factor_evidence import FactorLabels
 from thesistrace.research_run.models import (
     FactorEvaluationAdmissionCommand,
     FrozenResearchPlan,
@@ -135,13 +136,12 @@ def _factor_metrics(frozen: FrozenResearchPlan, keys: dict) -> list[dict]:
         return []
     period = frozen.run["period"]
     report_period = {"from": period["decision_from"], "to": period["decision_to"]}
-    names = {1: "one_session_rank_ic", 5: "five_session_rank_ic", 20: "twenty_session_rank_ic"}
+    values = keys.get("rank_ic_by_horizon", {})
     metrics = []
     for horizon in task["label"]["holding_sessions"]:
-        field = names.get(horizon)
-        if field not in keys:
+        if str(horizon) not in values:
             continue
-        value = keys[field]
+        value = values[str(horizon)]
         metrics.append(
             {
                 "key": {
@@ -288,7 +288,10 @@ class ResearchExperiments:
             return replace(
                 prepared,
                 immutable_input=prepared.immutable_input.model_copy(
-                    update={"research_plan": frozen},
+                    update={"research_plan": frozen, "factor_labels": FactorLabels(
+                        holding_sessions=task["label"]["holding_sessions"],
+                        entry_offset_sessions=task["label"]["entry_offset_sessions"],
+                    )},
                 ),
             )
 

@@ -7,13 +7,13 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from thesistrace._postgres import PostgresDatabase, initialize_schemas
+from thesistrace._postgres.schema import verify_schemas
 from thesistrace.data.admission import DatasetAdmissionService
 from thesistrace.data.generation_store import MountedGenerationStore
 from thesistrace.data.head_store import DatasetHeadError
-from thesistrace.entrypoints.schema import verify_core_schema
 from thesistrace.fixture import build_minimal_canonical_fixture
 from thesistrace.migrations.billing_0011 import release_schemas
-from thesistrace.migrations.published_generations_0012 import SOURCE, migrate
+from thesistrace.migrations.published_generations_0012 import SOURCE, migrate, target_schemas
 
 
 @pytest.fixture
@@ -61,7 +61,7 @@ def test_backfill_preserves_verified_receipts_and_excludes_unpublished_objects(p
             )
     assert migrate(prior_database, tmp_path)["status"] == "validated"
     assert migrate(prior_database, tmp_path, apply=True)["publications"] == 2
-    verify_core_schema(prior_database)
+    verify_schemas(prior_database, target_schemas())
     assert migrate(prior_database, tmp_path, apply=True)["status"] == "already_current"
     with prior_database.transaction() as tx:
         assert tx.execute(
@@ -85,3 +85,61 @@ def test_unreadable_mount_rolls_back_table_history_and_fingerprint(prior_databas
         assert tx.execute("SELECT fingerprint FROM thesistrace_meta.schema_contract"
                           ).fetchone()["fingerprint"] == SOURCE
     assert migrate(prior_database, tmp_path, apply=True)["status"] == "applied"
+
+
+def test_metric_horizon_upgrade_preserves_values_rolls_back_and_replays(prior_database, tmp_path):
+    from psycopg.errors import RaiseException
+    from psycopg.types.json import Jsonb
+
+    from thesistrace.migrations import factor_metrics_0013
+    from thesistrace.researcher import ResearcherIdentity, ResearcherService
+
+    db = prior_database
+    migrate(db, tmp_path, apply=True)
+    owner = ResearcherIdentity(researcher_id=uuid4(), email="research@example.test",
+                               display_label="Researcher")
+    ResearcherService(db).bootstrap(owner)
+    metrics = {"research_kind": "factor_evaluation", "one_session_rank_ic": None,
+               "five_session_rank_ic": 0.125, "twenty_session_rank_ic": 0}
+    immutable = {"research_kind": "factor_evaluation", "hypothesis": "unchanged"}
+    with db.transaction() as tx:
+        tx.execute(
+            "INSERT INTO research_runs.run_ownership (researcher_id,run_id) VALUES (%s,'E1')",
+            (owner.researcher_id,),
+        )
+        tx.execute(
+            "INSERT INTO research_runs.runs (researcher_id,id,folder_id,name,"
+            "requested_start_date,requested_end_date,status,immutable_input,key_metrics) "
+            "VALUES (%s,'E1','folder_default','example',DATE '2025-09-01',"
+            "DATE '2025-09-09','succeeded',%s,%s)",
+            (owner.researcher_id, Jsonb(immutable), Jsonb(metrics)),
+        )
+        tx.execute("CREATE FUNCTION research_runs.reject_update() RETURNS trigger LANGUAGE plpgsql "
+                   "AS $$ BEGIN RAISE EXCEPTION 'test rollback'; END $$")
+        tx.execute("CREATE TRIGGER reject_update BEFORE UPDATE ON research_runs.runs FOR EACH ROW "
+                   "EXECUTE FUNCTION research_runs.reject_update()")
+    assert factor_metrics_0013.migrate(db)["status"] == "validated"
+    with pytest.raises(RaiseException, match="test rollback"):
+        factor_metrics_0013.migrate(db, apply=True)
+    with db.transaction() as tx:
+        assert (
+            tx.execute("SELECT fingerprint FROM thesistrace_meta.schema_contract").fetchone()[
+                "fingerprint"
+            ]
+            == factor_metrics_0013.SOURCE
+        )
+        assert (
+            tx.execute("SELECT key_metrics FROM research_runs.runs").fetchone()["key_metrics"]
+            == metrics
+        )
+        tx.execute("DROP TRIGGER reject_update ON research_runs.runs")
+    assert factor_metrics_0013.migrate(db, apply=True)["updated_rows"] == 1
+    assert factor_metrics_0013.migrate(db, apply=True)["status"] == "already_current"
+    verify_schemas(db, factor_metrics_0013.target_schemas())
+    with db.transaction() as tx:
+        row = tx.execute("SELECT immutable_input,key_metrics FROM research_runs.runs").fetchone()
+        assert row["immutable_input"] == immutable
+        assert row["key_metrics"] == {
+            **metrics,
+            "rank_ic_by_horizon": {"1": None, "5": 0.125, "20": 0},
+        }

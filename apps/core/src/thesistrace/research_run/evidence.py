@@ -98,6 +98,7 @@ class EvidenceScope:
             expected = (
                 factor_resolution_coordinates(
                     self.sessions,
+                    labels=self.input.factor_labels,
                     before=before,
                     after=after,
                     final=ordinal == len(self.plan.chunks),
@@ -276,7 +277,7 @@ class ResultEvidence:
             before = (ordinal - 1) * self.scope.plan.chunk_session_count
             after = before + len(sessions)
             expected = factor_resolution_coordinates(
-                self.scope.sessions,
+                self.scope.sessions, labels=self.scope.input.factor_labels,
                 before=before,
                 after=after,
                 final=after == len(self.scope.sessions),

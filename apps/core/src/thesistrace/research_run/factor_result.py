@@ -149,7 +149,7 @@ class FactorEvidencePublication:
         name = f"{FACTOR_DAILY_PARTITION_PREFIX}{len(self._descriptors):06d}"
         self._payloads[name] = payload
         ranges = []
-        for horizon in (1, 5, 20):
+        for horizon in sorted({row["horizon"] for row in rows}):
             sessions = [row["session"] for row in rows if row["horizon"] == horizon]
             if sessions:
                 ranges.append(
@@ -168,7 +168,9 @@ class FactorEvidencePublication:
         expected = FactorSummaryValue.model_validate(summary).model_dump(mode="json", by_alias=True)
         payloads: dict[str, JsonPayload | StagedPayload | ParquetRowsPayload] = dict(self._payloads)
         actual = self._accumulator.full_summary(
-            alpha_checksums={h: expected["horizons"][str(h)]["alpha_checksum"] for h in (1, 5, 20)}
+            alpha_checksums={
+                int(key): item["alpha_checksum"] for key, item in expected["horizons"].items()
+            }
         )
         if actual != expected:
             raise ValueError("Factor daily evidence does not match its summary")
@@ -229,7 +231,7 @@ def factor_partition_descriptors(bundle: VerifiedBundle) -> list[dict[str, objec
                 not isinstance(span, dict)
                 or set(span) != {"horizon", "row_count", "first_session", "last_session"}
                 or type(span["horizon"]) is not int
-                or span["horizon"] not in (1, 5, 20)
+                or span["horizon"] < 1
                 or type(span["row_count"]) is not int
                 or span["row_count"] < 1
             ):
@@ -245,8 +247,6 @@ def factor_partition_descriptors(bundle: VerifiedBundle) -> list[dict[str, objec
             seen.append(h)
         if seen != sorted(set(seen)) or total != part["row_count"]:
             raise ValueError("Factor partition counts are inconsistent")
-    if set(previous) != {1, 5, 20}:
-        raise ValueError("Factor descriptor is missing horizons")
     return value["partitions"]
 
 
@@ -268,7 +268,7 @@ def read_factor_described_partition(
         raise ValueError("Factor partition encoding is invalid")
     rows = read_factor_daily_partition(payload.content)
     ranges = []
-    for horizon in (1, 5, 20):
+    for horizon in sorted({row["horizon"] for row in rows}):
         sessions = [row["session"] for row in rows if row["horizon"] == horizon]
         if sessions:
             ranges.append(
@@ -299,7 +299,7 @@ def read_factor_daily_page(
     after: str | None = None,
     limit: int = 20,
 ) -> tuple[list[dict[str, object]], str | None]:
-    if type(horizon) is not int or horizon not in (1, 5, 20):
+    if type(horizon) is not int or horizon < 1:
         raise ValueError("Factor horizon is invalid")
     if type(limit) is not int or not 1 <= limit <= 50:
         raise ValueError("Factor page limit must be between 1 and 50")
@@ -310,6 +310,8 @@ def read_factor_daily_page(
         raise ValueError("Factor signal date range is invalid")
     descriptor = publication.read_selected(published_ref, frozenset({"factor_daily_observations"}))
     parts = factor_partition_descriptors(descriptor)
+    if not any(span["horizon"] == horizon for part in parts for span in part["horizons"]):
+        raise ValueError("Factor report does not contain the requested horizon")
     selected = []
     for part in parts:
         span = next((span for span in part["horizons"] if span["horizon"] == horizon), None)
@@ -368,7 +370,11 @@ def read_factor_summary_bundle(bundle: VerifiedBundle) -> dict[str, object]:
     keys = [(row["horizon"], row["granularity"], row["period"]) for row in periods]
     if keys != sorted(set(keys)):
         raise ValueError("Factor period statistics are not uniquely ordered")
-    for h in (1, 5, 20):
+    if {str(span["horizon"]) for part in parts for span in part["horizons"]} != set(
+        summary["horizons"]
+    ):
+        raise ValueError("Factor descriptor is missing horizons")
+    for h in map(int, summary["horizons"]):
         spans = [span for part in parts for span in part["horizons"] if span["horizon"] == h]
         full = [row for row in periods if row["horizon"] == h and row["granularity"] == "all"]
         expected = summary["horizons"][str(h)]
@@ -395,7 +401,7 @@ def read_factor_period_page(
     after: str | None = None,
     limit: int = 20,
 ) -> tuple[list[dict[str, object]], str | None]:
-    if type(horizon) is not int or horizon not in (1, 5, 20):
+    if type(horizon) is not int or horizon < 1:
         raise ValueError("Factor horizon is invalid")
     if granularity not in ("all", "month", "year"):
         raise ValueError("Factor period granularity is invalid")

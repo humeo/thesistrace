@@ -7,6 +7,7 @@ from statistics import stdev
 
 import numpy as np
 
+from thesistrace.research_kernel.factor_evidence import DEFAULT_FACTOR_LABELS, FactorLabels
 from thesistrace.research_kernel.serialization import canonical_json_bytes
 from thesistrace.research_series import (
     AlignedResearchData,
@@ -14,7 +15,7 @@ from thesistrace.research_series import (
     InstrumentProfile,
 )
 
-HORIZONS = (1, 5, 20)
+HORIZONS = DEFAULT_FACTOR_LABELS.holding_sessions
 
 
 class FactorDataError(RuntimeError):
@@ -37,6 +38,7 @@ class PreparedColumnarForwardLabels:
     labels_by_horizon: dict[int, np.ndarray]
     states_by_horizon: dict[int, np.ndarray]
     universe_members: Mapping[str, tuple[str, ...]]
+    entry_offset: int
 
     def factor_days_by_horizon(
         self,
@@ -77,13 +79,13 @@ class PreparedColumnarForwardLabels:
                     instrument_ids=instrument_ids,
                     signal_session=signal_session,
                     entry_session=(
-                        self.sessions[signal_index + 1]
-                        if signal_index + 1 < len(self.sessions)
+                        self.sessions[signal_index + self.entry_offset]
+                        if signal_index + self.entry_offset < len(self.sessions)
                         else signal_session
                     ),
                     exit_session=(
-                        self.sessions[signal_index + 1 + horizon]
-                        if signal_index + 1 + horizon < len(self.sessions)
+                        self.sessions[signal_index + self.entry_offset + horizon]
+                        if signal_index + self.entry_offset + horizon < len(self.sessions)
                         else signal_session
                     ),
                 )
@@ -102,13 +104,13 @@ class PreparedColumnarForwardLabels:
                         session=signal_session,
                         horizon=horizon,
                         entry_session=(
-                            self.sessions[signal_index + 1]
-                            if signal_index + 1 < len(self.sessions)
+                            self.sessions[signal_index + self.entry_offset]
+                            if signal_index + self.entry_offset < len(self.sessions)
                             else None
                         ),
                         exit_session=(
-                            self.sessions[signal_index + 1 + horizon]
-                            if signal_index + 1 + horizon < len(self.sessions)
+                            self.sessions[signal_index + self.entry_offset + horizon]
+                            if signal_index + self.entry_offset + horizon < len(self.sessions)
                             else None
                         ),
                         alpha_count=len(alpha_values),
@@ -138,6 +140,7 @@ def prepare_columnar_forward_labels(
     research_data: ColumnarResearchSeries,
     *,
     cancellation_check: Callable[[], None],
+    rules: FactorLabels = DEFAULT_FACTOR_LABELS,
 ) -> PreparedColumnarForwardLabels:
     sessions = tuple(research_data.sessions)
     instrument_ids = tuple(sorted(research_data.instruments))
@@ -165,17 +168,18 @@ def prepare_columnar_forward_labels(
                 missing_reason[position, index] = data_unavailable
     labels_by_horizon: dict[int, np.ndarray] = {}
     states_by_horizon: dict[int, np.ndarray] = {}
-    for horizon in HORIZONS:
+    entry = rules.entry_offset_sessions
+    for horizon in rules.holding_sessions:
         cancellation_check()
         labels = np.full(adjusted_opens.shape, np.nan, dtype=np.float64)
         states = np.full(adjusted_opens.shape, _LABEL_CENSORED, dtype=np.uint8)
-        width = max(0, len(sessions) - horizon - 1)
-        entry_opens = adjusted_opens[:, 1 : 1 + width]
-        exit_opens = adjusted_opens[:, 1 + horizon : 1 + horizon + width]
-        valid_entry = finite[:, 1 : 1 + width]
-        valid_exit = finite[:, 1 + horizon : 1 + horizon + width]
-        entry_reason = missing_reason[:, 1 : 1 + width]
-        exit_reason = missing_reason[:, 1 + horizon : 1 + horizon + width]
+        width = max(0, len(sessions) - horizon - entry)
+        entry_opens = adjusted_opens[:, entry : entry + width]
+        exit_opens = adjusted_opens[:, entry + horizon : entry + horizon + width]
+        valid_entry = finite[:, entry : entry + width]
+        valid_exit = finite[:, entry + horizon : entry + horizon + width]
+        entry_reason = missing_reason[:, entry : entry + width]
+        exit_reason = missing_reason[:, entry + horizon : entry + horizon + width]
         projected_labels = labels[:, :width]
         projected_states = states[:, :width]
         projected_states[:] = _LABEL_UNAVAILABLE
@@ -205,6 +209,7 @@ def prepare_columnar_forward_labels(
         labels_by_horizon=labels_by_horizon,
         states_by_horizon=states_by_horizon,
         universe_members=research_data.universe_members,
+        entry_offset=entry,
     )
 
 
@@ -266,6 +271,7 @@ def build_forward_labels(
     *,
     signal_sessions: Sequence[str],
     horizons: Sequence[int] = HORIZONS,
+    entry_offset: int = 1,
     cancellation_check: Callable[[], None] | None = None,
 ) -> dict[str, object]:
     calendar = list(research_data.sessions)
@@ -285,8 +291,8 @@ def build_forward_labels(
             samples: list[dict[str, object]] = []
             resolutions: list[dict[str, object]] = []
             unavailable: Counter[str] = Counter()
-            entry_index = signal_index + 1
-            exit_index = signal_index + 1 + horizon
+            entry_index = signal_index + entry_offset
+            exit_index = signal_index + entry_offset + horizon
             for alpha in alpha_values:
                 instrument_id = str(alpha["instrument_id"])
                 if exit_index >= len(calendar):

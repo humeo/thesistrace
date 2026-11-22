@@ -26,6 +26,7 @@ from thesistrace.research_kernel.common_observations import (
 from thesistrace.research_kernel.direct_strategy import PythonProgram
 from thesistrace.research_kernel.exposure import validate_exposure
 from thesistrace.research_kernel.factor import build_forward_labels, evaluate_factor
+from thesistrace.research_kernel.factor_evidence import DEFAULT_FACTOR_LABELS, FactorLabels
 from thesistrace.research_kernel.framework_strategy import FrameworkModules
 from thesistrace.research_kernel.portfolio_weighting import PortfolioWeighting
 from thesistrace.research_kernel.serialization import canonical_json_bytes
@@ -216,6 +217,7 @@ class RunInput:
     _alpha_expression_json: bytes | None = field(repr=False)
     _field_bindings: tuple[tuple[str, str], ...] = field(repr=False)
     _effective_lookback: int = field(repr=False)
+    factor_labels: FactorLabels
     universe: str
     neutralization: str | None
     research_kind: Literal["factor_evaluation", "strategy_backtest"]
@@ -234,6 +236,7 @@ class RunInput:
         neutralization: str | None,
         research_kind: Literal["factor_evaluation", "strategy_backtest"],
         strategy: StrategyRunInput | DirectStrategyRunInput | None,
+        factor_labels: FactorLabels = DEFAULT_FACTOR_LABELS,
         research_start_session: str | None = None,
         research_end_session: str | None = None,
     ) -> None:
@@ -266,6 +269,7 @@ class RunInput:
             tuple(sorted((str(key), str(value)) for key, value in field_bindings.items())),
         )
         object.__setattr__(self, "_effective_lookback", effective_lookback)
+        object.__setattr__(self, "factor_labels", factor_labels)
         object.__setattr__(self, "strategy", strategy)
         if direct:
             required_fields = set()
@@ -417,6 +421,7 @@ class RunInput:
             neutralization=self.neutralization,
             research_kind=self.research_kind,
             strategy=self.strategy,
+            factor_labels=self.factor_labels,
             research_start_session=self.research_start_session,
             research_end_session=(
                 self.research_end_session if research_end_session is None else research_end_session
@@ -674,6 +679,8 @@ def _calculate_from_matrix(
             research_data,
             matrix,
             signal_sessions=period_sessions,
+            horizons=run_input.factor_labels.holding_sessions,
+            entry_offset=run_input.factor_labels.entry_offset_sessions,
             cancellation_check=cancellation_check,
         )
         if cancellation_check is not None:

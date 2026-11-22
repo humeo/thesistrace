@@ -108,8 +108,11 @@ async def _compare_runs(rest, settings, sessions, tmp_path):
             )
             ref = detail["result_ref"]
             for name in ("factor_summary", "factor_daily_stats"):
-                select = ({"select": ["session", "scored", "paired", "rank_ic"]}
-                          if name == "factor_daily_stats" else {})
+                select = (
+                    {"select": ["session", "scored", "paired", "rank_ic"]}
+                    if name == "factor_daily_stats"
+                    else {}
+                )
                 table = (
                     rest.get(f"/api/results/{ref}/tables/{name}", params=select).json()
                     if via_mcp
@@ -128,3 +131,47 @@ async def _compare_runs(rest, settings, sessions, tmp_path):
         assert ids[0] != ids[1]
         with rest.app.state.core_runtime.database.transaction() as tx:
             assert tx.execute("SELECT count(*) AS n FROM research_runs.runs").fetchone()["n"] == 2
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
+def test_frozen_entry_offset_and_each_selected_horizon_reach_worker(tmp_path):
+    settings = isolated_core_settings(tmp_path / "data")
+    settings.data_mount.mkdir(parents=True)
+    drop_product_schemas(settings)
+    initialize_core(settings.database_url)
+    try:
+        sessions = publish_current_data(settings, market=momentum_market())
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            catalog = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+            request = momentum(catalog["catalog_ref"], catalog["data_ref"], sessions)
+            request["plan"]["task"]["label"].update(
+                entry_offset_sessions=2, holding_sessions=[5, 2]
+            )
+            admitted = rest.post(
+                "/api/experiments",
+                json={
+                    "plan": request["plan"],
+                    "run": {**request["context"]["run"], "evidence_level": "standard"},
+                    "request_id": "offset-two-horizons",
+                },
+            )
+            assert admitted.status_code == 202, admitted.text
+            assert_worker_succeeded(run_research_worker_once(settings))
+            detail = rest.get(f"/api/experiments/{admitted.json()['experiment_id']}").json()
+            assert detail["state"] == "succeeded", detail
+            table = rest.get(
+                f"/api/results/{detail['result_ref']}/tables/factor_daily_stats",
+                params={"select": ["session", "horizon_sessions", "paired"]},
+            ).json()
+            by_horizon = {
+                h: [
+                    r["values"]["paired"]
+                    for r in table["rows"]
+                    if r["values"]["horizon_sessions"] == h
+                ]
+                for h in (2, 5)
+            }
+            assert by_horizon == {2: [30, 30, 30, 0, 0, 0, 0], 5: [0] * 7}
+            assert {m["key"]["horizon_sessions"] for m in detail["metrics"]} == {2, 5}
+    finally:
+        drop_product_schemas(settings)

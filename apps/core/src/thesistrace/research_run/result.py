@@ -615,10 +615,10 @@ def build_result_payload(
 
 def _factor_summary(factor: Mapping[str, object]) -> dict[str, object]:
     horizons = factor.get("horizons")
-    if not isinstance(horizons, Mapping) or set(horizons) != {"1", "5", "20"}:
-        raise ResearchResultError("Factor result must contain horizons 1, 5, and 20")
+    if not isinstance(horizons, Mapping) or not horizons:
+        raise ResearchResultError("Factor result must contain measured horizons")
     projected: dict[str, object] = {}
-    for horizon in ("1", "5", "20"):
+    for horizon in horizons:
         value = horizons[horizon]
         if not isinstance(value, Mapping) or not isinstance(value.get("summary"), Mapping):
             raise ResearchResultError(f"Factor horizon {horizon} is incomplete")

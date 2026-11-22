@@ -53,7 +53,6 @@ _STATISTIC_NAMES = (
     "q5",
     "top_bottom_return",
 )
-_MAX_PENDING_ALPHA_SESSIONS = 21
 _ALPHA_FACTOR_CONTINUATION_KEYS = {
     "binding_checksum",
     "completed_research_session_count",
@@ -98,8 +97,11 @@ class AlphaFactorExecutionBinding:
             "data_generation_id": data_generation_id,
             **run_contract,
             "label_horizons": (
-                list(HORIZONS) if run_input.research_kind == "factor_evaluation" else []
+                list(run_input.factor_labels.holding_sessions)
+                if run_input.research_kind == "factor_evaluation"
+                else []
             ),
+            "label_entry_offset": run_input.factor_labels.entry_offset_sessions,
             "numeric_execution_contract": numeric_execution_contract,
             "semantic_versions": dict(semantic_versions),
         }
@@ -131,6 +133,7 @@ class AlphaFactorExecutionBinding:
             "universe",
             "neutralization",
             "label_horizons",
+            "label_entry_offset",
             "numeric_execution_contract",
             "semantic_versions",
         }:
@@ -145,9 +148,11 @@ class AlphaFactorExecutionBinding:
             or not isinstance(semantic_versions, Mapping)
             or not semantic_versions
             or value.get("research_kind") not in {"factor_evaluation", "strategy_backtest"}
-            or value.get("label_horizons") != (
-                list(HORIZONS) if value.get("research_kind") == "factor_evaluation" else []
-            )
+            or type(value.get("label_entry_offset")) is not int or value["label_entry_offset"] < 1
+            or not isinstance(value["label_horizons"], list)
+            or any(type(h) is not int or h < 1 for h in value["label_horizons"])
+            or value["label_horizons"] != sorted(set(value["label_horizons"]))
+            or bool(value["label_horizons"]) != (value["research_kind"] == "factor_evaluation")
         ):
             raise ValueError("Alpha-and-Factor binding snapshot is invalid")
         require_current_numeric_contract(numeric_contract)
@@ -167,7 +172,11 @@ class AlphaFactorExecutionBinding:
         return instance
 
     def require_run_input(self, run_input: RunInput) -> None:
-        if run_input.alpha_factor_contract_snapshot() != self._run_contract:
+        value = self.value_snapshot()
+        if (run_input.alpha_factor_contract_snapshot() != self._run_contract
+                or run_input.factor_labels.entry_offset_sessions != value["label_entry_offset"]
+                or (run_input.research_kind == "factor_evaluation" and
+                    list(run_input.factor_labels.holding_sessions) != value["label_horizons"])):
             raise ValueError("Alpha-and-Factor binding does not match Research input")
 
 
@@ -323,6 +332,7 @@ class AlphaFactorChunkOutcome:
                 if factor_summary_value is None
                 else _validated_factor_summary(
                     factor_summary_value,
+                    expected_horizons=binding.value_snapshot()["label_horizons"],
                     alpha_checksum=str(alpha_checksum),
                 )
             )
@@ -461,7 +471,7 @@ class ResearchChunkCalculation:
 
 
 def empty_alpha_factor_continuation(
-    research_kind: str = "factor_evaluation",
+    research_kind: str = "factor_evaluation", horizons=HORIZONS,
 ) -> dict[str, object]:
     return {
         "binding_checksum": None,
@@ -469,7 +479,11 @@ def empty_alpha_factor_continuation(
         "rolling_tail_sessions": [],
         "pending_alpha": [],
         "alpha_checksum": None,
-        **({"factor_state": empty_factor_state()} if research_kind == "factor_evaluation" else {}),
+        **(
+            {"factor_state": empty_factor_state(horizons)}
+            if research_kind == "factor_evaluation"
+            else {}
+        ),
     }
 
 
@@ -483,14 +497,14 @@ def empty_strategy_continuation() -> dict[str, object]:
 
 
 def empty_research_continuation(
-    research_kind: str,
+    research_kind: str, horizons=HORIZONS,
 ) -> dict[str, object]:
     if research_kind not in {"factor_evaluation", "strategy_backtest"}:
         raise ValueError("Research Kind is invalid")
     continuation: dict[str, object] = {
         "schema_version": "research-chunk-continuation-v4",
         "research_kind": research_kind,
-        **empty_alpha_factor_continuation(research_kind),
+        **empty_alpha_factor_continuation(research_kind, horizons),
     }
     if research_kind == "strategy_backtest":
         continuation.update(empty_strategy_continuation())
@@ -851,10 +865,11 @@ def _execute_alpha_factor_chunk_from_validated(
     if not isinstance(pending, list):
         raise ValueError("Pending Alpha continuation is invalid")
     pending.extend(
-        _compact_pending_alpha(row, research_data, research_kind=run_input.research_kind)
+        _compact_pending_alpha(row, research_data, research_kind=run_input.research_kind,
+                               horizons=run_input.factor_labels.holding_sessions)
         for row in new_alpha
     )
-    if len(pending) > _MAX_PENDING_ALPHA_SESSIONS + len(research_sessions):
+    if len(pending) > run_input.factor_labels.lookahead + len(research_sessions):
         raise ValueError("Pending Alpha continuation exceeded its bound")
 
     matrix_rows: list[dict[str, object]] = []
@@ -876,7 +891,7 @@ def _execute_alpha_factor_chunk_from_validated(
             raise ValueError("Factor Evaluation requires forward labels")
         last_new_index = calendar.index(research_sessions[-1])
         signal_sessions_by_horizon: dict[int, list[str]] = {}
-        for horizon in HORIZONS:
+        for horizon in run_input.factor_labels.holding_sessions:
             resolvable: list[str] = []
             for value in pending:
                 item = _mapping(value, "Pending Alpha")
@@ -885,7 +900,11 @@ def _execute_alpha_factor_chunk_from_validated(
                     continue
                 signal_session = str(item.get("session"))
                 signal_index = calendar.index(signal_session)
-                if final_chunk or signal_index + 1 + horizon <= last_new_index:
+                if (
+                    final_chunk
+                    or signal_index + run_input.factor_labels.entry_offset_sessions + horizon
+                    <= last_new_index
+                ):
                     resolvable.append(signal_session)
                     remaining.remove(horizon)
             signal_sessions_by_horizon[horizon] = resolvable
@@ -897,9 +916,13 @@ def _execute_alpha_factor_chunk_from_validated(
             signal_sessions_by_horizon=signal_sessions_by_horizon,
             cancellation_check=cancellation_check,
         )
-        factor_daily_observations = validate_factor_observations([
-            row for horizon in HORIZONS for row in daily_by_horizon[str(horizon)]
-        ])
+        factor_daily_observations = validate_factor_observations(
+            [
+                row
+                for horizon in run_input.factor_labels.holding_sessions
+                for row in daily_by_horizon[str(horizon)]
+            ]
+        )
         state["factor_state"] = advance_factor_state_from_daily(
             _mapping(state["factor_state"], "Factor state"),
             daily_by_horizon,
@@ -907,7 +930,7 @@ def _execute_alpha_factor_chunk_from_validated(
         state["pending_alpha"] = [
             value for value in pending if _mapping(value, "Pending Alpha")["remaining_horizons"]
         ]
-        if len(state["pending_alpha"]) > _MAX_PENDING_ALPHA_SESSIONS:
+        if len(state["pending_alpha"]) > run_input.factor_labels.lookahead:
             raise ValueError("Pending Alpha continuation exceeded its bound")
 
         factor_seconds = monotonic() - factor_started
@@ -932,6 +955,7 @@ def _execute_alpha_factor_chunk_from_validated(
         if factor_summary is None
         else _validated_factor_summary(
             factor_summary,
+            expected_horizons=run_input.factor_labels.holding_sessions,
             alpha_checksum=str(state["alpha_checksum"]),
         )
     )
@@ -954,6 +978,7 @@ def _compact_pending_alpha(
     research_data: ColumnarResearchSeries,
     *,
     research_kind: str,
+    horizons: tuple[int, ...],
 ) -> dict[str, object]:
     session = str(row["session"])
     members = tuple(sorted(research_data.universe_members.get(session, ())))
@@ -985,7 +1010,7 @@ def _compact_pending_alpha(
         "values": compact_values,
         "coverage_loss": dict(coverage_loss),
         **({"common_inputs": deepcopy(row["common_inputs"])} if "common_inputs" in row else {}),
-        **({"remaining_horizons": list(HORIZONS)} if research_kind == "factor_evaluation" else {}),
+        **({"remaining_horizons": list(horizons)} if research_kind == "factor_evaluation" else {}),
     }
 
 
@@ -1015,7 +1040,7 @@ def _expand_pending_alpha(
     }
 
 
-def empty_factor_state() -> dict[str, object]:
+def empty_factor_state(horizons=HORIZONS) -> dict[str, object]:
     return {
         "schema_version": "research-factor-aggregate-v1",
         "horizons": {
@@ -1026,7 +1051,7 @@ def empty_factor_state() -> dict[str, object]:
                 "label_checksum": None,
                 "source_checksum": None,
             }
-            for horizon in HORIZONS
+            for horizon in horizons
         },
     }
 
@@ -1037,7 +1062,7 @@ def advance_factor_state(
 ) -> dict[str, object]:
     label_horizons = _mapping(labels.get("horizons"), "Label horizons")
     daily_by_horizon: dict[str, list[dict[str, object]]] = {}
-    for horizon in HORIZONS:
+    for horizon in map(int, label_horizons):
         label_horizon = _mapping(
             label_horizons.get(str(horizon)),
             f"Label horizon {horizon}",
@@ -1063,7 +1088,9 @@ def advance_factor_state_from_daily(
     daily_by_horizon: Mapping[str, list[dict[str, object]]],
 ) -> dict[str, object]:
     state = _copy_factor_state(prior)
-    for horizon in HORIZONS:
+    if set(daily_by_horizon) != set(state["horizons"]):
+        raise ValueError("Factor horizons differ from continuation")
+    for horizon in map(int, state["horizons"]):
         horizon_state = _mapping(
             _mapping(state["horizons"], "Factor horizons")[str(horizon)],
             f"Factor horizon {horizon}",
@@ -1108,7 +1135,7 @@ def finalize_factor_state(
 ) -> dict[str, object]:
     copied = _copy_factor_state(state)
     horizons: dict[str, object] = {}
-    for horizon in HORIZONS:
+    for horizon in map(int, copied["horizons"]):
         value = _mapping(
             _mapping(copied["horizons"], "Factor horizons")[str(horizon)],
             f"Factor horizon {horizon}",
@@ -1522,7 +1549,10 @@ def _validated_alpha_factor_continuation_mapping(
         or rolling
         or pending
         or alpha_checksum is not None
-        or (research_kind == "factor_evaluation" and copied["factor_state"] != empty_factor_state())
+        or (
+            research_kind == "factor_evaluation"
+            and copied["factor_state"] != empty_factor_state(copied["factor_state"]["horizons"])
+        )
     ):
         raise ValueError("Alpha-and-Factor continuation is invalid")
     return copied
@@ -1531,14 +1561,15 @@ def _validated_alpha_factor_continuation_mapping(
 def _validated_factor_summary(
     value: Mapping[str, object],
     *,
+    expected_horizons,
     alpha_checksum: str,
 ) -> dict[str, object]:
     try:
         copied = _json_mapping(canonical_json_bytes(value), "Factor Summary")
         horizons = _mapping(copied.get("horizons"), "Factor Summary horizons")
-        if set(copied) != {"horizons"} or set(horizons) != {str(horizon) for horizon in HORIZONS}:
+        if set(copied) != {"horizons"} or set(horizons) != {str(h) for h in expected_horizons}:
             raise ValueError("Factor Summary is invalid")
-        for horizon in HORIZONS:
+        for horizon in expected_horizons:
             item = _mapping(horizons[str(horizon)], f"Factor horizon {horizon}")
             summary = _mapping(item.get("summary"), "Factor metrics")
             coverage = _mapping(item.get("coverage"), "Factor coverage")

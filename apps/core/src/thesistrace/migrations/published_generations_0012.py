@@ -45,11 +45,16 @@ HISTORICAL_REFS = """
 """
 
 
+def target_schemas():
+    ddl = files(__package__).joinpath("0012-published-generations.sql").read_text()
+    return tuple(replace(d, statement=d.statement.rstrip() + "\n\n" + ddl)
+                 if d.name == "data" else d for d in release_schemas("0011-target.zip"))
+
+
 def migrate(database: PostgresDatabase, mount: Path, *, apply: bool = False) -> dict:
     ddl = files(__package__).joinpath("0012-published-generations.sql").read_text()
     source = release_schemas("0011-target.zip")
-    target = tuple(replace(d, statement=d.statement.rstrip() + "\n\n" + ddl)
-                   if d.name == "data" else d for d in source)
+    target = target_schemas()
     if (_fingerprint(source), _fingerprint(target)) != (SOURCE, TARGET):
         raise ValueError("Published Generation migration definitions do not match this release")
     with database.transaction() as tx:
