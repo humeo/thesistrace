@@ -81,7 +81,7 @@ READ_TOOLS = {
 ACTION_TOOLS = READ_TOOLS | {"submit_research_batch", "submit_research_run"}
 DANGEROUS_TOOLS = {
     "cancel_research_batch",
-    "cancel_research_run",
+    "cancel_experiment",
     "stop_daily_track",
 }
 RESEARCH_CONTEXT_KEYS = {"authoring_constraints", "authoring_guide", "data_overview", "folders"}

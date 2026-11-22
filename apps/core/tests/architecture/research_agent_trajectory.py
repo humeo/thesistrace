@@ -13,7 +13,7 @@ from mcp.types import CallToolResult, TextContent, Tool
 EFFECTFUL_TOOLS = frozenset(
     {
         "cancel_research_batch",
-        "cancel_research_run",
+        "cancel_experiment",
         "refresh_daily_track",
         "retry_daily_track",
         "start_daily_track",
@@ -25,7 +25,7 @@ EFFECTFUL_TOOLS = frozenset(
 
 POLL_TARGET = {
     "cancel_research_batch": "get_research_batch",
-    "cancel_research_run": "get_research_run",
+    "cancel_experiment": "get_research_run",
     "get_daily_track": "get_daily_track",
     "get_research_batch": "get_research_batch",
     "get_research_run": "get_research_run",

@@ -493,7 +493,7 @@ def test_http_route_and_action_inventory_is_exactly_the_core_resources() -> None
         ("get", "/api/research-runs/{run_id}/factor-periods"),
         ("post", "/api/research-runs/{run_id}/events/query"),
         ("post", "/api/research-runs/{run_id}/holdings/query"),
-        ("post", "/api/research-runs/{run_id}/cancel"),
+        ("post", "/api/experiments/{id}/cancel"),
         ("post", "/api/research-runs/{run_id}/daily-tracks"),
         ("get", "/api/daily-tracks"),
         ("get", "/api/daily-tracks/comparison"),

@@ -68,7 +68,7 @@ def test_queued_cancel_replays_and_conflicts_without_malformed_receipt(
             concurrent = list(
                 executor.map(
                     lambda _index: client.post(
-                        f"/api/research-runs/{run_id}/cancel",
+                        f"/api/experiments/{run_id}/cancel",
                         json={"request_id": f"current-data-cancel-{research_kind}"},
                     ),
                     range(8),
@@ -76,8 +76,10 @@ def test_queued_cancel_replays_and_conflicts_without_malformed_receipt(
             )
         cancelled = concurrent[0]
         assert all(response.status_code == 200 for response in concurrent)
-        assert all(response.json() == cancelled.json() for response in concurrent)
-        assert cancelled.json()["status"] == "cancelled"
+        assert sum(not response.json()["replayed"] for response in concurrent) == 1
+        assert all(response.json() | {"replayed": True} == cancelled.json() | {"replayed": True}
+                   for response in concurrent)
+        assert cancelled.json()["state"] == "cancelled"
         cancelled_detail = client.get(f"/api/research-runs/{run_id}").json()
         assert cancelled_detail["execution_timing"] == {
             "started_at": None,
@@ -93,27 +95,27 @@ def test_queued_cancel_replays_and_conflicts_without_malformed_receipt(
         }
 
         replay = client.post(
-            f"/api/research-runs/{run_id}/cancel",
+            f"/api/experiments/{run_id}/cancel",
             json={"request_id": f"current-data-cancel-{research_kind}"},
         )
         assert replay.status_code == 200
-        assert replay.json() == cancelled.json()
+        assert replay.json() == {**cancelled.json(), "replayed": True}
         assert _cancel_receipt_count(runtime.database) == 1
 
         conflict = client.post(
-            f"/api/research-runs/{second_id}/cancel",
+            f"/api/experiments/{second_id}/cancel",
             json={"request_id": f"current-data-cancel-{research_kind}"},
         )
         assert conflict.status_code == 409
         assert conflict.json()["detail"] == {"code": "CANCEL_REQUEST_CONFLICT"}
         malformed = client.post(
-            f"/api/research-runs/{second_id}/cancel",
+            f"/api/experiments/{second_id}/cancel",
             json={"unexpected": "field"},
         )
         assert malformed.status_code == 422
         assert _run_storage(runtime.database, second_id)["status"] == "queued"
         missing = client.post(
-            "/api/research-runs/run_missing/cancel",
+            "/api/experiments/run_missing/cancel",
             json={"request_id": "current-data-missing"},
         )
         assert missing.status_code == 404
@@ -136,7 +138,7 @@ def test_temporary_database_cancel_failure_rolls_back_product_state(tmp_path: Pa
         _install_transient_cancel_failure(settings)
         try:
             unavailable = client.post(
-                f"/api/research-runs/{run_id}/cancel",
+                f"/api/experiments/{run_id}/cancel",
                 json={"request_id": "temporary-cancel-request"},
             )
         finally:
@@ -197,18 +199,18 @@ def test_running_cancel_fences_a_stale_prepared_worker_and_survives_restart(
             assert prepared.wait(timeout=20)
             try:
                 cancelled = client.post(
-                    f"/api/research-runs/{run_id}/cancel",
+                    f"/api/experiments/{run_id}/cancel",
                     json={
                         "request_id": f"current-data-running-cancel-request-{research_kind}"
                     },
                 )
                 assert cancelled.status_code == 200
-                assert cancelled.json()["status"] == "cancelling"
+                assert cancelled.json()["state"] == "cancelling"
                 assert _attempt_status(runtime.database, run_id) == "cancelling"
                 assert _active_pin_count(runtime.database) == 1
                 receipt_count = _cancel_receipt_count(runtime.database)
                 conflicting_transition = client.post(
-                    f"/api/research-runs/{run_id}/cancel",
+                    f"/api/experiments/{run_id}/cancel",
                     json={
                         "request_id": (
                             f"current-data-running-second-cancel-{research_kind}"
@@ -229,11 +231,11 @@ def test_running_cancel_fences_a_stale_prepared_worker_and_survives_restart(
 
     with TestClient(create_app(settings)) as restarted:
         replay = restarted.post(
-            f"/api/research-runs/{run_id}/cancel",
+            f"/api/experiments/{run_id}/cancel",
             json={"request_id": f"current-data-running-cancel-request-{research_kind}"},
         )
         assert replay.status_code == 200
-        assert replay.json() == cancelled.json()
+        assert replay.json() == {**cancelled.json(), "replayed": True}
         assert restarted.app.state.core_runtime.research_runs.process_next() is False
 
 
@@ -280,11 +282,11 @@ def test_running_cancel_cooperatively_stops_child_before_terminal_state(
             assert child_ready.wait(timeout=20)
             cancel_started = monotonic()
             cancelled = client.post(
-                f"/api/research-runs/{run_id}/cancel",
+                f"/api/experiments/{run_id}/cancel",
                 json={"request_id": f"cooperative-running-cancel-request-{research_kind}"},
             )
             assert cancelled.status_code == 200
-            assert cancelled.json()["status"] == "cancelling"
+            assert cancelled.json()["state"] == "cancelling"
             assert _attempt_status(runtime.database, run_id) == "cancelling"
             assert _active_pin_count(runtime.database) == 1
             release_child.set()
@@ -347,11 +349,11 @@ def test_running_cancel_forces_an_unresponsive_child_to_exit_within_budget(
             assert child_stopped.wait(timeout=20)
             cancel_started = monotonic()
             cancelled = client.post(
-                f"/api/research-runs/{run_id}/cancel",
+                f"/api/experiments/{run_id}/cancel",
                 json={"request_id": f"forced-running-cancel-request-{research_kind}"},
             )
             assert cancelled.status_code == 200
-            assert cancelled.json()["status"] == "cancelling"
+            assert cancelled.json()["state"] == "cancelling"
             assert _active_pin_count(runtime.database) == 1
             assert future.result(timeout=10) is True
             assert monotonic() - cancel_started < 5
@@ -404,11 +406,11 @@ def test_lost_supervisor_cancel_waits_for_lease_expiry_before_recovery(
                 owner.communicate(timeout=10)
 
         cancelled = client.post(
-            f"/api/research-runs/{run_id}/cancel",
+            f"/api/experiments/{run_id}/cancel",
             json={"request_id": f"lost-supervisor-cancel-request-{research_kind}"},
         )
         assert cancelled.status_code == 200
-        assert cancelled.json()["status"] == "cancelling"
+        assert cancelled.json()["state"] == "cancelling"
         assert _attempt_status(runtime.database, run_id) == "cancelling"
         assert _active_pin_count(runtime.database) == 1
 
@@ -472,13 +474,13 @@ def test_stale_claim_is_rejected_before_any_result_objects_are_staged(
             assert claimed.wait(timeout=20)
             try:
                 cancelled = client.post(
-                    f"/api/research-runs/{run_id}/cancel",
+                    f"/api/experiments/{run_id}/cancel",
                     json={
                         "request_id": f"current-data-pre-stage-fence-cancel-{research_kind}"
                     },
                 )
                 assert cancelled.status_code == 200
-                assert cancelled.json()["status"] == "cancelling"
+                assert cancelled.json()["state"] == "cancelling"
             finally:
                 release_stale.set()
             assert future.result(timeout=30) is True
@@ -514,7 +516,7 @@ def test_cancel_wins_production_staging_authority_without_result_objects(
                 try:
                     cancel_future = executor.submit(
                         client.post,
-                        f"/api/research-runs/{run_id}/cancel",
+                        f"/api/experiments/{run_id}/cancel",
                         json={"request_id": "cancel-wins-staging-lock-request"},
                     )
                     _wait_for_advisory_waiters(runtime.database, minimum=1)
@@ -523,7 +525,7 @@ def test_cancel_wins_production_staging_authority_without_result_objects(
                     staging_owner.commit()
                     cancelled = cancel_future.result(timeout=10)
                     assert cancelled.status_code == 200
-                    assert cancelled.json()["status"] == "cancelling"
+                    assert cancelled.json()["state"] == "cancelling"
                     assert worker_future.result(timeout=10) is True
                 finally:
                     staging_owner.rollback()
@@ -617,11 +619,11 @@ def test_cancel_racing_with_terminal_handshake_failure_is_confirmed_locally(
                             f"status={detail['status']!r}; events={events!r}"
                         )
                 cancelled = client.post(
-                    f"/api/research-runs/{run_id}/cancel",
+                    f"/api/experiments/{run_id}/cancel",
                     json={"request_id": "cancel-acknowledgement-failure-request"},
                 )
                 assert cancelled.status_code == 200
-                assert cancelled.json()["status"] == "cancelling"
+                assert cancelled.json()["state"] == "cancelling"
             finally:
                 release_failure.set()
             assert future.result(timeout=10) is True
@@ -692,11 +694,11 @@ def test_handshake_failure_keeps_attempt_live_until_child_close_and_cancel(
             future = executor.submit(service.process_next)
             assert close_started.wait(timeout=20)
             cancelled = client.post(
-                f"/api/research-runs/{run_id}/cancel",
+                f"/api/experiments/{run_id}/cancel",
                 json={"request_id": "failure-before-cancel-request"},
             )
             assert cancelled.status_code == 200
-            assert cancelled.json()["status"] == "cancelling"
+            assert cancelled.json()["state"] == "cancelling"
             assert _attempt_status(runtime.database, run_id) == "cancelling"
             assert _active_pin_count(runtime.database) == 1
             release_close.set()
@@ -725,11 +727,21 @@ def test_terminal_run_wins_over_late_cancel(tmp_path: Path) -> None:
         assert before["status"] == "succeeded"
 
         outcome = client.post(
-            f"/api/research-runs/{run_id}/cancel",
+            f"/api/experiments/{run_id}/cancel",
             json={"request_id": "current-data-after-success"},
         )
-        assert outcome.status_code == 409
-        assert outcome.json()["detail"] == {"code": "RUN_NOT_CANCELLABLE"}
+        assert outcome.status_code == 200
+        assert outcome.json() == {
+            "request_id": "current-data-after-success",
+            "experiment_id": run_id,
+            "state": "succeeded",
+            "replayed": False,
+        }
+        replay = client.post(
+            f"/api/experiments/{run_id}/cancel",
+            json={"request_id": "current-data-after-success"},
+        )
+        assert replay.json() == {**outcome.json(), "replayed": True}
         assert client.get(f"/api/research-runs/{run_id}").json() == before
 
 
@@ -766,7 +778,7 @@ def test_failed_run_rejects_cancel_without_mutating_state_or_receipts(
         receipt_count = _cancel_receipt_count(runtime.database)
 
         outcome = client.post(
-            f"/api/research-runs/{run_id}/cancel",
+            f"/api/experiments/{run_id}/cancel",
             json={"request_id": "failed-terminal-cancel-request"},
         )
         assert outcome.status_code == 409
@@ -796,11 +808,11 @@ def test_cancel_during_retry_wait_prevents_another_attempt(tmp_path: Path) -> No
         assert _attempt_status(runtime.database, run_id) == "failed"
 
         cancelled = client.post(
-            f"/api/research-runs/{run_id}/cancel",
+            f"/api/experiments/{run_id}/cancel",
             json={"request_id": "cancel-retry-wait-request"},
         )
         assert cancelled.status_code == 200
-        assert cancelled.json()["status"] == "cancelled"
+        assert cancelled.json()["state"] == "cancelled"
         assert runtime.research_runs.process_next() is False
         assert _run_storage(runtime.database, run_id)["attempt_count"] == 1
         assert _active_pin_count(runtime.database) == 0

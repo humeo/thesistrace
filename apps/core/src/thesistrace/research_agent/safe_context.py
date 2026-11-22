@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from hashlib import sha256
 
+from thesistrace.operational_events import is_safe_event_identifier
 from thesistrace.research_agent.models import ResearchAgentToolErrorContext
 
 
@@ -27,9 +28,13 @@ def safe_tool_call_context(
             structured_response,
         )
         if canonical is not None:
-            values[field] = canonical
+            values[field] = (
+                canonical if is_safe_event_identifier(canonical)
+                else digested_identifier(field, canonical)
+            )
             continue
-        supplied = arguments.get(field)
+        argument_field = "id" if (tool_name, field) == ("cancel_experiment", "run_id") else field
+        supplied = arguments.get(argument_field)
         if isinstance(supplied, str) and supplied:
             values[field] = digested_identifier(field, supplied)
     request_id = arguments.get("request_id")
@@ -50,7 +55,10 @@ def _canonical_response_identifier(
 ) -> str | None:
     if not isinstance(structured_response, dict):
         return None
-    direct = structured_response.get(field)
+    response_field = (
+        "experiment_id" if (tool_name, field) == ("cancel_experiment", "run_id") else field
+    )
+    direct = structured_response.get(response_field)
     if isinstance(direct, str) and direct:
         return direct
     resource_field = {

@@ -309,7 +309,7 @@ async def _exercise_http_contract(
                 "submit_research_batch",
                 "submit_research_run",
                 "cancel_research_batch",
-                "cancel_research_run",
+                "cancel_experiment",
                 "list_daily_tracks",
                 "get_daily_track",
                 "get_daily_track_result",
@@ -366,7 +366,7 @@ async def _exercise_http_contract(
         async with _mcp_client(app, action_token) as client:
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
             assert set(tools) == RESEARCH_AGENT_TOOL_NAMES - {"stop_daily_track"}
-            cancel_tool = tools["cancel_research_run"]
+            cancel_tool = tools["cancel_experiment"]
             assert cancel_tool.annotations is not None
             assert cancel_tool.annotations.destructive_hint is True
             assert cancel_tool.annotations.idempotent_hint is True
@@ -588,9 +588,9 @@ async def _exercise_http_contract(
                     ),
                 )
                 denied_after_discovery = await client.call_tool(
-                    "cancel_research_run",
+                    "cancel_experiment",
                     {
-                        "run_id": cancel_target.structured_content["run_id"],
+                        "id": cancel_target.structured_content["run_id"],
                         "request_id": "http-cancel-request",
                     },
                 )
@@ -599,9 +599,9 @@ async def _exercise_http_contract(
                 issuer.replace_grant(action_token, action_scopes)
 
                 rejected_confirmation = await client.call_tool(
-                    "cancel_research_run",
+                    "cancel_experiment",
                     {
-                        "run_id": cancel_target.structured_content["run_id"],
+                        "id": cancel_target.structured_content["run_id"],
                         "request_id": "http-cancel-request",
                         "confirmation_token": "host-confirmation-is-not-authority",
                     },
@@ -610,16 +610,16 @@ async def _exercise_http_contract(
                 assert rejected_confirmation.structured_content["code"] == "INVALID_INPUT"
 
                 cancelled = await client.call_tool(
-                    "cancel_research_run",
+                    "cancel_experiment",
                     {
-                        "run_id": cancel_target.structured_content["run_id"],
+                        "id": cancel_target.structured_content["run_id"],
                         "request_id": "http-cancel-request",
                     },
                 )
                 assert cancelled.is_error is False
-                assert cancelled.structured_content["status"] == "cancelling"
+                assert cancelled.structured_content["state"] == "cancelling"
                 assert cancelled.structured_content["replayed"] is False
-                assert cancelled.structured_content["retry_after_seconds"] == 2
+                assert cancelled.structured_content["request_id"] == "http-cancel-request"
 
                 concurrent_replays = await _concurrent_cancel_replays(
                     app,
@@ -637,9 +637,9 @@ async def _exercise_http_contract(
                 )
 
                 idempotency_conflict = await client.call_tool(
-                    "cancel_research_run",
+                    "cancel_experiment",
                     {
-                        "run_id": conflict_target.structured_content["run_id"],
+                        "id": conflict_target.structured_content["run_id"],
                         "request_id": "http-cancel-request",
                     },
                 )
@@ -649,9 +649,9 @@ async def _exercise_http_contract(
                 _install_transient_cancel_failure(settings)
                 try:
                     temporarily_unavailable = await client.call_tool(
-                        "cancel_research_run",
+                        "cancel_experiment",
                         {
-                            "run_id": conflict_target.structured_content["run_id"],
+                            "id": conflict_target.structured_content["run_id"],
                             "request_id": "http-cancel-temporary",
                         },
                     )
@@ -672,8 +672,8 @@ async def _exercise_http_contract(
                 assert conflict_state.structured_content["status"] == "queued"
 
                 missing = await client.call_tool(
-                    "cancel_research_run",
-                    {"run_id": "run_missing", "request_id": "http-cancel-missing"},
+                    "cancel_experiment",
+                    {"id": "run_missing", "request_id": "http-cancel-missing"},
                 )
                 assert missing.is_error is True
                 assert missing.structured_content["code"] == "NOT_FOUND"
@@ -688,9 +688,9 @@ async def _exercise_http_contract(
             )
             assert stable_cancelled.structured_content["status"] == "cancelled"
             terminal_conflict = await client.call_tool(
-                "cancel_research_run",
+                "cancel_experiment",
                 {
-                    "run_id": cancel_target.structured_content["run_id"],
+                    "id": cancel_target.structured_content["run_id"],
                     "request_id": "http-cancel-terminal",
                 },
             )
@@ -1058,16 +1058,16 @@ async def _exercise_http_contract(
                 == (track_detail.structured_content["origin"])
             )
             replay = await restarted.call_tool(
-                "cancel_research_run",
+                "cancel_experiment",
                 {
-                    "run_id": cancel_target.structured_content["run_id"],
+                    "id": cancel_target.structured_content["run_id"],
                     "request_id": "http-cancel-request",
                 },
             )
             assert replay.is_error is False
             assert replay.structured_content == (cancelled.structured_content | {"replayed": True})
             assert replay.structured_content["replayed"] is True
-            assert replay.structured_content["retry_after_seconds"] == 2
+            assert replay.structured_content["request_id"] == "http-cancel-request"
             stable_after_restart = await restarted.call_tool(
                 "get_research_run",
                 {"run_id": cancel_target.structured_content["run_id"]},
@@ -1219,8 +1219,8 @@ async def _exercise_real_transport_parity_and_redaction(
             await assert_same_error(
                 stdio,
                 http_read,
-                "cancel_research_run",
-                {"run_id": seed_run_id, "request_id": "transport-parity-forbidden"},
+                "cancel_experiment",
+                {"id": seed_run_id, "request_id": "transport-parity-forbidden"},
                 "FORBIDDEN",
             )
 
@@ -1301,9 +1301,9 @@ async def _exercise_real_transport_parity_and_redaction(
                     await assert_same_error(
                         cancel_stdio,
                         http_action,
-                        "cancel_research_run",
+                        "cancel_experiment",
                         {
-                            "run_id": seed_run_id,
+                            "id": seed_run_id,
                             "request_id": "transport-parity-temporary",
                         },
                         "TEMPORARILY_UNAVAILABLE",
@@ -1648,8 +1648,8 @@ async def _concurrent_cancel_replays(
         async with _mcp_client(app, token) as client:
             results.append(
                 await client.call_tool(
-                    "cancel_research_run",
-                    {"run_id": run_id, "request_id": request_id},
+                    "cancel_experiment",
+                    {"id": run_id, "request_id": request_id},
                 )
             )
 
@@ -1932,8 +1932,8 @@ async def _exercise_allowlist_intersection(app, token: str) -> None:
             assert denied.is_error is True
             assert denied.structured_content["code"] == "FORBIDDEN"
             denied_cancel = await client.call_tool(
-                "cancel_research_run",
-                {"run_id": "run_missing", "request_id": "allowlist-cancel"},
+                "cancel_experiment",
+                {"id": "run_missing", "request_id": "allowlist-cancel"},
             )
             assert denied_cancel.is_error is True
             assert denied_cancel.structured_content["code"] == "FORBIDDEN"

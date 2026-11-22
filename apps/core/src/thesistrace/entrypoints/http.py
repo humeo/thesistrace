@@ -121,6 +121,7 @@ from thesistrace.research_folder import (
     ResearchFolderTemporarilyUnavailable,
 )
 from thesistrace.research_run import (
+    CancelExperimentReceipt,
     OrganizeResearchRunCommand,
     ResearchKind,
     ResearchRunAdmissionConflict,
@@ -151,6 +152,7 @@ from thesistrace.research_run.models import (
     FactorObservationsResultSectionInput,
     FactorPeriodsResultSection,
     FactorPeriodsResultSectionInput,
+    ResearchResourceId,
     ResearchRunResultSectionInput,
     ResearchSpec,
     ResearchSpecDiagnostics,
@@ -1335,17 +1337,17 @@ def create_app(
             raise HTTPException(status_code=404, detail="ResearchRun not found")
 
     @app.post(
-        "/api/research-runs/{run_id}/cancel",
-        response_model=ResearchRunSummary,
+        "/api/experiments/{id}/cancel",
+        response_model=CancelExperimentReceipt,
     )
-    def cancel_research_run(
+    def cancel_experiment(
         request: Request,
-        run_id: str,
+        id: ResearchResourceId,
         command: ResearchRunCancelCommand,
-    ) -> ResearchRunSummary:
+    ) -> CancelExperimentReceipt:
         try:
             outcome = _runtime(request).research_runs.cancel(
-                _researcher_id(request), run_id, command
+                _researcher_id(request), id, command
             )
         except ResearchRunCancelConflict as error:
             raise HTTPException(status_code=409, detail={"code": error.code}) from error
@@ -1355,7 +1357,7 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(error)) from error
         if outcome is None:
             raise HTTPException(status_code=404, detail="ResearchRun not found")
-        return outcome.run
+        return outcome
 
     @app.post(
         "/api/research-runs/{run_id}/daily-tracks",

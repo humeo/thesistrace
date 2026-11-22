@@ -52,10 +52,9 @@ from thesistrace.research_agent.models import (
     AlphaCatalogIdentifiers,
     AlphaCatalogKind,
     AlphaCatalogView,
+    CancelExperimentInput,
     CancelResearchBatchInput,
     CancelResearchBatchOutcome,
-    CancelResearchRunInput,
-    CancelResearchRunOutcome,
     DiagnoseAlphaFormulaInput,
     DiagnoseResearchSpecInput,
     FormulaSource,
@@ -126,6 +125,7 @@ from thesistrace.research_batch import (
 from thesistrace.research_folder.models import ResearchFolderList
 from thesistrace.research_folder.service import ResearchFolderTemporarilyUnavailable
 from thesistrace.research_run import (
+    CancelExperimentReceipt,
     CurrentDataRerunCommand,
     DailyTrackRerunSource,
     ResearchRunAdmissionAccepted,
@@ -133,7 +133,6 @@ from thesistrace.research_run import (
     ResearchRunAdmissionOutcome,
     ResearchRunCancelCommand,
     ResearchRunCancelIdempotencyConflict,
-    ResearchRunCancelOutcome,
     ResearchRunCancelStateConflict,
     ResearchRunInvalidCursor,
     ResearchRunList,
@@ -209,7 +208,7 @@ class ResearchRunReader(Protocol):
         researcher_id: UUID,
         run_id: str,
         command: ResearchRunCancelCommand,
-    ) -> ResearchRunCancelOutcome | None: ...
+    ) -> CancelExperimentReceipt | None: ...
 
     def get_result_section(
         self,
@@ -416,7 +415,7 @@ RESEARCH_AGENT_TOOL_NAMES = frozenset(
         "get_research_batch",
         "submit_research_batch",
         "cancel_research_batch",
-        "cancel_research_run",
+        "cancel_experiment",
         "submit_research_run",
         "list_daily_tracks",
         "get_daily_track",
@@ -768,18 +767,17 @@ class ResearchAgentCapabilityRegistry:
                 handler=self.submit_research_batch,
             ),
             ResearchAgentCapability(
-                name="cancel_research_run",
+                name="cancel_experiment",
                 description=(
-                    "Cancel one queued or running ordinary ResearchRun; requires "
-                    "research:cancel, irreversibly prevents a Result, is idempotent by "
-                    "request_id, and when status is cancelling requires calling "
-                    "get_research_run after retry_after_seconds until terminal cancelled."
+                    "Cancel an owned historical experiment by id and request_id (research:cancel). "
+                    "A published experiment keeps its result. Reusing the same key "
+                    "returns the original cancellation receipt."
                 ),
                 required_scope=ResearchAgentScope.RESEARCH_CANCEL,
-                input_model=CancelResearchRunInput,
-                output_model=CancelResearchRunOutcome,
+                input_model=CancelExperimentInput,
+                output_model=CancelExperimentReceipt,
                 annotations=DESTRUCTIVE_TOOL_ANNOTATIONS,
-                handler=self.cancel_research_run,
+                handler=self.cancel_experiment,
             ),
             ResearchAgentCapability(
                 name="submit_research_run",
@@ -1340,16 +1338,16 @@ class ResearchAgentCapabilityRegistry:
             retry_after_seconds=outcome.retry_after_seconds,
         )
 
-    def cancel_research_run(
+    def cancel_experiment(
         self,
-        run_id: str,
+        id: str,
         request_id: str,
-    ) -> CancelResearchRunOutcome:
+    ) -> CancelExperimentReceipt:
         self._require(ResearchAgentScope.RESEARCH_CANCEL)
         try:
             outcome = self._modules.research_runs.cancel(
                 self._authority.researcher_id,
-                run_id,
+                id,
                 ResearchRunCancelCommand(request_id=request_id),
             )
         except ResearchRunCancelIdempotencyConflict as error:
@@ -1362,10 +1360,7 @@ class ResearchAgentCapabilityRegistry:
             raise _temporarily_unavailable() from error
         if outcome is None:
             raise ResearchAgentExpectedFailure(ResearchAgentErrorCode.NOT_FOUND)
-        return CancelResearchRunOutcome(
-            run_id=outcome.run.id, status=outcome.run.status,
-            replayed=outcome.replayed, retry_after_seconds=outcome.retry_after_seconds,
-        )
+        return outcome
 
     def list_research_batches(
         self,

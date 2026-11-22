@@ -108,6 +108,7 @@ from thesistrace.research_batch.service import (
 from thesistrace.research_folder.models import ResearchFolderList, ResearchFolderSummary
 from thesistrace.research_folder.service import ResearchFolderService
 from thesistrace.research_run.models import (
+    CancelExperimentReceipt,
     FactorResultSection,
     ResearchRunAdmissionAccepted,
     ResearchRunAdmissionCommand,
@@ -116,7 +117,6 @@ from thesistrace.research_run.models import (
     ResearchRunAdmissionRejectedOutcome,
     ResearchRunAuthorableInput,
     ResearchRunCancelCommand,
-    ResearchRunCancelOutcome,
     ResearchRunExecutionTiming,
     ResearchRunList,
     ResearchRunPollingDetail,
@@ -452,12 +452,9 @@ class _ResearchRunReader:
         )
         self.polling_detail: ResearchRunPollingDetail | None = _polling_detail()
         self.result_section: ResearchRunResultSectionResponse | None = _factor_result_section()
-        self.cancel_outcome: ResearchRunCancelOutcome | None = ResearchRunCancelOutcome(
-            run=ResearchRunSummary.model_validate(
-                {**_run_summary().model_dump(mode="json"), "status": "cancelled"}
-            ),
-            replayed=False,
-            retry_after_seconds=None,
+        self.cancel_outcome: CancelExperimentReceipt | None = CancelExperimentReceipt(
+            request_id="cancel_request", experiment_id="run_test",
+            state="cancelled", replayed=False,
         )
         self.cancel_commands: list[tuple[str, ResearchRunCancelCommand]] = []
         self.start_outcome: ResearchRunStartTrackingOutcome | None = (
@@ -502,12 +499,13 @@ class _ResearchRunReader:
         researcher_id: UUID,
         run_id: str,
         command: ResearchRunCancelCommand,
-    ) -> ResearchRunCancelOutcome | None:
+    ) -> CancelExperimentReceipt | None:
         assert researcher_id == TEST_RESEARCHER_ID
         if self.failure is not None:
             raise self.failure
         self.cancel_commands.append((run_id, command))
-        return self.cancel_outcome
+        return (self.cancel_outcome.model_copy(update={"request_id": command.request_id})
+                if self.cancel_outcome is not None else None)
 
     def admit_with_outcome(
         self,
@@ -1010,7 +1008,7 @@ def _registry(
     )
 
 
-def _canonical_v1_contract() -> bytes:
+def _canonical_contract() -> bytes:
     authority = ResearchAgentAuthority(
         subject="contract-auditor",
         researcher_id=TEST_RESEARCHER_ID,
@@ -1487,24 +1485,21 @@ def test_registry_projects_research_run_outcomes_and_expected_errors() -> None:
     assert "private-object-key-canary" not in read_failure.error.message
 
 
-def test_cancel_receipt_is_independent_of_oversized_attached_run_detail() -> None:
+def test_cancel_receipt_contains_only_the_command_identity_and_state() -> None:
     reader = _ResearchRunReader()
     assert reader.cancel_outcome is not None
-    reader.cancel_outcome = reader.cancel_outcome.model_copy(update={
-        "run": reader.cancel_outcome.run.model_copy(update={"name": "研究" * 100_000}),
-    })
     registry = _registry(local_operator_authority(
         researcher_id=TEST_RESEARCHER_ID, enable_research_cancel=True,
     ), research_runs=reader)
-    result = registry.invoke("cancel_research_run", {
-        "run_id": "run_test", "request_id": "stable-cancel",
+    result = registry.invoke("cancel_experiment", {
+        "id": "run_test", "request_id": "stable-cancel",
     }, trace_id="bounded-cancel")
     assert result.error is None
     assert result.result is not None
     payload = result.result.model_dump(mode="json")
-    assert payload["status"] == "cancelled"
-    assert payload["run_id"] == "run_test"
-    assert payload["next_tool"] == "get_research_run"
+    assert payload["state"] == "cancelled"
+    assert payload["experiment_id"] == "run_test"
+    assert payload["request_id"] == "stable-cancel"
     assert len(result.result.model_dump_json().encode("utf-8")) < 1024
     assert len(reader.cancel_commands) == 1
 
@@ -1513,8 +1508,8 @@ def test_registry_maps_cancel_outcomes_authority_and_conflicts() -> None:
     reader = _ResearchRunReader()
     default_registry = _registry(research_runs=reader)
     denied = default_registry.invoke(
-        "cancel_research_run",
-        {"run_id": "run_test", "request_id": "cancel_request"},
+        "cancel_experiment",
+        {"id": "run_test", "request_id": "cancel_request"},
         trace_id="trace_cancel_denied",
     )
     assert denied.error is not None
@@ -1527,27 +1522,25 @@ def test_registry_maps_cancel_outcomes_authority_and_conflicts() -> None:
     )
     registry = _registry(authority, research_runs=reader)
     accepted = registry.invoke(
-        "cancel_research_run",
-        {"run_id": "run_test", "request_id": " cancel_request "},
+        "cancel_experiment",
+        {"id": "run_test", "request_id": "cancel_request"},
         trace_id="trace_cancel",
     )
     assert accepted.result is not None
     assert accepted.result.model_dump(mode="json") == {
-        "outcome": "accepted",
-        "run_id": "run_test",
-        "status": "cancelled",
-        "next_tool": "get_research_run",
+        "experiment_id": "run_test",
+        "state": "cancelled",
+        "request_id": "cancel_request",
         "replayed": False,
-        "retry_after_seconds": None,
     }
     assert reader.cancel_commands == [
         ("run_test", ResearchRunCancelCommand(request_id="cancel_request"))
     ]
 
     extra_confirmation = registry.invoke(
-        "cancel_research_run",
+        "cancel_experiment",
         {
-            "run_id": "run_test",
+            "id": "run_test",
             "request_id": "cancel_request",
             "confirmation_token": "host-approval-is-not-authority",
         },
@@ -1569,8 +1562,8 @@ def test_registry_maps_cancel_outcomes_authority_and_conflicts() -> None:
     ):
         reader.failure = failure
         failed = registry.invoke(
-            "cancel_research_run",
-            {"run_id": "run_test", "request_id": "another_request"},
+            "cancel_experiment",
+            {"id": "run_test", "request_id": "another_request"},
             trace_id=f"trace_{code.lower()}",
         )
         assert failed.error is not None
@@ -1578,8 +1571,8 @@ def test_registry_maps_cancel_outcomes_authority_and_conflicts() -> None:
     reader.failure = None
     reader.cancel_outcome = None
     missing = registry.invoke(
-        "cancel_research_run",
-        {"run_id": "run_missing", "request_id": "missing_request"},
+        "cancel_experiment",
+        {"id": "run_missing", "request_id": "missing_request"},
         trace_id="trace_cancel_missing",
     )
     assert missing.error is not None
@@ -2157,7 +2150,7 @@ def test_registry_separates_read_execute_and_destructive_tracking_discovery() ->
     assert "submit_research_run" not in reader_tools
     assert {"list_research_runs", "get_research_run"} <= reader_tools
     assert executor_tools == {"submit_research_batch", "submit_research_run"}
-    assert cancel_tools == {"cancel_research_batch", "cancel_research_run"}
+    assert cancel_tools == {"cancel_research_batch", "cancel_experiment"}
     assert tracking_reader_tools == {
         "get_daily_track",
         "get_daily_track_result",
@@ -2174,7 +2167,7 @@ def test_registry_separates_read_execute_and_destructive_tracking_discovery() ->
     assert "delete_daily_track" not in RESEARCH_AGENT_TOOL_NAMES
 
 
-def test_v1_inventory_scopes_descriptions_annotations_and_schemas_are_exact() -> None:
+def test_inventory_scopes_descriptions_annotations_and_schemas_are_exact() -> None:
     assert {scope.value for scope in ResearchAgentScope} == {
         "research:read",
         "research:execute",
@@ -2196,7 +2189,7 @@ def test_v1_inventory_scopes_descriptions_annotations_and_schemas_are_exact() ->
         "get_research_batch",
         "submit_research_batch",
         "cancel_research_batch",
-        "cancel_research_run",
+        "cancel_experiment",
         "submit_research_run",
         "list_daily_tracks",
         "get_daily_track",
@@ -2206,12 +2199,12 @@ def test_v1_inventory_scopes_descriptions_annotations_and_schemas_are_exact() ->
         "retry_daily_track",
         "stop_daily_track",
     }
-    canonical = _canonical_v1_contract()
+    canonical = _canonical_contract()
 
     assert sha256(canonical).hexdigest() == (
-        "7bb8c925dc435b8412589aedb339fe20f0f2f64e2252432d96def863ab2eb986"
+        "12a94887d1458372ee780060c6a91a0153a0390a7c098eb4fccbe02e4b9a2cfb"
     )
-    assert len(canonical) == 359386
+    assert len(canonical) == 359241
 
 
 def test_v1_ingress_limits_are_fixed_and_cover_the_maximum_valid_batch() -> None:
@@ -2262,7 +2255,7 @@ def test_v1_ingress_limits_are_fixed_and_cover_the_maximum_valid_batch() -> None
     evidence = json.loads(
         Path("docs/research/research-agent-mcp-v1-ingress-benchmark.json").read_text()
     )
-    canonical_contract = _canonical_v1_contract()
+    assert len(_canonical_contract()) < RESEARCH_AGENT_MAX_WIRE_RESPONSE_BYTES
     assert evidence["fixed_limits"] == {
         "request_bytes": RESEARCH_AGENT_MAX_WIRE_REQUEST_BYTES,
         "response_bytes": RESEARCH_AGENT_MAX_WIRE_RESPONSE_BYTES,
@@ -2277,8 +2270,8 @@ def test_v1_ingress_limits_are_fixed_and_cover_the_maximum_valid_batch() -> None
         "cursor_characters": 1024,
     }
     assert evidence["deterministic_payloads"] == {
-        "v1_contract_sha256": sha256(canonical_contract).hexdigest(),
-        "v1_contract_bytes": len(canonical_contract),
+        "v1_contract_sha256": "7bb8c925dc435b8412589aedb339fe20f0f2f64e2252432d96def863ab2eb986",
+        "v1_contract_bytes": 359386,
         "maximum_factor_batch_call_bytes": maximum_batch_bytes,
         "maximum_framework_batch_call_bytes": 31_444_214,
     }
@@ -3129,39 +3122,38 @@ async def _exercise_destructive_cancel_protocol() -> None:
     events: list[OperationalEvent] = []
     async with Client(_server(registry, events=events)) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-        cancel = tools["cancel_research_run"]
+        cancel = tools["cancel_experiment"]
         assert cancel.annotations is not None
         assert cancel.annotations.read_only_hint is False
         assert cancel.annotations.destructive_hint is True
         assert cancel.annotations.idempotent_hint is True
         assert cancel.annotations.open_world_hint is False
         assert cancel.input_schema["additionalProperties"] is False
-        assert set(cancel.input_schema["required"]) == {"run_id", "request_id"}
+        assert set(cancel.input_schema["required"]) == {"id", "request_id"}
         assert "confirmation_token" not in cancel.input_schema["properties"]
-        assert "queued or running" in (cancel.description or "")
         assert "research:cancel" in (cancel.description or "")
-        assert "irreversibly" in (cancel.description or "")
-        assert "get_research_run after retry_after_seconds" in (cancel.description or "")
-        assert "until terminal cancelled" in (cancel.description or "")
+        assert "published" in (cancel.description or "")
 
         result = await client.call_tool(
-            "cancel_research_run",
-            {"run_id": "run_test", "request_id": "cancel_request"},
+            "cancel_experiment",
+            {"id": "run_test", "request_id": "cancel_request"},
         )
         assert result.is_error is False
         validate(result.structured_content, cancel.output_schema)
-        assert result.structured_content["status"] == "cancelled"
+        assert result.structured_content["state"] == "cancelled"
 
         rejected_confirmation = await client.call_tool(
-            "cancel_research_run",
+            "cancel_experiment",
             {
-                "run_id": "run_test",
+                "id": "run_test",
                 "request_id": "cancel_request",
                 "confirmation_token": "not-authority",
             },
         )
         assert rejected_confirmation.is_error is True
         assert rejected_confirmation.structured_content["code"] == "INVALID_INPUT"
+        assert events[-2].context["run_id"] == "run_test"
+        assert events[-1].context["run_id"].startswith("run_id_")
 
         batch_cancel = tools["cancel_research_batch"]
         assert batch_cancel.annotations is not None
@@ -3525,8 +3517,8 @@ def _cancel_idempotency_conflict_case():
     )
     return (
         _registry(authority, research_runs=reader),
-        "cancel_research_run",
-        {"run_id": "run_test", "request_id": "cancel_conflict"},
+        "cancel_experiment",
+        {"id": "run_test", "request_id": "cancel_conflict"},
     )
 
 

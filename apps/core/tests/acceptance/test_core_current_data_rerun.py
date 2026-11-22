@@ -174,10 +174,10 @@ def test_current_data_rerun_keeps_parameters_and_original_result_without_old_gen
             **track_command, "request_id": "cancel-current-data-run",
         })
         assert queued.status_code == 202, queued.text
-        cancelled = client.post(f"/api/research-runs/{queued.json()['id']}/cancel",
+        cancelled = client.post(f"/api/experiments/{queued.json()['id']}/cancel",
                                 json={"request_id": "cancel-rerun"})
         assert cancelled.status_code == 200, cancelled.text
-        assert cancelled.json()["status"] == "cancelled"
+        assert cancelled.json()["state"] == "cancelled"
 
         for source in ({"kind": "research_run", "run_id": new_id},
                        track_command["rerun_source"]):

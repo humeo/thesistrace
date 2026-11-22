@@ -750,13 +750,18 @@ class ResearchRunSummary(BaseModel):
         return self
 
 
-class ResearchRunCancelOutcome(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+ResearchResourceId = Annotated[
+    str, Field(strict=True, min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._~-]*$")
+]
 
-    outcome: Literal["accepted"] = "accepted"
-    run: ResearchRunSummary
+
+class CancelExperimentReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    request_id: ResearchResourceId
+    experiment_id: ResearchResourceId
+    state: ResearchRunStatus
     replayed: bool
-    retry_after_seconds: Annotated[int, Field(strict=True, ge=1, le=60)] | None
 
 
 class ResearchRunAdmissionAccepted(BaseModel):
@@ -836,7 +841,7 @@ class ResearchRunAuthorableInput(BaseModel):
 class ResearchRunCancelCommand(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    request_id: RequestId
+    request_id: ResearchResourceId
 
 
 class StartTrackingCommand(BaseModel):

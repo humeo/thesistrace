@@ -15,7 +15,13 @@ from pathlib import Path
 
 import anyio
 import pytest
-from core_runtime import TEST_RESEARCHER, drop_product_schemas, isolated_core_settings
+from core_runtime import (
+    TEST_RESEARCHER,
+    create_initialized_test_app,
+    drop_product_schemas,
+    isolated_core_settings,
+)
+from fastapi.testclient import TestClient
 from mcp.client import Client
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from pydantic import TypeAdapter
@@ -88,7 +94,7 @@ async def _exercise_research_runs(
         assert {"list_research_runs", "get_research_run", "submit_research_run"} <= (
             tool_names
         )
-        assert "cancel_research_run" not in tool_names
+        assert "cancel_experiment" not in tool_names
         assert "retry_research_run" not in tool_names
         assert all("delete" not in name for name in tool_names)
 
@@ -443,9 +449,9 @@ async def _exercise_research_runs(
             _command("mcp-cancel-conflict-target", research_kind="factor_evaluation"),
         )
         denied_cancel = await client.call_tool(
-            "cancel_research_run",
+            "cancel_experiment",
             {
-                "run_id": cancel_target.structured_content["run_id"],
+                "id": cancel_target.structured_content["run_id"],
                 "request_id": "mcp-cancel-request",
             },
         )
@@ -479,7 +485,7 @@ async def _exercise_research_runs(
             enable_research_cancel=True,
         ) as client:
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-            cancel_tool = tools["cancel_research_run"]
+            cancel_tool = tools["cancel_experiment"]
             assert cancel_tool.annotations is not None
             assert cancel_tool.annotations.read_only_hint is False
             assert cancel_tool.annotations.destructive_hint is True
@@ -487,9 +493,9 @@ async def _exercise_research_runs(
             assert cancel_tool.annotations.open_world_hint is False
 
             rejected_confirmation = await client.call_tool(
-                "cancel_research_run",
+                "cancel_experiment",
                 {
-                    "run_id": cancel_target.structured_content["run_id"],
+                    "id": cancel_target.structured_content["run_id"],
                     "request_id": "mcp-cancel-request",
                     "confirmation_token": "host-confirmation-is-not-authority",
                 },
@@ -498,24 +504,34 @@ async def _exercise_research_runs(
             assert rejected_confirmation.structured_content["code"] == "INVALID_INPUT"
 
             missing_cancel = await client.call_tool(
-                "cancel_research_run",
-                {"run_id": "run_missing", "request_id": "mcp-cancel-missing"},
+                "cancel_experiment",
+                {"id": "run_missing", "request_id": "mcp-cancel-missing"},
             )
             assert missing_cancel.is_error is True
             assert missing_cancel.structured_content["code"] == "NOT_FOUND"
 
             cancelled = await client.call_tool(
-                "cancel_research_run",
+                "cancel_experiment",
                 {
-                    "run_id": cancel_target.structured_content["run_id"],
+                    "id": cancel_target.structured_content["run_id"],
                     "request_id": "mcp-cancel-request",
                 },
             )
             assert cancelled.is_error is False
-            assert cancelled.structured_content["outcome"] == "accepted"
-            assert cancelled.structured_content["status"] == "cancelling"
-            assert cancelled.structured_content["replayed"] is False
-            assert cancelled.structured_content["retry_after_seconds"] == 2
+            expected = {
+                "experiment_id": cancel_target.structured_content["run_id"],
+                "request_id": "mcp-cancel-request",
+                "state": "cancelling",
+                "replayed": False,
+            }
+            assert cancelled.structured_content == expected
+            with TestClient(create_initialized_test_app(settings)) as rest:
+                replay = rest.post(
+                    f"/api/experiments/{expected['experiment_id']}/cancel",
+                    json={"request_id": expected["request_id"]},
+                )
+            assert replay.status_code == 200
+            assert replay.json() == {**expected, "replayed": True}
 
             concurrent_replays = await _concurrent_stdio_cancel_replays(
                 settings,
@@ -525,19 +541,14 @@ async def _exercise_research_runs(
             )
             assert all(not result.is_error for result in concurrent_replays)
             assert all(
-                (result.structured_content["run_id"], result.structured_content["status"])
-                == (cancelled.structured_content["run_id"], cancelled.structured_content["status"])
-                for result in concurrent_replays
-            )
-            assert all(
-                result.structured_content["replayed"] is True
+                result.structured_content == {**expected, "replayed": True}
                 for result in concurrent_replays
             )
 
             idempotency_conflict = await client.call_tool(
-                "cancel_research_run",
+                "cancel_experiment",
                 {
-                    "run_id": conflict_target.structured_content["run_id"],
+                    "id": conflict_target.structured_content["run_id"],
                     "request_id": "mcp-cancel-request",
                 },
             )
@@ -549,9 +560,9 @@ async def _exercise_research_runs(
             _install_transient_cancel_failure(settings)
             try:
                 temporarily_unavailable = await client.call_tool(
-                    "cancel_research_run",
+                    "cancel_experiment",
                     {
-                        "run_id": conflict_target.structured_content["run_id"],
+                        "id": conflict_target.structured_content["run_id"],
                         "request_id": "mcp-cancel-temporary",
                     },
                 )
@@ -574,14 +585,14 @@ async def _exercise_research_runs(
             assert conflict_target_detail.structured_content["status"] == "queued"
 
             terminal_conflict = await client.call_tool(
-                "cancel_research_run",
+                "cancel_experiment",
                 {
-                    "run_id": factor.structured_content["run_id"],
+                    "id": factor.structured_content["run_id"],
                     "request_id": "mcp-cancel-terminal",
                 },
             )
-            assert terminal_conflict.is_error is True
-            assert terminal_conflict.structured_content["code"] == "STATE_CONFLICT"
+            assert terminal_conflict.is_error is False
+            assert terminal_conflict.structured_content["state"] == "succeeded"
     finally:
         release_worker.set()
         await _join_or_stop_worker_process(worker_process)
@@ -594,17 +605,14 @@ async def _exercise_research_runs(
         enable_research_cancel=True,
     ) as client:
         replay = await client.call_tool(
-            "cancel_research_run",
+            "cancel_experiment",
             {
-                "run_id": cancel_target.structured_content["run_id"],
+                "id": cancel_target.structured_content["run_id"],
                 "request_id": "mcp-cancel-request",
             },
         )
         assert replay.is_error is False
-        assert replay.structured_content["run_id"] == cancelled.structured_content["run_id"]
-        assert replay.structured_content["status"] == cancelled.structured_content["status"]
-        assert replay.structured_content["replayed"] is True
-        assert replay.structured_content["retry_after_seconds"] == 2
+        assert replay.structured_content == {**expected, "replayed": True}
         stable_cancelled = await client.call_tool(
             "get_research_run",
             {"run_id": cancel_target.structured_content["run_id"]},
@@ -1020,8 +1028,8 @@ async def _concurrent_stdio_cancel_replays(
         ) as client:
             results.append(
                 await client.call_tool(
-                    "cancel_research_run",
-                    {"run_id": run_id, "request_id": request_id},
+                    "cancel_experiment",
+                    {"id": run_id, "request_id": request_id},
                 )
             )
 

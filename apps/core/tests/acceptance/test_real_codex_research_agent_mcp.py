@@ -387,7 +387,7 @@ def test_real_codex_completes_reconnected_stdio_research_loop(tmp_path: Path) ->
             "discovered_tool_names": discovered_tools,
             "dangerous_tools_absent": [
                 "cancel_research_batch",
-                "cancel_research_run",
+                "cancel_experiment",
                 "stop_daily_track",
             ],
             "authoring": {

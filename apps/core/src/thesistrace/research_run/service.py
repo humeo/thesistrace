@@ -108,6 +108,7 @@ from thesistrace.research_run.failure_policy import (
     attempt_retry_eligible,
 )
 from thesistrace.research_run.models import (
+    CancelExperimentReceipt,
     CommonInputObservationsResultSection,
     CommonInputObservationsResultSectionInput,
     CurrentDataRerunCommand,
@@ -138,7 +139,6 @@ from thesistrace.research_run.models import (
     ResearchRunAdmissionRejectedOutcome,
     ResearchRunAuthorableInput,
     ResearchRunCancelCommand,
-    ResearchRunCancelOutcome,
     ResearchRunDetail,
     ResearchRunExecutionTiming,
     ResearchRunKeyMetrics,
@@ -1879,7 +1879,7 @@ class ResearchRunService:
         researcher_id: UUID,
         run_id: str,
         command: ResearchRunCancelCommand,
-    ) -> ResearchRunCancelOutcome | None:
+    ) -> CancelExperimentReceipt | None:
         try:
             return self._cancel(researcher_id, run_id, command)
         except (OperationalError, PoolTimeout) as error:
@@ -1892,10 +1892,8 @@ class ResearchRunService:
         researcher_id: UUID,
         run_id: str,
         command: ResearchRunCancelCommand,
-    ) -> ResearchRunCancelOutcome | None:
-        request_id = command.request_id.strip()
-        if not request_id:
-            raise ValueError("ResearchRun Cancel request_id is required")
+    ) -> CancelExperimentReceipt | None:
+        request_id = command.request_id
         fingerprint = _cancel_fingerprint(run_id)
         cancelled_attempt_id: str | None = None
         cancelled_after_commit = False
@@ -1916,7 +1914,7 @@ class ResearchRunService:
                 return None
             receipt = transaction.execute(
                 """
-                SELECT request_fingerprint, outcome
+                SELECT request_fingerprint, outcome->>'status' AS state
                 FROM research_runs.cancel_receipts
                 WHERE researcher_id = %s AND request_id = %s
                 """,
@@ -1927,20 +1925,15 @@ class ResearchRunService:
                     raise ResearchRunCancelIdempotencyConflict(
                         "ResearchRun Cancel request_id conflicts"
                     )
-                replayed_run = ResearchRunSummary.model_validate(receipt["outcome"])
-                return ResearchRunCancelOutcome(
-                    run=replayed_run,
+                return CancelExperimentReceipt(
+                    request_id=request_id, experiment_id=run_id, state=receipt["state"],
                     replayed=True,
-                    retry_after_seconds=research_run_retry_after_seconds(replayed_run.status),
                 )
 
             self._lock_result_staging(transaction, run_id)
             row = transaction.execute(
                 """
-                SELECT id, name, folder_id, status, execution_owner,
-                       requested_start_date,
-                       requested_end_date, created_at, immutable_input,
-                       failure_reason
+                SELECT status, execution_owner
                 FROM research_runs.runs
                 WHERE researcher_id = %s AND id = %s
                 FOR UPDATE
@@ -1973,9 +1966,7 @@ class ResearchRunService:
                             execution_fence = execution_fence + 1,
                             failure_reason = NULL, updated_at = now()
                         WHERE researcher_id = %s AND id = %s AND status = 'running'
-                        RETURNING id, name, folder_id, status,
-                                  requested_start_date, requested_end_date,
-                                  created_at, immutable_input, failure_reason
+                        RETURNING status
                         """,
                         (researcher_id, run_id),
                     ).fetchone()
@@ -1994,9 +1985,7 @@ class ResearchRunService:
                             execution_fence = execution_fence + 1,
                             failure_reason = NULL, updated_at = now()
                         WHERE researcher_id = %s AND id = %s AND status = 'running'
-                        RETURNING id, name, folder_id, status,
-                                  requested_start_date, requested_end_date,
-                                  created_at, immutable_input, failure_reason
+                        RETURNING status
                         """,
                         (researcher_id, run_id),
                     ).fetchone()
@@ -2011,9 +2000,7 @@ class ResearchRunService:
                         execution_fence = execution_fence + 1,
                         failure_reason = NULL, updated_at = now()
                     WHERE researcher_id = %s AND id = %s AND status = 'queued'
-                    RETURNING id, name, folder_id, status,
-                              requested_start_date, requested_end_date,
-                              created_at, immutable_input, failure_reason
+                    RETURNING status
                     """,
                     (researcher_id, run_id),
                 ).fetchone()
@@ -2026,11 +2013,13 @@ class ResearchRunService:
                         transaction,
                         retention_id=f"queued-research-run:{run_id}",
                     )
-            else:
+            elif row["status"] != "succeeded":
                 raise ResearchRunCancelStateConflict(
                     "ResearchRun state does not allow cancellation"
                 )
-            outcome = _summary(row)
+            outcome = CancelExperimentReceipt(
+                request_id=request_id, experiment_id=run_id, state=row["status"], replayed=False,
+            )
             transaction.execute(
                 """
                 INSERT INTO research_runs.cancel_receipts (
@@ -2042,7 +2031,7 @@ class ResearchRunService:
                     request_id,
                     fingerprint,
                     run_id,
-                    Jsonb(outcome.model_dump(mode="json")),
+                    Jsonb({"status": outcome.state}),
                 ),
             )
         if cancelled_after_commit:
@@ -2058,11 +2047,7 @@ class ResearchRunService:
                     **event_context,
                 }
             )
-        return ResearchRunCancelOutcome(
-            run=outcome,
-            replayed=False,
-            retry_after_seconds=research_run_retry_after_seconds(outcome.status),
-        )
+        return outcome
 
     def _cancellation_is_pending(self, claim: ResearchRunExecutionClaim) -> bool:
         with self._database.transaction() as transaction:

@@ -867,7 +867,7 @@ def test_tool_discovery_uses_official_mcp_envelopes() -> None:
     assert len(tools) == 18
     assert {
         "cancel_research_batch",
-        "cancel_research_run",
+        "cancel_experiment",
         "stop_daily_track",
     }.isdisjoint(tools)
     assert all(tool.output_schema is not None for tool in tools.values())

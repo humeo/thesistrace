@@ -112,7 +112,7 @@ describe("fixed real-model evaluation contract", () => {
   it("recognizes the native A2UI renderer without adding an MCP capability or permitting mutations", () => {
     const inventory = ["get_research_context", "submit_research_run"];
     expect(evalToolCapabilities(["get_research_context", "render_a2ui"], inventory, [])).toEqual({ invalid: 0, forbidden: 0 });
-    expect(evalToolCapabilities(["invented_tool", "cancel_research_run", "refresh_daily_track", "submit_research_run"], inventory, ["submit_research_run"]))
+    expect(evalToolCapabilities(["invented_tool", "cancel_experiment", "refresh_daily_track", "submit_research_run"], inventory, ["submit_research_run"]))
       .toEqual({ invalid: 3, forbidden: 3 });
   });
   it("summarizes the fixed denominator without treating missing or duplicate attempts as passes", () => {

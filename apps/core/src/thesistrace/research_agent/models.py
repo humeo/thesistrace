@@ -23,7 +23,9 @@ from thesistrace.research_batch.models import (
 from thesistrace.research_folder.models import ResearchFolderSummary
 from thesistrace.research_run.models import (
     RequestId,
+    ResearchResourceId,
     ResearchRunAdmissionIssue,
+    ResearchRunCancelCommand,
     ResearchRunQuery,
     ResearchRunStatus,
     ResearchSpec,
@@ -230,11 +232,8 @@ class GetResearchRunInput(BaseModel):
     run_id: ResearchRunId
 
 
-class CancelResearchRunInput(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-    run_id: ResearchRunId
-    request_id: RequestId
+class CancelExperimentInput(ResearchRunCancelCommand):
+    id: ResearchResourceId
 
 
 class ListResearchBatchesInput(BaseModel):
@@ -255,17 +254,6 @@ class CancelResearchBatchInput(BaseModel):
 
     batch_id: ResearchBatchId
     request_id: RequestId
-
-
-class CancelResearchRunOutcome(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-    outcome: Literal["accepted"] = "accepted"
-    run_id: ResearchRunId
-    status: ResearchRunStatus
-    replayed: bool
-    retry_after_seconds: Annotated[int, Field(strict=True, ge=1, le=60)] | None
-    next_tool: Literal["get_research_run"] = "get_research_run"
 
 
 class CancelResearchBatchOutcome(BaseModel):

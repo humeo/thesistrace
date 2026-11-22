@@ -36,7 +36,7 @@ test('default MCP deployment includes whole-spec diagnosis without destructive p
   const f = fixture(t);
   const tools = JSON.parse(f.values.THESISTRACE_MCP_DEPLOYMENT_TOOLS);
   assert.ok(tools.includes('diagnose_research_spec'));
-  for (const name of ['cancel_research_run', 'cancel_research_batch', 'stop_daily_track']) {
+  for (const name of ['cancel_experiment', 'cancel_research_batch', 'stop_daily_track']) {
     assert.ok(!tools.includes(name));
   }
 });
