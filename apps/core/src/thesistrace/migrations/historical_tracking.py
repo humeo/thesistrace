@@ -2,6 +2,7 @@
 
 import json
 from decimal import Decimal
+from functools import partial
 
 from psycopg.types.json import Jsonb
 
@@ -15,6 +16,7 @@ from thesistrace.research_run.reporting import report_tables
 from thesistrace.research_run.result import portfolio_table_payloads
 from thesistrace.research_run.versions import bind_version
 
+from .archived_settlement import experiment_segments, tracking_segments
 from .historical_plans import historical_plan
 from .research_versions_0018 import MIGRATION, original_portfolio, project, verify_objects
 
@@ -41,7 +43,7 @@ def inception_row(terminal):
     }
 
 
-def archive_track(tx, pub, track, apply, verification):
+def archive_track(tx, pub, track, apply, verification, settings):
     origin = track["origin"]
     initial = origin["initial_strategy_state"]
     inception = initial["session"]
@@ -76,6 +78,8 @@ def archive_track(tx, pub, track, apply, verification):
     replay = None
     failure = None
     previous = None
+    previous_checkpoint = None
+    previous_date = None
     previous_nav = initial["net_nav"]
     anchored_at = (
         initial["last_daily_observation"].get("open_as_of") or inception + "T09:30:00+08:00"
@@ -112,6 +116,17 @@ def archive_track(tx, pub, track, apply, verification):
         nav = Decimal(terminal["net_nav"])
         metrics["net_cumulative_return"] = float(nav / Decimal(initial["net_nav"]) - 1)
         metrics["maximum_drawdown"]["value"] = float(observation["maximum_drawdown"])
+
+        if previous is None:
+            replay_fills = partial(
+                experiment_segments, settings, origin["immutable_input"],
+                origin["verified_result"]["research_run_id"],
+            )
+        else:
+            replay_fills = partial(
+                tracking_segments, settings, track, item, previous_checkpoint, previous_date,
+            )
+
         settlement_ref = ref
         if previous is None:
             seed = origin["verified_result"]["result_manifest_sha256"]
@@ -133,6 +148,7 @@ def archive_track(tx, pub, track, apply, verification):
             initial["net_nav"],
             baseline_at=anchored_at,
             settlement_ref=settlement_ref,
+            replay=replay_fills,
         )
         # Tracking published since-inception return and drawdown independently of
         # the seed experiment. Its absolute fee and turnover history belong to the seed.
@@ -181,6 +197,7 @@ def archive_track(tx, pub, track, apply, verification):
             except (ValueError, ResearchExecutionError, ResearchOperationError) as error:
                 failure = str(error)
         previous, previous_nav = ref.manifest_sha256, terminal["net_nav"]
+        previous_checkpoint, previous_date = checkpoint, last
     coordinate = tx.execute(
         "SELECT current_checkpoint_manifest_sha256 AS ref FROM "
         "daily_tracks.session_tracking_states WHERE track_id=%s",
@@ -238,7 +255,7 @@ def archive_track(tx, pub, track, apply, verification):
     return len(checkpoints), reason
 
 
-def migrate_tracks(tx, publication, apply, verification):
+def migrate_tracks(tx, publication, apply, verification, settings):
     publications = 0
     archived = []
     for track in tx.execute(
@@ -254,7 +271,7 @@ def migrate_tracks(tx, publication, apply, verification):
                 raise ValueError(
                     f"Finish outstanding tracking advance for {track['id']} before migration"
                 )
-            count, reason = archive_track(tx, publication, track, apply, verification)
+            count, reason = archive_track(tx, publication, track, apply, verification, settings)
             publications += count
             if reason:
                 archived.append({"id": track["id"], "reason": reason})

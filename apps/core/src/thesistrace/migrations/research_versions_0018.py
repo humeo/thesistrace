@@ -3,6 +3,7 @@
 import argparse
 import json
 from dataclasses import replace
+from functools import partial
 from importlib.resources import files
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from psycopg.types.json import Jsonb
 from thesistrace._postgres import PostgresDatabase
 from thesistrace._postgres.schema import _fingerprint
 from thesistrace.entrypoints.runtime import CoreSettings
+from thesistrace.migrations.archived_settlement import experiment_segments, verified_buys
 from thesistrace.migrations.historical_plans import archived_portfolio, historical_plan
 from thesistrace.migrations.source_grants_0017 import TARGET as SOURCE
 from thesistrace.migrations.source_grants_0017 import target_schemas as previous_schemas
@@ -63,7 +65,7 @@ def verify_objects(tx, publication, ref):
     return names
 
 
-def saved_report(tx, publication, ref, frozen):
+def saved_report(tx, publication, ref, frozen, replay):
     names = verify_objects(tx, publication, ref)
     if "research_report" in names:
         return payloads(tx, publication, ref, ["research_report"])["research_report"], True
@@ -90,6 +92,7 @@ def saved_report(tx, publication, ref, frozen):
         terminal,
         summary["metrics"],
         summary["initial_cash_cny"],
+        replay=replay,
     ), False
 
 
@@ -105,6 +108,7 @@ def original_portfolio(
     *,
     baseline_at=None,
     settlement_ref=None,
+    replay=None,
 ):
     from thesistrace.publication.service import PublicationPayloadExpired
     from thesistrace.research_kernel.strategy import strategy_event_id
@@ -146,6 +150,10 @@ def original_portfolio(
                 else None
                 for item in positions
             }
+            if any(v is None for v in locked.values()) and replay is not None:
+                recovered = verified_buys(tx, settlement_ref or ref, last, replay())
+                if recovered is not None:
+                    locked = recovered
     if terminal.get("pending_target") and "positions" not in terminal:
         from thesistrace.research_run.reports import _terminal_positions
 
@@ -178,7 +186,7 @@ def project(tx, publication, ref, report, data_ref, *, rows_ref=None):
     bind_version(tx, ref.manifest_sha256, header_ref, rows_ref or ref.manifest_sha256, data_ref)
 
 
-def experiments(tx, publication, apply):
+def experiments(tx, publication, apply, settings):
     total = 0
     with tx.cursor(name="migrate_research_experiments") as items:
         items.execute(
@@ -198,7 +206,13 @@ def experiments(tx, publication, apply):
                 metrics = None
                 if digest:
                     ref = PublishedRef(digest, "research.result", row["result_provenance"])
-                    report, current = saved_report(tx, publication, ref, frozen)
+                    report, current = saved_report(
+                        tx,
+                        publication,
+                        ref,
+                        frozen,
+                        partial(experiment_segments, settings, original, row["id"]),
+                    )
                     metrics = published_metric_values(report)
                     if apply:
                         if current:
@@ -280,12 +294,14 @@ def migrate(db, publication, settings, *, apply=False):
             raise ValueError(f"Finish outstanding historical experiment {outstanding['id']} first")
         if apply:
             tx.execute(ddl())
-        counts = {"experiments": experiments(tx, publication, apply)}
+        counts = {"experiments": experiments(tx, publication, apply, settings)}
         from thesistrace.migrations.historical_tracking import migrate_tracks
         from thesistrace.migrations.verify_tracking_prefix import PrefixVerification
 
         counts.update(
-            migrate_tracks(tx, publication, apply, PrefixVerification(db, publication, settings))
+            migrate_tracks(
+                tx, publication, apply, PrefixVerification(db, publication, settings), settings
+            )
         )
         if not apply:
             return {**report, "status": "validated", **counts}

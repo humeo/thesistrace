@@ -97,7 +97,8 @@ def historical_plan(value, data_ref):
                     isinstance(module, dict)
                     or slot == "portfolio_construction"
                     and (
-                        strategy["weighting"] != "equal_weight"
+                        strategy["selection_every_sessions"] != 1
+                        or strategy["weighting"] != "equal_weight"
                         or strategy["exposure_source"].strip() not in {"1", "1.0"}
                     )
                 ):
@@ -121,13 +122,6 @@ def historical_plan(value, data_ref):
                     params = {"signal": "alpha"}
                 if slot == "portfolio_construction":
                     params = {"k": strategy["holdings_count"]}
-                    interval = strategy["selection_every_sessions"]
-                    if interval != 1:
-                        schedule = {
-                            "at": "after_close",
-                            "every_sessions": interval,
-                            "anchor": "first_decision",
-                        }
                 modules[slot] = {
                     "kind": "registered",
                     "module_ref": names[module],

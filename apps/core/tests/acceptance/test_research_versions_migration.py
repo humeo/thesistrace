@@ -116,7 +116,42 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                     "request_id": "archived-last-day-buy",
                     "start_date": SESSIONS[1],
                 }
-                for value in (factor, strategy, invested, final_buy):
+                add_to_position = {
+                    **invested,
+                    "request_id": "archived-accumulation",
+                    "initial_cash_cny": "3000",
+                    "program": {
+                        "source": (
+                            "from quantgrove import target_weights\n"
+                            "def decide(data, account, state):\n"
+                            "    weight = 1.0 if account.positions else 0.4\n"
+                            "    return target_weights({data.candidates[0]: weight})\n"
+                        )
+                    },
+                }
+                weekly_portfolio = {
+                    "request_id": "archived-weekly-portfolio",
+                    "name": "Weekly selection",
+                    "folder_id": "folder_default",
+                    "research_kind": "strategy_backtest",
+                    "strategy_mode": "framework",
+                    "universe": "top300",
+                    "neutralization": "none",
+                    "formula": "close",
+                    "start_date": SESSIONS[0],
+                    "end_date": SESSIONS[2],
+                    "initial_cash_cny": "1000",
+                    "holdings_count": 1,
+                    "selection_every_sessions": 5,
+                }
+                for value in (
+                    factor,
+                    strategy,
+                    invested,
+                    final_buy,
+                    add_to_position,
+                    weekly_portfolio,
+                ):
                     cmd = TypeAdapter(ResearchRunSubmissionCommand).validate_python(value)
                     ids.append(runtime.research_runs.admit(owner, cmd).id)
                     assert runtime.research_runs.process_next()
@@ -154,8 +189,8 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                     tx.execute(
                         "UPDATE publication.payload_retention SET published_at=published_at "
                         "-interval '10 days',expires_at=expires_at-interval '10 days' "
-                        "WHERE manifest_sha256=%s",
-                        (refs[3],),
+                        "WHERE manifest_sha256=ANY(%s)",
+                        ([refs[3], refs[4]],),
                     )
                 pg_backup = tmp_path / "research-source.sql"
                 container = subprocess.check_output(
@@ -281,6 +316,33 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
             for ref in (stopped_row["result_ref"], refs[3]):
                 holdings = rest.get("/api/results/" + ref + "/tables/terminal_holdings").json()
                 assert holdings["rows"][0]["values"]["sellable_shares"] == 0, holdings
+            old_position = rest.get("/api/results/" + refs[4] + "/tables/terminal_holdings").json()
+            assert old_position["rows"][0]["values"]["sellable_shares"] == 100, old_position
+            assert old_position["rows"][0]["values"]["shares"] > 100
+            periodic = rest.get("/api/experiments/" + ids[5], params={"include_plan": True}).json()
+            assert periodic["plan"]["task"]["strategy"]["schedule"] == {
+                "at": "after_close",
+                "rule": "every_session",
+            }
+            rerun = rest.post(
+                "/api/experiments",
+                json={
+                    "request_id": "rerun-weekly-portfolio",
+                    "plan": {"plan_ref": periodic["plan_ref"]},
+                    "run": periodic["run"],
+                },
+            )
+            assert rerun.status_code == 202, rerun.text
+            with db.transaction() as tx:
+                saved = tx.execute(
+                    "SELECT immutable_input->'strategy' AS strategy FROM research_runs.runs "
+                    "WHERE id=%s",
+                    (rerun.json()["experiment_id"],),
+                ).fetchone()["strategy"]
+            assert saved["selection_every_sessions"] == 5
+            assert rest.app.state.core_runtime.research_runs.process_next()
+            latest_week = rest.get("/api/experiments/" + rerun.json()["experiment_id"]).json()
+            assert latest_week["state"] == "succeeded", latest_week
             anyio.run(
                 _read_both, rest, settings, tmp_path, ids, refs, tracking.id, checkpoint, blocked.id
             )

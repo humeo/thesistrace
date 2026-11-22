@@ -424,6 +424,16 @@ class ResearchResults:
             for row in rows:
                 key = [row[name] for name in primary_key]
                 if (after is None or key > after) and _matches(row, filters):
+                    if (
+                        name == "terminal_holdings"
+                        and "sellable_shares" in selection
+                        and row["sellable_shares"] is None
+                    ):
+                        raise ResearchOperationError(
+                            "INPUT_NOT_READY",
+                            "Archived settlement quantity cannot be verified",
+                            path="/select",
+                        )
                     projected = DataRow(values={k: row[k] for k in selection})
                     if (
                         name in {"factor_daily_stats", "portfolio_daily_account"}
