@@ -11,7 +11,7 @@ from thesistrace.daily_holding_evidence import (
     merge_verified_holding_segment,
     stage_holding_evidence,
 )
-from thesistrace.publication import ParquetRowsPayload, StagedPayload, VerifiedBundle
+from thesistrace.publication import JsonPayload, ParquetRowsPayload, StagedPayload, VerifiedBundle
 from thesistrace.research_kernel.common_inputs import common_input_references
 from thesistrace.research_kernel.factor_evidence import (
     factor_resolution_coordinates,
@@ -23,6 +23,7 @@ from thesistrace.research_run.factor_result import (
     factor_daily_payload,
     read_factor_daily_partition,
 )
+from thesistrace.research_run.factor_samples import SAMPLE_CONTRACT, stage_samples
 from thesistrace.research_run.models import ImmutableRunInput
 from thesistrace.research_run.reporting import factor_report
 from thesistrace.research_run.result import (
@@ -89,7 +90,7 @@ class EvidenceScope:
 
     def validate_checkpoint_factor(self, ordinal: int, rows: object) -> None:
         self.checkpoint_sessions(ordinal)
-        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        if not isinstance(rows, Sequence) or any(not isinstance(row, dict) for row in rows):
             raise ResearchResultError("Factor Chunk observations are invalid")
         try:
             values = validate_factor_observations(rows)
@@ -146,6 +147,7 @@ class CheckpointEvidencePayloads:
     observation: StagedPayload | None
     common: StagedPayload | None
     factor: StagedPayload | None
+    samples: dict
     events: dict[str, StagedPayload]
     holdings: dict[str, StagedPayload]
 
@@ -157,8 +159,11 @@ class AssembledResultEvidence:
     sessions: tuple[str, ...]
 
     def enforce_budget(self, exact_bytes: int) -> None:
+        sample_index = self.payloads.get("factor_samples")
+        sample_budget = (sum(8192 + 256 * p["count"] for p in sample_index.value)
+                         if sample_index else 0)
         enforce_result_bundle_budget(
-            exact_bytes,
+            max(0, exact_bytes - sample_budget),
             len(self.sessions),
             strategy_event_count=strategy_event_record_count(self.payloads),
             strategy_target_count=strategy_event_record_count(
@@ -190,6 +195,8 @@ def checkpoint_evidence_names(row: Mapping[str, object]) -> frozenset[str]:
     ):
         if row[field] is not None:
             names.add(name)
+    if row["factor_observation_payload"]:
+        names.update(row["factor_observation_payload"].get("samples", {}))
     return frozenset(names)
 
 
@@ -203,6 +210,8 @@ class ResultEvidence:
         self._holdings = HoldingEvidencePublication()
         self._strategy = StrategyEvidencePublication()
         self._factor = FactorEvidencePublication()
+        self._sample_parts = {}
+        self._sample_index = []
         self._factor_chunks = 0
         self._checkpoint_count = 0
 
@@ -241,6 +250,8 @@ class ResultEvidence:
             else None,
             common=stage(common_input_observation_payload(common)) if common else None,
             factor=stage(factor_daily_payload(factor)) if factor else None,
+            samples=stage_samples(chunk.get("factor_samples", ()), factor, stage)
+            if self.scope.input.collect_factor_samples else {},
             events=stage_strategy_evidence(
                 publication, events, sessions=sessions, staging_authority=staging_authority
             )
@@ -428,6 +439,11 @@ class ResultEvidence:
                 bundle.payloads["factor_daily_observations"].content
             )
             self._factor.add(staged, factor)
+            for name, descriptor in row["factor_observation_payload"].get("samples", {}).items():
+                sample = verified(name, descriptor["payload"], SAMPLE_CONTRACT)
+                part = f"factor_samples.part-{len(self._sample_parts):06d}"
+                self._sample_parts[part] = sample
+                self._sample_index.append({"part": part, **descriptor["range"]})
         self.scope.validate_checkpoint_factor(ordinal, factor)
         if row["observation_payload"] is not None:
             staged = verified(
@@ -492,6 +508,9 @@ class ResultEvidence:
             ):
                 raise ResearchResultError("Factor Batch evidence coverage is incomplete")
             payloads.update(self._factor.finish(summary=final_values["factor_summary"]))
+            if self.scope.input.collect_factor_samples:
+                payloads.update(self._sample_parts)
+                payloads["factor_samples"] = JsonPayload(self._sample_index)
             if (frozen := self.scope.input.research_plan) is not None:
                 payloads["research_report"] = factor_report(
                     frozen, payloads["factor_period_statistics"].value,

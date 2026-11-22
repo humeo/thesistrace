@@ -13,10 +13,12 @@ from pydantic import BaseModel, ConfigDict, RootModel, model_validator
 
 from thesistrace._paging import CollectionPagination, InvalidPageCursor, PageCapacityError
 from thesistrace.publication import Publication, PublicationUnavailableError, PublishedRef
+from thesistrace.publication.payload_retention import PayloadRetention
 from thesistrace.research_access import ResearchActor, ResearchScope
 from thesistrace.research_contract import validate_tool_input
 from thesistrace.research_errors import ResearchOperationError, ResourceId
 from thesistrace.research_run.factor_result import read_factor_daily_page
+from thesistrace.research_run.factor_samples import read_partition
 from thesistrace.research_run.models import FrozenResearchPlan
 from thesistrace.research_run.service import ResearchRunService
 
@@ -37,12 +39,28 @@ class ResultQuery(BaseModel):
         return arguments
 
 
+class EvidenceQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    evidence_ref: ResourceId
+    select: list[str] | None = None
+    where: dict | None = None
+    limit: int = 20
+    cursor: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def valid_request(cls, arguments):
+        validate_tool_input("read_evidence", arguments)
+        return arguments
+
+
 class ResultRead(RootModel[dict]):
     pass
 
 
 class DataRow(BaseModel):
     values: dict
+    evidence_ref: str | None = None
 
 
 def _validate_filter(column, predicate):
@@ -161,13 +179,18 @@ def _factor_day_rows(observations, table):
 
 class ResearchResults:
     def __init__(
-        self, runs: ResearchRunService, publication: Publication, pages: CollectionPagination
+        self,
+        runs: ResearchRunService,
+        publication: Publication,
+        pages: CollectionPagination,
+        retention: PayloadRetention,
     ):
         self._runs = runs
         self._publication = publication
         self._pages = pages
+        self._retention = retention
 
-    def read(self, actor: ResearchActor, query: ResultQuery) -> ResultRead:
+    def read(self, actor: ResearchActor, query: ResultQuery | EvidenceQuery) -> ResultRead:
         try:
             return self._read(actor, query)
         except (OperationalError, PoolTimeout, PublicationUnavailableError) as error:
@@ -183,25 +206,43 @@ class ResearchResults:
                 "ROW_TOO_LARGE", "A result row exceeds the page budget"
             ) from error
 
-    def _read(self, actor: ResearchActor, query: ResultQuery):
+    def _read(self, actor: ResearchActor, query: ResultQuery | EvidenceQuery):
         owner = actor.researcher_id
-        record = self._runs.published_experiment(owner, query.result_ref)
+        evidence = isinstance(query, EvidenceQuery)
+        if evidence:
+            prefix, _, result_ref = query.evidence_ref.partition(".")
+            if prefix != "factor_samples" or not result_ref:
+                raise ResearchOperationError("NOT_FOUND", "Published evidence was not found")
+            name = prefix
+        else:
+            result_ref = query.result_ref
+            name = query.table
+        record = self._runs.published_experiment(owner, result_ref)
         if record is None:
             raise ResearchOperationError("NOT_FOUND", "Published result was not found")
         actor.require(ResearchScope.RESEARCH_READ)
         frozen = FrozenResearchPlan.model_validate(record["immutable_input"]["research_plan"])
         ref = PublishedRef(
-            manifest_sha256=query.result_ref,
+            manifest_sha256=result_ref,
             kind="research.result",
             provenance=record["result_provenance"],
         )
         bundle = self._publication.read_selected(ref, frozenset({"research_report"}))
         report = json.loads(bundle.payloads["research_report"].content)
-        if query.table is None:
+        sample_ref = f"factor_samples.{result_ref}"
+        for descriptor in report["tables"]:
+            if descriptor["name"] == "factor_samples":
+                retention = self._retention.describe(ref)
+                descriptor.update(
+                    evidence_ref=sample_ref,
+                    availability=retention["status"] if retention else "not_recorded",
+                    expires_at=retention["expires_at"].isoformat() if retention else None,
+                )
+        if name is None:
             return ResultRead(
                 {
                     "view": "manifest",
-                    "result_ref": query.result_ref,
+                    "result_ref": result_ref,
                     "plan_ref": frozen.plan_ref,
                     "data_ref": frozen.run["data_ref"],
                     "owner": {"kind": "experiment", "experiment_id": record["id"]},
@@ -213,8 +254,8 @@ class ResearchResults:
                     "account_snapshot": None,
                 }
             )
-        table = next((item for item in report["tables"] if item["name"] == query.table), None)
-        if table is None or table["kind"] != "result":
+        table = next((item for item in report["tables"] if item["name"] == name), None)
+        if table is None or table["kind"] != ("evidence" if evidence else "result"):
             raise ResearchOperationError(
                 "INVALID_INPUT", "Result table was not published", path="/table"
             )
@@ -231,9 +272,9 @@ class ResearchResults:
             _validate_filter(columns[field], predicate)
         primary_key = table["primary_key"]
 
-        def read(after, limit):
-            if query.table == "factor_summary":
-                rows = sorted(report["summary"], key=lambda item: [item[k] for k in primary_key])
+        def rows_for(after):
+            if name == "factor_summary":
+                return sorted(report["summary"], key=lambda item: [item[k] for k in primary_key])
             else:
 
                 def days(horizon):
@@ -255,32 +296,88 @@ class ResearchResults:
                     *(days(h) for h in frozen.definition["task"]["label"]["holding_sessions"]),
                     key=lambda row: (row["session"], row["horizon"]),
                 )
-                rows = _factor_day_rows(observations, query.table)
+                return _factor_day_rows(observations, name)
+
+        def page(row_source, metadata):
+            def read(after, limit):
+                return select_rows(row_source(after), after, limit)
+
+            return self._pages.immutable_page(
+                identity=str(owner),
+                query={"table": name, "select": selection, "where": filters},
+                version=result_ref,
+                cursor=query.cursor,
+                limit=query.limit,
+                read=read,
+                build=lambda rows, cursor: ResultRead(
+                    {
+                        **metadata,
+                        "columns": [columns[k] for k in selection],
+                        "coverage": report["coverage"],
+                        "rows": [row.model_dump(exclude_unset=True) for row in rows],
+                        "next_cursor": cursor,
+                    }
+                ),
+            )
+
+        def select_rows(rows, after, limit):
             chosen = []
             for row in rows:
                 key = [row[name] for name in primary_key]
                 if (after is None or key > after) and _matches(row, filters):
-                    chosen.append((key, DataRow(values={name: row[name] for name in selection})))
+                    projected = DataRow(values={k: row[k] for k in selection})
+                    if name == "factor_daily_stats":
+                        projected.evidence_ref = sample_ref
+                    chosen.append((key, projected))
                     if len(chosen) == limit:
                         break
             return chosen
 
-        return self._pages.immutable_page(
-            identity=str(owner),
-            query={"table": query.table, "select": selection, "where": filters},
-            version=query.result_ref,
-            cursor=query.cursor,
-            limit=query.limit,
-            read=read,
-            build=lambda rows, cursor: ResultRead(
-                {
-                    "view": "rows",
-                    "result_ref": query.result_ref,
-                    "table": query.table,
-                    "columns": [columns[k] for k in selection],
-                    "coverage": report["coverage"],
-                    "rows": [row.model_dump() for row in rows],
-                    "next_cursor": cursor,
-                }
-            ),
-        )
+        identity = {"result_ref": result_ref, "table": name}
+        if not evidence:
+            return page(rows_for, {"view": "rows", **identity})
+        metadata = {
+            **identity,
+            "evidence_ref": query.evidence_ref,
+            "columns": [columns[k] for k in selection],
+            "coverage": report["coverage"],
+        }
+
+        def empty(state):
+            return ResultRead({**metadata, "availability": state, "rows": [], "next_cursor": None})
+
+        if table["availability"] != "available":
+            return empty(table["availability"])
+
+        def read_detail(tx):
+            def payload(part):
+                bundle = self._publication.read_selected_in_transaction(tx, ref, frozenset({part}))
+                return bundle.payloads[part].content
+
+            index = json.loads(payload("factor_samples"))
+
+            def samples(after):
+                by_horizon = {}
+                for part in index:
+                    horizon = part["first"][2]
+                    if "horizon_sessions" in filters and not _matches(
+                        {"horizon_sessions": horizon},
+                        {"horizon_sessions": filters["horizon_sessions"]},
+                    ):
+                        continue
+                    if after is None or part["last"] > after:
+                        by_horizon.setdefault(horizon, []).append(part)
+
+                def horizon_rows(parts):
+                    for part in sorted(parts, key=lambda p: p["first"]):
+                        yield from read_partition(payload(part["part"]))
+
+                return merge(
+                    *(horizon_rows(parts) for parts in by_horizon.values()),
+                    key=lambda row: [row[k] for k in primary_key],
+                )
+
+            return page(samples, {**metadata, "availability": "available"})
+
+        _, value = self._retention.read_detail(ref, read_detail, renew=False)
+        return value if value is not None else empty("expired")

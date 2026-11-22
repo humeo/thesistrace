@@ -37,6 +37,7 @@ from thesistrace.research_run.supervised_child import (
     SupervisedChildTransport,
     enforce_cancellation_deadline,
 )
+from thesistrace.strategy_event_wire import SpoolRows
 
 ExecutionEvent = Callable[[dict[str, object]], None]
 
@@ -553,6 +554,7 @@ def _calculate_chunks(
         holding_sessions, holding_observations = [], []
         common_observations: list[dict[str, object]] = []
         factor_observations: list[dict[str, object]] = []
+        samples = SpoolRows.spool() if immutable_input.collect_factor_samples else None
         final_values: dict[str, object] | None = None
         if research_sessions:
             fact_instrument_ids = _continuation_instrument_ids(continuation)
@@ -605,6 +607,7 @@ def _calculate_chunks(
                     cancellation_check=lambda: _require_not_cancelled(cancel_requested),
                 ) if run_input.research_kind == "factor_evaluation" else None),
                 research_sessions=research_sessions,
+                collect_samples=samples.extend if samples is not None else None,
                 final_chunk=final_chunk,
                 continuation=continuation,
                 cancellation_check=lambda: _require_not_cancelled(cancel_requested),
@@ -655,6 +658,7 @@ def _calculate_chunks(
                 "holding_observations": holding_observations,
                 "common_input_observations": common_observations,
                 "factor_daily_observations": factor_observations,
+                **({"factor_samples": samples} if samples is not None else {}),
                 "final_values": final_values,
                 "final": final_chunk,
                 "reused_checkpoint": False,
@@ -858,7 +862,7 @@ def _chunk_from_response(
         "final",
         "reused_checkpoint",
     }
-    if set(chunk) != required:
+    if set(chunk) - {"factor_samples"} != required:
         raise ResearchExecutionError("Research execution child returned an invalid Chunk")
     if _peak_rss_bytes(response) > execution_memory_bytes:
         raise ResearchExecutionResourceExhausted(

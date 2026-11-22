@@ -281,3 +281,22 @@ def test_large_target_frames_are_byte_bounded_and_ordinary_records_remain_small(
     ):
         with pytest.raises(ValueError, match="record exceeds"):
             list(strategy_event_messages({"strategy_events": {section: [row]}}))
+
+
+def test_terminal_factor_rows_cross_the_child_boundary_in_bounded_frames():
+    from thesistrace.strategy_event_wire import MAX_EVENT_FRAME_BYTES
+
+    rows = [{"session": "2025-09-01", "horizon": i, "reason": "x" * 700} for i in range(25_000)]
+    message = {"status": "chunk_succeeded", "chunk": {
+        "factor_daily_observations": rows, "strategy_events": {},
+    }}
+    assembler = EventMessageAssembler(max_event_bytes=32 * 1024**2)
+    frames = strategy_event_messages(message)
+    for frame in frames:
+        if frame["status"] == "strategy_event_frame":
+            assert len(json.dumps(frame["rows"], separators=(",", ":"))) < MAX_EVENT_FRAME_BYTES
+            assert assembler.accept(frame) is None
+        else:
+            restored = assembler.accept(frame)
+            assert list(restored["chunk"]["factor_daily_observations"]) == rows
+            assert "factor_daily_observations" not in frame["chunk"]

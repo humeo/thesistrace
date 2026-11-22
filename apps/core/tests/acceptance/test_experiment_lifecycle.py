@@ -106,6 +106,7 @@ async def _exercise_experiments(rest, settings, sessions, tmp_path):
             "factor_summary",
             "factor_daily_stats",
             "factor_missing_counts",
+            "factor_samples",
         }
         assert manifest["coverage"]["eligible"] == 357 and manifest["coverage"]["paired"] == 51
         assert [metric["key"] for metric in manifest["metrics"]] == [
@@ -124,6 +125,8 @@ async def _exercise_experiments(rest, settings, sessions, tmp_path):
         page1 = await call("read_result", daily_args)
         assert page1["rows"] == [
             {
+                "evidence_ref": next(t["evidence_ref"] for t in manifest["tables"]
+                                     if t["name"] == "factor_samples"),
                 "values": {
                     "session": sessions[20],
                     "eligible": 51,

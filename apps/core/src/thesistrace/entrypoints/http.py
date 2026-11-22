@@ -174,7 +174,7 @@ from thesistrace.research_run.models import (
     ResearchSpec,
     ResearchSpecDiagnostics,
 )
-from thesistrace.research_run.reports import ResultQuery, ResultRead
+from thesistrace.research_run.reports import EvidenceQuery, ResultQuery, ResultRead
 from thesistrace.research_run.service import (
     ResearchRunInvalidCursor,
     ResearchRunResultReadFailed,
@@ -566,6 +566,8 @@ def create_app(
         tool = research_tools.get(request.url.path)
         if request.url.path.startswith("/api/experiments/"):
             tool = "cancel_experiment" if request.method == "POST" else "get_experiment"
+        if request.url.path.startswith("/api/evidence/"):
+            tool = "read_evidence"
         if request.url.path.startswith("/api/results/"):
             tool = "read_result"
         if tool:
@@ -642,6 +644,18 @@ def create_app(
                      select: Annotated[list[str] | None, Query()] = None,
                      where: Annotated[str | None, Query(description="JSON filter")] = None,
                      limit: int = 20, cursor: str | None = None):
+        return read_rows(request, actor, ResultQuery, {"result_ref": ref, "table": table},
+                         select, where, limit, cursor)
+
+    @app.get("/api/evidence/{ref}", response_model=ResultRead,
+             responses={code: {"model": ErrorResponse} for code in (403, 404, 413, 422, 503)})
+    def evidence_table(request: Request, ref: ResourceId, actor: SessionActor,
+                       select: Annotated[list[str] | None, Query()] = None,
+                       where: str | None = None, limit: int = 20, cursor: str | None = None):
+        return read_rows(request, actor, EvidenceQuery, {"evidence_ref": ref},
+                         select, where, limit, cursor)
+
+    def read_rows(request, actor, model, identity, select, where, limit, cursor):
         if set(request.query_params) - {"select", "where", "limit", "cursor"}:
             raise ResearchOperationError("INVALID_INPUT", "Unknown result query parameter")
         try:
@@ -653,8 +667,8 @@ def create_app(
                 "INVALID_INPUT", "Invalid result filter", path="/where"
             ) from error
         try:
-            query = ResultQuery.model_validate({
-                "result_ref": ref, "table": table, "limit": limit,
+            query = model.model_validate({
+                **identity, "limit": limit,
                 **{k: v for k, v in (("select", select), ("where", filters), ("cursor", cursor))
                    if v is not None},
             })

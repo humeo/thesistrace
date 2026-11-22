@@ -74,6 +74,7 @@ def factor_report(frozen: FrozenResearchPlan, periods: list[dict]) -> JsonPayloa
         "factor_daily_stats",
         "factor_missing_counts",
         "factor_quantile_returns",
+        "factor_samples",
     ):
         if name == "factor_quantile_returns" and "quintile_returns" not in selection:
             continue

@@ -523,6 +523,7 @@ def execute_research_chunk(
     research_sessions: tuple[str, ...],
     final_chunk: bool,
     continuation: Mapping[str, object],
+    collect_samples: Callable | None = None,
     cancellation_check: Callable[[], None],
 ) -> ResearchChunkCalculation:
     alpha_started = monotonic()
@@ -555,6 +556,7 @@ def execute_research_chunk(
         research_sessions=research_sessions,
         final_chunk=final_chunk,
         state={name: state[name] for name in _alpha_continuation_keys(run_input.research_kind)},
+        collect_samples=collect_samples,
         cancellation_check=cancellation_check,
     )
     state.update(alpha_factor._continuation_for_current_process())
@@ -799,6 +801,7 @@ def execute_alpha_factor_chunk(
     research_sessions: tuple[str, ...],
     final_chunk: bool,
     continuation: Mapping[str, object],
+    collect_samples: Callable | None = None,
     cancellation_check: Callable[[], None],
 ) -> AlphaFactorChunkOutcome:
     state = validated_alpha_factor_continuation(continuation, research_kind=run_input.research_kind)
@@ -809,6 +812,7 @@ def execute_alpha_factor_chunk(
         forward_labels=forward_labels,
         research_sessions=research_sessions,
         final_chunk=final_chunk,
+        collect_samples=collect_samples,
         state=state,
         cancellation_check=cancellation_check,
     )
@@ -823,6 +827,7 @@ def _execute_alpha_factor_chunk_from_validated(
     research_sessions: tuple[str, ...],
     final_chunk: bool,
     state: dict[str, object],
+    collect_samples: Callable | None = None,
     cancellation_check: Callable[[], None],
 ) -> AlphaFactorChunkOutcome:
     alpha_started = monotonic()
@@ -917,6 +922,7 @@ def _execute_alpha_factor_chunk_from_validated(
             forward_labels,
             matrix,
             signal_sessions_by_horizon=signal_sessions_by_horizon,
+            collect_samples=collect_samples,
             cancellation_check=cancellation_check,
         )
         factor_daily_observations = validate_factor_observations(

@@ -45,6 +45,7 @@ class PreparedColumnarForwardLabels:
         alpha_matrix: dict[str, object],
         *,
         signal_sessions_by_horizon: dict[int, Sequence[str]],
+        collect_samples: Callable | None = None,
         cancellation_check: Callable[[], None],
     ) -> dict[str, list[dict[str, object]]]:
         session_positions = {session: index for index, session in enumerate(self.sessions)}
@@ -99,6 +100,13 @@ class PreparedColumnarForwardLabels:
                 unscored_reasons = Counter(
                     _label_exclusion_reason(int(code)) for code in unscored_states if code
                 )
+                if collect_samples is not None:
+                    scores = dict(zip(instrument_ids, alpha_array.tolist(), strict=True))
+                    collect_samples(_sample_rows(
+                        signal_session, horizon, self.universe_members[signal_session],
+                        scores, instrument_positions, states[:, signal_index],
+                        labels[:, signal_index],
+                    ))
                 days.append(
                     _factor_observation(
                         session=signal_session,
@@ -211,6 +219,21 @@ def prepare_columnar_forward_labels(
         universe_members=research_data.universe_members,
         entry_offset=entry,
     )
+
+
+def _sample_rows(session, horizon, members, scores, positions, states, labels):
+    for asset in sorted(members):
+        position = positions[asset]
+        code = int(states[position])
+        reason = _label_exclusion_reason(code) if code else None
+        yield {
+            "session": session, "asset": asset.removeprefix("equity:"),
+            "horizon_sessions": horizon, "score": scores.get(asset),
+            "forward_return": None if code else float(labels[position]),
+            "label_status": ("unmatured" if code == _LABEL_CENSORED
+                             else "unavailable" if code else "matured"),
+            "reason": reason or ("missing_score" if asset not in scores else None),
+        }
 
 
 def _label_exclusion_reason(code: int) -> str:
@@ -453,11 +476,13 @@ def prepared_forward_factor_days_by_horizon(
     alpha_matrix: dict[str, object],
     *,
     signal_sessions_by_horizon: dict[int, Sequence[str]],
+    collect_samples: Callable | None = None,
     cancellation_check: Callable[[], None],
 ) -> dict[str, list[dict[str, object]]]:
     return forward_labels.factor_days_by_horizon(
         alpha_matrix,
         signal_sessions_by_horizon=signal_sessions_by_horizon,
+        collect_samples=collect_samples,
         cancellation_check=cancellation_check,
     )
 

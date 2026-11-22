@@ -156,7 +156,7 @@ from thesistrace.research_run import (
     StartTrackingCommand,
 )
 from thesistrace.research_run.models import ResearchKind, ResearchSpec, ResearchSpecDiagnostics
-from thesistrace.research_run.reports import ResearchResults, ResultQuery, ResultRead
+from thesistrace.research_run.reports import EvidenceQuery, ResearchResults, ResultQuery, ResultRead
 
 
 class DataOverviewReader(Protocol):
@@ -414,6 +414,7 @@ DESTRUCTIVE_TOOL_ANNOTATIONS = ToolAnnotations(
 PUBLIC_RESEARCH_TOOLS = {
     "run_experiment", "get_experiment", "cancel_experiment", "lookup_catalog", "validate_plan",
     "read_result",
+    "read_evidence",
 }
 
 RESEARCH_AGENT_TOOL_NAMES = frozenset(
@@ -517,6 +518,13 @@ class ResearchAgentCapabilityRegistry:
                 required_scope=ResearchAgentScope.RESEARCH_READ,
                 input_model=ResultQuery, output_model=ResultRead,
                 annotations=READ_ONLY_TOOL_ANNOTATIONS, handler=self.read_result,
+            ),
+            ResearchAgentCapability(
+                name="read_evidence",
+                description="Read a filtered page of evidence and its availability.",
+                required_scope=ResearchAgentScope.RESEARCH_READ,
+                input_model=EvidenceQuery, output_model=ResultRead,
+                annotations=READ_ONLY_TOOL_ANNOTATIONS, handler=self.read_evidence,
             ),
             ResearchAgentCapability(
                 name="run_experiment",
@@ -847,7 +855,7 @@ class ResearchAgentCapabilityRegistry:
         )
 
     def _can_invoke(self, capability: ResearchAgentCapability) -> bool:
-        if (capability.name == "read_result"
+        if (capability.name in {"read_result", "read_evidence"}
                 and self._authority.permits(ResearchAgentScope.TRACKING_READ)):
             return True
         return self._authority.permits(capability.required_scope)
@@ -895,7 +903,8 @@ class ResearchAgentCapabilityRegistry:
                     tool_name=capability.name,
                 )
             )
-        if not self._can_invoke(capability) and name not in {"get_experiment", "read_result"}:
+        source_authorized = {"get_experiment", "read_result", "read_evidence"}
+        if not self._can_invoke(capability) and name not in source_authorized:
             return ResearchAgentInvocation(
                 error=self._tool_error(
                     ResearchAgentErrorCode.FORBIDDEN,
@@ -1057,6 +1066,11 @@ class ResearchAgentCapabilityRegistry:
         self._require(ResearchAgentScope.RESEARCH_READ)
         return self._modules.catalog.lookup(
             self._authority.researcher_id, CatalogQuery.model_validate(arguments),
+        )
+
+    def read_evidence(self, **arguments) -> ResultRead:
+        return self._modules.results.read(
+            self._authority, EvidenceQuery.model_validate(arguments),
         )
 
     def read_result(self, **arguments) -> ResultRead:

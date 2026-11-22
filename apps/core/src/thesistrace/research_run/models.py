@@ -518,6 +518,11 @@ class ImmutableRunInput(BaseModel):
     execution_plan: ResearchExecutionPlan
 
     @property
+    def collect_factor_samples(self) -> bool:
+        return (self.research_kind == "factor_evaluation" and self.research_plan is not None
+                and self.research_plan.run["evidence_level"] == "detailed")
+
+    @property
     def factor_labels(self) -> FactorLabels:
         return self.research_plan.factor_labels if self.research_plan else DEFAULT_FACTOR_LABELS
 

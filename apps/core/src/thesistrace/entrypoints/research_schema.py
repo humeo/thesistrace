@@ -27,6 +27,7 @@ def install_public_research_schemas(app: FastAPI) -> None:
         components = document["components"]["schemas"]
         for tool, path, method, status in (
             ("run_experiment", "/api/experiments", "post", "202"),
+            ("read_evidence", "/api/evidence/{ref}", "get", "200"),
             ("read_result", "/api/results/{ref}", "get", "200"),
             ("read_result", "/api/results/{ref}/tables/{table}", "get", "200"),
             ("get_experiment", "/api/experiments/{id}", "get", "200"),

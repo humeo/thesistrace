@@ -24,12 +24,22 @@ class PayloadRetention:
         self._database = database
         self._publication = publication
 
+    def describe(self, reference: PublishedRef):
+        with self._database.transaction() as tx:
+            return tx.execute(
+                "SELECT expires_at, CASE WHEN expired_at IS NOT NULL OR expires_at <= "
+                "clock_timestamp() THEN 'expired' ELSE 'available' END AS status "
+                "FROM publication.payload_retention WHERE manifest_sha256=%s",
+                (reference.manifest_sha256,),
+            ).fetchone()
+
     def read_detail(
         self,
         reference: PublishedRef,
         read: Callable,
         *,
         payload_name: str | None = None,
+        renew: bool = True,
     ) -> tuple[dict | None, T | None]:
         with self._database.transaction() as tx:
             # Hold this row through bounded I/O; expiry and manifest release wait.
@@ -49,7 +59,7 @@ class PayloadRetention:
                     row["expired_at"] is not None or row["expires_at"] <= now
                 ):
                     return {**row, "status": "expired"}, None
-                if row is not None:
+                if row is not None and renew:
                     # Keep an admitted read valid across its old deadline. This is
                     # uncommitted and rolls back with failed verification below.
                     tx.execute(
@@ -58,7 +68,7 @@ class PayloadRetention:
                         "WHERE manifest_sha256 = %s", (now, reference.manifest_sha256),
                     )
                 value = read(tx)
-                if row is not None:
+                if row is not None and renew:
                     row = tx.execute(
                         "UPDATE publication.payload_retention SET last_read_at = t.now, "
                         "expires_at = t.now + interval '7 days' "

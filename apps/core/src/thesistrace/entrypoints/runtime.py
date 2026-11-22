@@ -36,6 +36,7 @@ from thesistrace.publication import (
     Publication,
     publication_request_config,
 )
+from thesistrace.publication.payload_retention import PayloadRetention
 from thesistrace.research_agent.pagination import ResearchAgentPagination
 from thesistrace.research_authoring import ResearchAuthoringService
 from thesistrace.research_authoring.catalog import ResearchCatalog
@@ -321,7 +322,8 @@ def _open_runtime(
             pagination=pagination,
             catalog=ResearchCatalog(dataset_admission, pagination),
             plans=plans, experiments=ResearchExperiments(research_runs, plans),
-            results=ResearchResults(research_runs, publication, pagination),
+            results=ResearchResults(research_runs, publication, pagination,
+                                    PayloadRetention(database, publication)),
             database=database,
             data_overview=data_overview,
             data_operational_status=data_operational_status,

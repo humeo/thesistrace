@@ -480,8 +480,9 @@ class Publication:
         self._verify_recorded_links(transaction, prepared.manifest_sha256, objects)
         if expiring_payloads:
             transaction.execute(
-                "INSERT INTO publication.payload_retention(manifest_sha256, payload_names) "
-                "VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                "INSERT INTO publication.payload_retention "
+                "(manifest_sha256, payload_names, published_at, expires_at) "
+                "VALUES (%s, %s, now(), now() + interval '7 days') ON CONFLICT DO NOTHING",
                 (prepared.manifest_sha256, sorted(expiring_payloads)),
             )
             row = transaction.execute(

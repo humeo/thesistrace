@@ -107,6 +107,11 @@ async def _compare_runs(rest, settings, sessions, tmp_path):
                 == draft["plan"]["task"]["signal"]
             )
             ref = detail["result_ref"]
+            descriptor = rest.get(f"/api/results/{ref}").json()["tables"]
+            samples = next(t for t in descriptor if t["name"] == "factor_samples")
+            assert samples["availability"] == "not_recorded" and samples["expires_at"] is None
+            no_samples = await call("read_evidence", {"evidence_ref": samples["evidence_ref"]})
+            assert no_samples["availability"] == "not_recorded" and no_samples["rows"] == []
             for name in ("factor_summary", "factor_daily_stats"):
                 select = (
                     {"select": ["session", "scored", "paired", "rank_ic"]}
@@ -175,3 +180,80 @@ def test_frozen_entry_offset_and_each_selected_horizon_reach_worker(tmp_path):
             assert {m["key"]["horizon_sessions"] for m in detail["metrics"]} == {2, 5}
     finally:
         drop_product_schemas(settings)
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
+def test_detailed_samples_follow_the_original_publication_deadline(tmp_path):
+    settings = isolated_core_settings(tmp_path / "data")
+    settings.data_mount.mkdir(parents=True)
+    drop_product_schemas(settings)
+    initialize_core(settings.database_url)
+    try:
+        sessions = publish_current_data(settings, market=momentum_market())
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            anyio.run(_read_samples, rest, settings, sessions, tmp_path)
+    finally:
+        drop_product_schemas(settings)
+
+
+async def _read_samples(rest, settings, sessions, tmp_path):
+    import json
+    from datetime import datetime, timedelta
+
+    info = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+    draft = momentum(info["catalog_ref"], info["data_ref"], sessions)
+    draft["plan"]["task"]["label"]["holding_sessions"] = [1, 5, 20]
+    args = {"plan": draft["plan"], "run": draft["context"]["run"]}
+    receipt = rest.post("/api/experiments", json={**args, "request_id": "collect-samples"}).json()
+    assert_worker_succeeded(run_research_worker_once(settings))
+    ref = rest.get(f"/api/experiments/{receipt['experiment_id']}").json()["result_ref"]
+    manifest = rest.get(f"/api/results/{ref}").json()
+    samples = next(t for t in manifest["tables"] if t["name"] == "factor_samples")
+    evidence = samples["evidence_ref"]
+    path = f"/api/evidence/{evidence}"
+    deadline = datetime.fromisoformat(samples["expires_at"])
+    assert deadline - datetime.fromisoformat(manifest["published_at"]) == timedelta(days=7)
+    where = {"session": sessions[20], "asset": "000012.SZ", "horizon_sessions": 5}
+    cols = ["score", "forward_return", "asset"]
+    page = rest.get(path, params={"where": json.dumps(where), "select": cols}).json()
+    assert page["availability"] == "available" and len(page["rows"]) == 1, page
+    values = page["rows"][0]["values"]
+    assert values["score"] == 1.0 and values["forward_return"] == pytest.approx(0.04)
+    async with _mcp_client(settings, tmp_path / "samples.stderr.log") as mcp:
+        result = await mcp.call_tool(
+            "read_evidence",
+            {"evidence_ref": evidence, "where": where, "select": cols},
+        )
+        assert result.structured_content == page
+        empty = rest.get(path, params={"where": json.dumps({"asset": "absent"})}).json()
+        assert empty["rows"] == [] and empty["availability"] == "available"
+        first = rest.get(path, params={"limit": 1}).json()
+        cursor = first["next_cursor"]
+        assert cursor
+        with rest.app.state.core_runtime.database.transaction() as tx:
+            row = tx.execute(
+                "SELECT expires_at FROM publication.payload_retention WHERE manifest_sha256=%s",
+                (ref,),
+            ).fetchone()
+            assert row["expires_at"] == deadline
+            tx.execute(
+                "UPDATE publication.payload_retention SET "
+                "published_at=published_at-interval '8 days', "
+                "expires_at=expires_at-interval '8 days' WHERE manifest_sha256=%s",
+                (ref,),
+            )
+        expired = await mcp.call_tool(
+            "read_evidence",
+            {"evidence_ref": evidence, "cursor": cursor, "limit": 1},
+        )
+        assert (
+            expired.structured_content
+            == rest.get(path, params={"cursor": cursor, "limit": 1}).json()
+        )
+        assert expired.structured_content["availability"] == "expired"
+        assert (
+            expired.structured_content["rows"] == []
+            and not expired.structured_content["next_cursor"]
+        )
+    daily = rest.get(f"/api/results/{ref}/tables/factor_summary").json()
+    assert [r["values"]["valid_sessions"] for r in daily["rows"]] == [5, 1, 0]

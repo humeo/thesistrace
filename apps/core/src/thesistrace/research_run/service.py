@@ -103,6 +103,7 @@ from thesistrace.research_run.factor_result import (
     FACTOR_SUMMARY_PAYLOAD_NAMES,
     read_factor_summary_bundle,
 )
+from thesistrace.research_run.factor_samples import expiring_sample_names
 from thesistrace.research_run.failure_policy import (
     RETRYABLE_ATTEMPT_FAILURES,
     attempt_failure_code,
@@ -699,7 +700,8 @@ class ResearchRunService:
             self._validate_batch_owned_run_in_transaction(transaction, claim)
             published = self._publication.record(
                 transaction, prepared,
-                expiring_payloads=strategy_event_payload_names(prepared.payload_sha256s),
+                expiring_payloads=(strategy_event_payload_names(prepared.payload_sha256s)
+                                   | expiring_sample_names(prepared.payload_sha256s)),
             )
             updated = transaction.execute(
                 """
@@ -848,7 +850,8 @@ class ResearchRunService:
             self._validate_batch_owned_run_in_transaction(transaction, claim)
             published = self._publication.record(
                 transaction, prepared,
-                expiring_payloads=strategy_event_payload_names(prepared.payload_sha256s),
+                expiring_payloads=(strategy_event_payload_names(prepared.payload_sha256s)
+                                   | expiring_sample_names(prepared.payload_sha256s)),
             )
             HoldingRetention(self._database, self._publication).record(
                 transaction, unit_id=claim.run_id, researcher_id=claim.researcher_id,
@@ -3317,9 +3320,6 @@ class ResearchRunService:
                 plan_chunk = claim.immutable_input.execution_plan.chunks[expected_ordinal - 1]
                 completed_warmup += plan_chunk.warmup_session_count
                 completed_research += plan_chunk.research_session_count
-                observation_value = row["observation_payload"]
-                common_value = row["common_observation_payload"]
-                factor_value = row["factor_observation_payload"]
                 final_values_value = row["final_values_payload"]
                 binding = _checkpoint_row_binding(
                     claim.immutable_input, claim.run_id, row, prior_chain,
@@ -3354,13 +3354,7 @@ class ResearchRunService:
                 event_values = row["strategy_event_payloads"]
                 if not isinstance(event_values, dict):
                     raise ResearchCheckpointIntegrityError
-                expected_payload_names = {"continuation", *event_values, *row["holding_payloads"]}
-                if observation_value is not None:
-                    expected_payload_names.add("strategy_daily_observations")
-                if common_value is not None:
-                    expected_payload_names.add("common_input_observations")
-                if factor_value is not None:
-                    expected_payload_names.add("factor_daily_observations")
+                expected_payload_names = {"continuation", *checkpoint_evidence_names(row)}
                 if final_values_value is not None:
                     expected_payload_names.add("final_values")
                 if set(bundle.payloads) != expected_payload_names:
@@ -3548,6 +3542,12 @@ class ResearchRunService:
         observation_payload = staged.observation
         common_payload = staged.common
         factor_payload = staged.factor
+        factor_value = _staged_payload_value(factor_payload) if factor_payload is not None else None
+        if staged.samples:
+            factor_value["samples"] = {
+                name: {"payload": _staged_payload_value(payload), "range": bounds}
+                for name, (payload, bounds) in staged.samples.items()
+            }
         holding_payloads = staged.holdings
         event_payloads = staged.events
         holding_values = {name: _staged_payload_value(payload)
@@ -3607,9 +3607,7 @@ class ResearchRunService:
             common_observation_payload=(
                 _staged_payload_value(common_payload) if common_payload is not None else None
             ),
-            factor_observation_payload=(
-                _staged_payload_value(factor_payload) if factor_payload is not None else None
-            ),
+            factor_observation_payload=factor_value,
             strategy_event_payloads=event_values,
             holding_payloads=holding_values,
             final_values_payload=final_values_value,
@@ -3622,6 +3620,7 @@ class ResearchRunService:
                 "continuation": continuation_payload,
                 **event_payloads,
                 **holding_payloads,
+                **{name: payload for name, (payload, _) in staged.samples.items()},
                 **(
                     {"factor_daily_observations": factor_payload}
                     if factor_payload is not None else {}
@@ -3698,8 +3697,7 @@ class ResearchRunService:
                     Jsonb(observation_value) if observation_value is not None else None,
                     (Jsonb(_staged_payload_value(common_payload))
                      if common_payload is not None else None),
-                    (Jsonb(_staged_payload_value(factor_payload))
-                     if factor_payload is not None else None),
+                    Jsonb(factor_value) if factor_value is not None else None,
                     Jsonb(event_values),
                     Jsonb(holding_values),
                     Jsonb(final_values_value) if final_values_value is not None else None,
@@ -3828,7 +3826,8 @@ class ResearchRunService:
             self._validate_current_execution_in_transaction(transaction, claim)
             published = self._publication.record(
                 transaction, prepared,
-                expiring_payloads=strategy_event_payload_names(prepared.payload_sha256s),
+                expiring_payloads=(strategy_event_payload_names(prepared.payload_sha256s)
+                                   | expiring_sample_names(prepared.payload_sha256s)),
             )
             if holding_prepared is not None:
                 HoldingRetention(self._database, self._publication).record(
