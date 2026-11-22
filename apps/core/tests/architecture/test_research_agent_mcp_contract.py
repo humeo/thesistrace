@@ -976,16 +976,17 @@ def _registry(
     daily_tracks: _DailyTrackReader | None = None,
 ) -> ResearchAgentCapabilityRegistry:
     return ResearchAgentCapabilityRegistry(
-        authority=authority or local_operator_authority(
-            researcher_id=TEST_RESEARCHER_ID
-        ),
+        authority=authority or local_operator_authority(researcher_id=TEST_RESEARCHER_ID),
         modules=ResearchAgentModules(
             results=research_runs,
             experiments=research_runs,
-            plans=ResearchPlans(catalog_snapshots or _EmptySnapshots(),
-                                lambda *_: None, lambda *_: None),
-            catalog=catalog_reader or ResearchCatalog(catalog_snapshots or _EmptySnapshots(),
-                                    ResearchAgentPagination(b"p" * 32)),
+            plans=ResearchPlans(
+                catalog_snapshots or _EmptySnapshots(), lambda *_, **__: None, lambda *_: None
+            ),
+            catalog=catalog_reader
+            or ResearchCatalog(
+                catalog_snapshots or _EmptySnapshots(), ResearchAgentPagination(b"p" * 32)
+            ),
             pagination=ResearchAgentPagination(b"p" * 32),
             data_overview=data_overview or _DataOverviewReader(),
             research_folders=research_folders or _ResearchFolderReader(),

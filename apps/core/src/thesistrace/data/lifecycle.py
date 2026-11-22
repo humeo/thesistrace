@@ -135,21 +135,25 @@ class DatasetLifecycle:
 
     def snapshot_publication(self, ref=None):
         with self._database.transaction() as tx:
-            lock_data_lifecycle(tx)
-            if ref is not None:
-                row = tx.execute(
-                    "SELECT COALESCE(source_market_sha256,manifest_sha256) AS market, "
-                    "benchmark_snapshot_sha256 AS benchmark FROM data.published_generations "
-                    "WHERE manifest_sha256=%s", (ref,),
-                ).fetchone()
-                if row is not None:
-                    return ref, row["market"], row["benchmark"]
-            head = self._heads.current_pointer()
-            if head is None:
-                return None
-            market, benchmark = head.generation_manifest_sha256, head.benchmark_snapshot_sha256
-            current = _data_ref(tx, market, benchmark)
-            return (current, market, benchmark) if ref in (None, current) else None
+            return self.snapshot_publication_in_transaction(tx, ref)
+
+    def snapshot_publication_in_transaction(self, tx, ref=None):
+        lock_data_lifecycle(tx)
+        if ref is not None:
+            row = tx.execute(
+                "SELECT COALESCE(source_market_sha256,manifest_sha256) AS market, "
+                "benchmark_snapshot_sha256 AS benchmark FROM data.published_generations "
+                "WHERE manifest_sha256=%s",
+                (ref,),
+            ).fetchone()
+            if row is not None:
+                return ref, row["market"], row["benchmark"]
+        head = self._heads.current_pointer()
+        if head is None:
+            return None
+        market, benchmark = head.generation_manifest_sha256, head.benchmark_snapshot_sha256
+        current = _data_ref(tx, market, benchmark)
+        return (current, market, benchmark) if ref in (None, current) else None
 
     def published_through(self, generation_ref: str, ids: list[str] | None) -> list[str]:
         with self._database.transaction() as tx:
@@ -747,6 +751,17 @@ class DatasetLifecycle:
                 FROM data.generation_candidates
                 WHERE status = 'live'
                 """
+            ).fetchall()
+        )
+        # A manually accepted target survives head replacement, capacity blocks
+        # and worker restarts until it is published or explicitly cancelled.
+        roots.update(
+            row["planning_data_generation_id"]
+            for row in transaction.execute(
+                "SELECT DISTINCT planning_data_generation_id FROM "
+                "daily_tracks.session_progressions "
+                "WHERE status IN ('queued','running','blocked','stopping') "
+                "AND provenance ? 'target'"
             ).fetchall()
         )
         return tuple(sorted(roots))

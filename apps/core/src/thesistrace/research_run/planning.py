@@ -73,7 +73,9 @@ def plan_research_chunks(
             )
         except SessionCapacityError as error:
             if union_cardinalities is None or candidate == 1:
-                raise ResearchChunkCapacityError(str(error)) from error
+                raise ResearchChunkCapacityError(
+                    str(error), required_bytes=error.required_bytes
+                ) from error
             candidate = max(1, candidate // 2)
             continue
         if collect_samples:

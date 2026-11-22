@@ -6,6 +6,7 @@ from core_runtime import create_initialized_test_app, drop_product_schemas, isol
 from fastapi.testclient import TestClient
 from research_agent_mcp_runtime import (
     assert_worker_succeeded,
+    field_catalog,
     publish_current_data,
     run_research_worker_once,
 )
@@ -25,17 +26,31 @@ def test_manual_refresh_advances_a_fresh_strategy_once_per_session(tmp_path):
     drop_product_schemas(settings)
     initialize_core(settings.database_url)
     try:
-        market = momentum_market()
-        from research_agent_mcp_runtime import field_catalog
-
-        market["field_catalog"] = field_catalog(market["research_calendar"][0])
-        days = publish_current_data(
-            settings, market=market, benchmark_closes={"2025-09-01": "100", "2025-09-02": "101"}
-        )
+        days = publish_tracking_data(settings, gap=True)
         with TestClient(create_initialized_test_app(settings)) as rest:
             anyio.run(_advance, rest, settings, days, tmp_path)
     finally:
         drop_product_schemas(settings)
+
+
+def publish_tracking_data(settings, *, gap=False, previous=None, session_count=45):
+    market = momentum_market(session_count=session_count)
+    market["field_catalog"] = field_catalog(market["research_calendar"][0])
+    if gap:
+        missing = "2025-09-03"
+        market["research_calendar"].remove(missing)
+        for table in ("prices", "trading_states", "price_limits", "base_pool"):
+            market[table] = [row for row in market[table] if row["session"] != missing]
+        for universe, rows in market["liquidity_universes"].items():
+            market["liquidity_universes"][universe] = [
+                row for row in rows if row["session"] != missing
+            ]
+    return publish_current_data(
+        settings,
+        market=market,
+        previous=previous,
+        benchmark_closes={"2025-09-01": "100", "2025-09-02": "101", "2025-09-03": "102"},
+    )
 
 
 async def _advance(rest, settings, days, tmp_path):
@@ -70,6 +85,10 @@ async def _advance(rest, settings, days, tmp_path):
             runtime.forward_tests.clock = lambda d=day: datetime.fromisoformat(
                 d + "T15:01:00+08:00"
             )
+            if index:
+                runtime.forward_tests.clock = lambda: datetime.fromisoformat(
+                    "2025-09-04T15:01:00+08:00"
+                )
             request = {"request_id": "advance-" + day}
             result = rest.post(route + "/refresh", json=request)
             assert result.status_code == 200, result.text
@@ -83,6 +102,32 @@ async def _advance(rest, settings, days, tmp_path):
             assert (await call("refresh_forward_test", id=tid, request_id="other-" + day))[
                 "outcome"
             ] == "already_queued"
+            if index:
+                assert runtime.forward_worker.process_next(capacity=1)
+                old = runtime.forward_tests.snapshots.current().generation_manifest_sha256
+                publish_tracking_data(settings, gap=True, previous=old, session_count=46)
+                assert (
+                    runtime.forward_tests.snapshots.current().publication_ref
+                    != receipt["target"]["data_ref"]
+                )
+                blocked = await call("refresh_forward_test", id=tid, request_id="no-capacity")
+                assert (
+                    blocked["outcome"] == "execution_blocked"
+                    and blocked["target"] == receipt["target"]
+                )
+                assert (
+                    blocked["reason"]["code"] == "QUOTA_EXCEEDED"
+                    and blocked["decision_through"] == "2025-09-01"
+                )
+                assert rest.post(route + "/refresh", json={"request_id": "no-capacity"}).json() == {
+                    **blocked,
+                    "replayed": True,
+                }
+                assert not runtime.forward_worker.process_next(
+                    capacity=settings.tracking_execution_memory_bytes
+                )
+                retry = rest.post(route + "/refresh", json={"request_id": "restore"}).json()
+                assert retry["outcome"] == "queued" and retry["target"] == receipt["target"]
             assert_worker_succeeded(run_research_worker_once(settings, role="tracking"))
             detail = await call("get_forward_test", id=tid)
             assert detail["decision_through"] == day, detail
@@ -91,9 +136,38 @@ async def _advance(rest, settings, days, tmp_path):
             assert manifest["account_snapshot"]["cash"] == ("5000.00" if not index else "3999.70")
             assert manifest["benchmark_baseline"]["level"] == 100
             assert rest.get("/api/results/" + detail["result_ref"]).json() == manifest
+        gap = rest.post(route + "/refresh", json={"request_id": "missing-wednesday"}).json()
+        assert gap["outcome"] == "waiting_for_data" and gap["decision_through"] == "2025-09-02"
+        assert gap["reason"]["missing_input"] == {"session": "2025-09-03", "catalog_id": "close"}
+        reports = await call("get_forward_test", id=tid, view="publications")
+        assert [r["decision_through"] for r in reports["items"]] == ["2025-09-02", "2025-09-01"]
+        result_ref = reports["items"][0]["result_ref"]
+        nav = await call(
+            "read_result",
+            result_ref=result_ref,
+            table="portfolio_daily_account",
+            select=["session", "cash"],
+        )
+        assert [row["values"]["cash"] for row in nav["rows"]] == ["5000.00", "3999.70"]
+        versions = await call(
+            "read_result",
+            result_ref=result_ref,
+            table="input_versions",
+            select=["session", "data_ref"],
+        )
+        assert [row["values"]["session"] for row in versions["rows"]] == [
+            "2025-09-01",
+            "2025-09-02",
+        ]
+        old = runtime.forward_tests.snapshots.current().generation_manifest_sha256
+        publish_tracking_data(settings, previous=old, session_count=47)
+        runtime.forward_tests.clock = lambda: datetime.fromisoformat("2025-09-03T15:01:00+08:00")
+        resumed = rest.post(route + "/refresh", json={"request_id": "filled-gap"}).json()
+        assert resumed["target"]["from_session"] == "2025-09-03"
+        assert resumed["target"]["data_ref"] != receipt["target"]["data_ref"]
+        assert_worker_succeeded(run_research_worker_once(settings, role="tracking"))
+        assert rest.get(route).json()["decision_through"] == "2025-09-03"
         assert (
             rest.post(route + "/refresh", json={"request_id": "caught-up"}).json()["outcome"]
             == "up_to_date"
         )
-        reports = await call("get_forward_test", id=tid, view="publications")
-        assert [r["decision_through"] for r in reports["items"]] == ["2025-09-02", "2025-09-01"]

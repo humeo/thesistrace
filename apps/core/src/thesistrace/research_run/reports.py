@@ -345,9 +345,10 @@ class ResearchResults:
                         segment, frozenset({"research_report"})
                     )
                     local_report = json.loads(bundle.payloads["research_report"].content)
-                yield from _portfolio_rows(
+                for row in _portfolio_rows(
                     self._publication, segment, local_report, name, after, filters
-                )
+                ):
+                    yield {**row, "source_evidence": f"execution_events.{segment.manifest_sha256}"}
 
         def rows_for(after):
             if name == "input_versions":
@@ -418,7 +419,7 @@ class ResearchResults:
                         name in {"factor_daily_stats", "portfolio_daily_account"}
                         and sample_ref is not None
                     ):
-                        projected.evidence_ref = sample_ref
+                        projected.evidence_ref = row.get("source_evidence", sample_ref)
                     chosen.append((key, projected))
                     if len(chosen) == limit:
                         break

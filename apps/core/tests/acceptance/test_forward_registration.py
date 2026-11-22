@@ -84,6 +84,13 @@ async def _registration(rest, settings, days, tmp_path):
         assert (await call("list_experiments", {}))["items"] == []
         assert (await call("get_forward_test", {"id": tid, "view": "publications"}))["items"] == []
         assert (await call("list_forward_tests", {}))["items"][0]["forward_test_id"] == tid
+        frozen_only = {
+            **start,
+            "request_id": "register-frozen",
+            "plan": {"plan_ref": receipt["plan_ref"]},
+        }
+        assert rest.post("/api/forward-tests", json=frozen_only).status_code == 429
+        assert detail["data_through"] == days[-1]
         history = rest.post("/api/experiments", json=backtest)
         assert history.status_code == 202, history.text
         by_ref = {**start, "request_id": "frozen", "plan": {"plan_ref": history.json()["plan_ref"]}}

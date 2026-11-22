@@ -37,7 +37,9 @@ type DecisionMode = Literal["factor_evaluation", "framework", "direct"]
 
 
 class SessionCapacityError(ValueError):
-    pass
+    def __init__(self, message, *, required_bytes=None):
+        super().__init__(message)
+        self.required_bytes = required_bytes
 
 
 @dataclass(frozen=True)
@@ -83,7 +85,8 @@ def plan_session_capacity(
     per_session_bytes += _decision_session_bytes(decision_mode, python_program_count)
     if fixed_bytes + per_session_bytes > execution_memory_bytes:
         raise SessionCapacityError(
-            "Worker capacity cannot fit one complete full-Universe Research Session"
+            "Worker capacity cannot fit one complete full-Universe Research Session",
+            required_bytes=fixed_bytes + per_session_bytes,
         )
     memory_session_count = min(
         max_chunk_sessions,

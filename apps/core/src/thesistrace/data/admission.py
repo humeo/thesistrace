@@ -50,6 +50,7 @@ class DatasetAdmissionSnapshot:
     publication_ref: str | None = None
     first_trade: Callable[[str, str], str | None] | None = None
     asset_in_universe: Callable[[str, str, set[str]], bool] | None = None
+    available_universe_sessions: Callable[[str, set[str]], set[str]] | None = None
     position_closes: Callable[[str, set[str]], dict] | None = None
     benchmark_closes: Callable[[str, str], dict[str, str]] | None = None
 
@@ -96,6 +97,9 @@ class DatasetAdmissionService:
 
     def current(self) -> DatasetAdmissionSnapshot | None:
         return self._published_snapshot(self._lifecycle.snapshot_publication())
+
+    def current_in_transaction(self, tx):
+        return self._published_snapshot(self._lifecycle.snapshot_publication_in_transaction(tx))
 
     def resolve(self, data_ref: str) -> DatasetAdmissionSnapshot | None:
         if not fullmatch(r"[0-9a-f]{64}", data_ref):
@@ -158,6 +162,9 @@ class DatasetAdmissionService:
             benchmark_closes=benchmark_closes,
             asset_in_universe=lambda universe, asset, sessions: self._generations.asset_in_universe(
                 generation, universe, asset, sessions
+            ),
+            available_universe_sessions=lambda universe, sessions: (
+                self._generations.available_universe_sessions(generation, universe, sessions)
             ),
             position_closes=lambda session, assets: self._generations.position_closes(
                 generation, session, assets

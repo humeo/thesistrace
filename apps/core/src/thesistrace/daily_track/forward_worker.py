@@ -19,7 +19,9 @@ from thesistrace.research_run.execution import (
     ResearchExecutionResourceExhausted,
     SupervisedResearchExecutor,
 )
+from thesistrace.research_run.planning import ResearchChunkCapacityError
 from thesistrace.research_run.reporting import report_tables
+from thesistrace.research_run.service import ResearchRunAdmissionRejected
 from thesistrace.strategy_evidence import strategy_event_payload_names
 
 
@@ -97,6 +99,12 @@ class ForwardWorker:
                         "UPDATE daily_tracks.session_progressions SET status='running' WHERE id=%s",
                         (row["id"],),
                     )
+                    track["execution_fence"] = tx.execute(
+                        "UPDATE daily_tracks.tracks SET execution_fence=execution_fence+1 "
+                        "WHERE id=%s "
+                        "RETURNING execution_fence",
+                        (track["id"],),
+                    ).fetchone()["execution_fence"]
                     self._advance_state(tx, track, row, "running")
                     predecessor = None
                     if track["result_ref"]:
@@ -119,7 +127,11 @@ class ForwardWorker:
                             "SELECT * FROM daily_tracks.tracks WHERE id=%s FOR UPDATE",
                             (track["id"],),
                         ).fetchone()
-                        if current["result_ref"] != track["result_ref"]:
+                        if (
+                            not current
+                            or current["result_ref"] != track["result_ref"]
+                            or current["execution_fence"] != track["execution_fence"]
+                        ):
                             return True
                         if current["status"] == "stopping":
                             self._cancel(tx, current, row)
@@ -157,7 +169,7 @@ class ForwardWorker:
                 return True
         return False
 
-    def _prepare(self, track, job):
+    def _prepare(self, track, job, capacity):
         origin = track["origin"]
         plan = deepcopy(origin["plan"])
         for name, parent, key, _ in signal_locations(plan["task"]):
@@ -193,21 +205,36 @@ class ForwardWorker:
                     "program_terms": {**frozen.program_terms, "forward_plan_ref": frozen.plan_ref}
                 }
             )
-        return self.runs.prepare_child_admission(
-            track["researcher_id"], command, dataset=snapshot, research_plan=frozen
-        ).immutable_input
+        try:
+            return self.runs.prepare_child_admission(
+                track["researcher_id"],
+                command,
+                dataset=snapshot,
+                research_plan=frozen,
+                execution_memory_bytes=capacity,
+            ).immutable_input
+        except ResearchRunAdmissionRejected as error:
+            cause = error.__cause__
+            if isinstance(cause, ResearchChunkCapacityError) and cause.required_bytes:
+                raise TrackingCapacity(cause.required_bytes) from error
+            raise ResearchExecutionError(error.issues[0].message) from error
 
     def _execute(self, track, job, previous, capacity, emit):
-        immutable = self._prepare(track, job)
+        immutable = self._prepare(track, job, capacity)
         if immutable.execution_plan.estimated_peak_bytes > capacity:
             raise TrackingCapacity(immutable.execution_plan.estimated_peak_bytes)
 
         def cancelled():
             with self.database.transaction() as tx:
                 state = tx.execute(
-                    "SELECT status FROM daily_tracks.tracks WHERE id=%s", (track["id"],)
+                    "SELECT status,execution_fence FROM daily_tracks.tracks WHERE id=%s",
+                    (track["id"],),
                 ).fetchone()
-            return not state or state["status"] != "active"
+            return (
+                not state
+                or state["status"] != "active"
+                or state["execution_fence"] != track["execution_fence"]
+            )
 
         evidence = ResultEvidence(immutable)
         if previous:
@@ -240,14 +267,18 @@ class ForwardWorker:
                     report["benchmark_baseline"] = baseline
                     basis = baseline["level"]
                     last = report["benchmark_levels"].get(job["target_end_session"].isoformat())
+                    start = track["first_session"].isoformat()
                     for metric in report["summary"]:
+                        metric["period_from"] = start
                         if metric["metric_id"] == "benchmark_return":
                             metric["value"] = (
                                 float(Decimal(last) / Decimal(str(basis)) - 1)
                                 if last and basis
                                 else None
                             )
-                    start = track["first_session"].isoformat()
+                            metric["reason"] = (
+                                "benchmark_close_unavailable" if metric["value"] is None else None
+                            )
                     report["coverage"]["window"]["from"] = start
                     for desc in report["tables"]:
                         if desc["name"] in {"portfolio_summary", "portfolio_daily_account"}:
@@ -273,10 +304,16 @@ class ForwardWorker:
                 assembled.enforce_budget(prepared.exact_bytes)
                 with self.database.transaction() as tx:
                     locked = tx.execute(
-                        "SELECT status,result_ref FROM daily_tracks.tracks WHERE id=%s FOR UPDATE",
+                        "SELECT status,result_ref,execution_fence FROM daily_tracks.tracks "
+                        "WHERE id=%s FOR UPDATE",
                         (track["id"],),
                     ).fetchone()
-                    if locked["status"] != "active" or locked["result_ref"] != track["result_ref"]:
+                    if (
+                        not locked
+                        or locked["status"] != "active"
+                        or locked["result_ref"] != track["result_ref"]
+                        or locked["execution_fence"] != track["execution_fence"]
+                    ):
                         raise ResearchExecutionCancelled("Tracking publication was fenced")
                     ref = self.publication.record(
                         tx, prepared, expiring_payloads=strategy_event_payload_names(payloads)
@@ -351,7 +388,8 @@ class ForwardWorker:
         )
         reason = {"code": code, "message": message, "retryable": True}
         tx.execute(
-            "UPDATE daily_tracks.tracks SET status='blocked',blocked_progression_id=%s,"
+            "UPDATE daily_tracks.tracks SET status='blocked',execution_fence=execution_fence+1,"
+            "blocked_progression_id=%s,"
             "blocked_reason=%s,"
             "missing_input=%s WHERE id=%s",
             (job["id"], code, Jsonb(reason), track["id"]),

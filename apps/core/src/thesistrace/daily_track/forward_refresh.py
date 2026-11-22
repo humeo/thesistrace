@@ -50,34 +50,66 @@ def _ready_sessions(track, snapshot, now):
     local = now.astimezone(MARKET)
     market_end = bisect_right(calendar, snapshot.data_through_session)
     clock_end = (bisect_left if local.time() < time(15) else bisect_right)(calendar, local.date())
-    actual = set(snapshot.research_sessions)
+    phases = track["origin"]["dependencies"]
     fields = {
         entry.alpha.identifier: (entry.field_id, entry.family_id) for entry in alpha_field_catalog()
     }
-    needed = sorted({f for phase in track["origin"]["dependencies"] for f in phase["fields"]})
+    fields["industry_membership"] = (None, "equity.industry_membership")
+    actual = set(snapshot.research_sessions)
+    warmup = track["origin"]["warmup_sessions"]
+    first = max(0, begin - warmup)
+    end = min(market_end, clock_end)
+    if end <= begin:
+        return [], None
+    sessions = {d.isoformat() for d in calendar[first:end]}
+    universes = {
+        ref: snapshot.available_universe_sessions(ref, sessions)
+        for ref in {
+            ref
+            for phase in phases
+            if phase["stage"] in {"signal", "decision"}
+            for ref in phase["rule_refs"]
+        }
+    }
+    observations = sorted({f for phase in phases for f in phase["fields"]})
+    signal_fields = {f for phase in phases if phase["stage"] == "signal" for f in phase["fields"]}
     ready = []
-    for day in calendar[begin : min(market_end, clock_end)]:
-        for field in needed:
-            field_id, family = fields.get(field, (None, field))
+
+    def missing(day, field):
+        return ready, {
+            "code": "INPUT_NOT_READY",
+            "message": f"{field} has no published input for {day}",
+            "retryable": True,
+            "missing_input": {"session": day.isoformat(), "catalog_id": field},
+        }
+
+    for index in range(first, end):
+        day = calendar[index]
+        if day not in actual:
+            return missing(day, "close")
+        for field in observations:
+            if index < begin and field not in signal_fields:
+                continue
+            field_id, family = fields[field]
             coverage = snapshot.family_coverage.get(family)
             gap = snapshot.family_gap_ranges.get(family)
             published = snapshot.family_published_through.get(family, snapshot.data_through_session)
             if (
-                day not in actual
-                or (field_id is not None and field_id not in snapshot.available_field_ids)
+                (field_id and field_id not in snapshot.available_field_ids)
                 or coverage is None
-                or (coverage is not None and not coverage.start <= day <= coverage.end)
+                or not coverage.start <= day <= coverage.end
                 or published is None
                 or published < day
                 or (gap and gap[0] <= day <= gap[1])
             ):
-                return ready, {
-                    "code": "INPUT_NOT_READY",
-                    "message": f"{field} has no published input for {day}",
-                    "retryable": True,
-                    "missing_input": {"session": day.isoformat(), "catalog_id": field},
-                }
-        ready.append(day)
+                return missing(day, field)
+        for universe, available in universes.items():
+            if day.isoformat() not in available:
+                return missing(day, universe)
+        if index >= begin:
+            if index < warmup:
+                return missing(day, "close")
+            ready.append(day)
     return ready, None
 
 
@@ -138,7 +170,7 @@ def refresh_forward(service, actor, command):
         if last and last["state"] == "blocked":
             target = last["target"]
             job = track["blocked_progression_id"]
-            latest = service.snapshots.current()
+            latest = service.snapshots.current_in_transaction(tx)
             if latest:
                 tx.execute(
                     "UPDATE daily_tracks.tracks SET data_through=%s WHERE id=%s",
@@ -155,7 +187,7 @@ def refresh_forward(service, actor, command):
                 (job,),
             )
         else:
-            snapshot = service.snapshots.current()
+            snapshot = service.snapshots.current_in_transaction(tx)
             if snapshot is None:
                 raise ResearchOperationError(
                     "DATA_REF_UNAVAILABLE", "There is no published tracking dataset"

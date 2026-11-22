@@ -62,6 +62,7 @@ from thesistrace.publication import (
 )
 from thesistrace.publication.holding_retention import HOLDING_KIND, HoldingRetention
 from thesistrace.publication.serialization import canonical_json_bytes
+from thesistrace.research_access import ResearchScope
 from thesistrace.research_definition import PolicyStrategySpec
 from thesistrace.research_errors import ResearchOperationError
 from thesistrace.research_kernel.alpha_expression import estimate_alpha_run_work
@@ -468,30 +469,48 @@ class ResearchRunService:
     def execution_memory_bytes(self) -> int:
         return self._execution_memory_bytes
 
-    def find_definition(self, owner: UUID, kind: str, ref: str) -> dict | None:
-        """Resolve a frozen definition through a live experiment owned by this researcher."""
-        with self._database.transaction() as tx:
+    def find_definition(self, actor, kind: str, ref: str, *, tx=None) -> dict | None:
+        if tx is None:
+            with self._database.transaction() as transaction:
+                return self.find_definition(actor, kind, ref, tx=transaction)
+        owner = actor.researcher_id
+        # A content-addressed definition can be owned through either source.
+        # Check grants against every matching source before denying access.
+        if kind not in {"plan", "signal"}:
+            raise ValueError("Unknown research definition kind")
+        sources = [
+            (
+                ResearchScope.RESEARCH_READ,
+                "research_runs.runs",
+                "immutable_input->'research_plan'",
+                "definition",
+            ),
+            (ResearchScope.TRACKING_READ, "daily_tracks.tracks", "origin", "plan"),
+        ]
+        denied = None
+        for scope, table, document, plan_key in sources:
             if kind == "plan":
-                row = tx.execute(
-                    "SELECT immutable_input #> '{research_plan,definition}' AS definition "
-                    "FROM research_runs.runs WHERE researcher_id = %s AND "
-                    "immutable_input #>> '{research_plan,plan_ref}' = %s LIMIT 1", (owner, ref),
-                ).fetchone()
-            elif kind == "signal":
-                row = tx.execute(
-                    "SELECT item.value->'definition' AS definition FROM research_runs.runs r "
-                    "CROSS JOIN LATERAL jsonb_each("
-                    "r.immutable_input #> '{research_plan,resolved_signals}') AS item "
-                    "WHERE r.researcher_id = %s AND item.value->>'signal_ref' = %s LIMIT 1",
-                    (owner, ref),
-                ).fetchone()
+                statement = (
+                    f"SELECT ({document})->'{plan_key}' AS definition FROM {table} "
+                    f"WHERE researcher_id=%s AND ({document})->>'plan_ref'=%s LIMIT 1"
+                )
             else:
-                raise ValueError("Unknown research definition kind")
-            if row is None:
-                wrong_kind = self._has_reference(tx, owner, ref)
-                if wrong_kind:
-                    raise ResearchOperationError("REF_KIND_MISMATCH", f"Reference is not a {kind}")
-        return row["definition"] if row else None
+                statement = (
+                    f"SELECT item.value->'definition' AS definition FROM {table} "
+                    f"CROSS JOIN LATERAL jsonb_each(({document})->'resolved_signals') item "
+                    "WHERE researcher_id=%s AND item.value->>'signal_ref'=%s LIMIT 1"
+                )
+            row = tx.execute(statement, (owner, ref)).fetchone()
+            if row is not None:
+                if actor.permits(scope):
+                    return row["definition"]
+                denied = scope
+        if denied:
+            actor.require(denied)
+        if self._has_reference(tx, owner, ref):
+            actor.require(ResearchScope.RESEARCH_READ)
+            raise ResearchOperationError("REF_KIND_MISMATCH", f"Reference is not a {kind}")
+        return None
 
     @staticmethod
     def _has_reference(tx, owner, ref):
@@ -1054,8 +1073,12 @@ class ResearchRunService:
         return ResearchSpecDiagnostics(valid=True, issues=[])
 
     def _prepare_research_input(
-        self, command: ResearchSpec, *, dataset: DatasetAdmissionSnapshot | None,
+        self,
+        command: ResearchSpec,
+        *,
+        dataset: DatasetAdmissionSnapshot | None,
         research_plan: FrozenResearchPlan | None = None,
+        execution_memory_bytes: int | None = None,
     ) -> ImmutableRunInput:
         if self._compile_formula is None and command.has_alpha:
             raise RuntimeError("ResearchRun admission compiler is not configured")
@@ -1079,7 +1102,9 @@ class ResearchRunService:
             command,
             compiled,
             dataset,
-            execution_memory_bytes=self._execution_memory_bytes,
+            execution_memory_bytes=execution_memory_bytes
+            if execution_memory_bytes is not None
+            else self._execution_memory_bytes,
             max_chunk_sessions=self._max_chunk_sessions,
             research_plan=research_plan,
         )
@@ -1096,9 +1121,13 @@ class ResearchRunService:
         *,
         dataset: DatasetAdmissionSnapshot | None,
         research_plan: FrozenResearchPlan | None = None,
+        execution_memory_bytes: int | None = None,
     ) -> PreparedResearchRunAdmission:
         immutable_input = self._prepare_research_input(
-            command, dataset=dataset, research_plan=research_plan,
+            command,
+            dataset=dataset,
+            research_plan=research_plan,
+            execution_memory_bytes=execution_memory_bytes,
         )
         run_id = f"run_{uuid4().hex[:20]}"
         return PreparedResearchRunAdmission(

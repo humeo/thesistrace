@@ -146,6 +146,7 @@ class ForwardTests:
                         "initial_state": command.initial_state,
                     },
                 ),
+                tx=tx,
             )
             preview = compilation.preview.root
             if not isinstance(preview, CompleteValidation):
@@ -195,9 +196,17 @@ class ForwardTests:
             )
             tx.execute(
                 "INSERT INTO "
-                "daily_tracks.tracks(researcher_id,id,status,origin,first_session,created_at) "
-                "VALUES(%s,%s,'active',%s,%s,%s)",
-                (owner, track_id, Jsonb(origin), first, now),
+                "daily_tracks.tracks(researcher_id,id,status,origin,first_session,created_at,"
+                "data_through) "
+                "VALUES(%s,%s,'active',%s,%s,%s,%s)",
+                (
+                    owner,
+                    track_id,
+                    Jsonb(origin),
+                    first,
+                    now,
+                    compilation.snapshot.data_through_session,
+                ),
             )
             return {
                 "forward_test_id": track_id,

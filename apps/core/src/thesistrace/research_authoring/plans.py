@@ -11,7 +11,6 @@ from decimal import Decimal
 from functools import cache
 from hashlib import sha256
 from typing import Literal
-from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from jsonschema.exceptions import best_match
@@ -32,7 +31,7 @@ from thesistrace.data.head_store import DatasetHeadError
 from thesistrace.data.lifecycle import DataLifecycleError
 from thesistrace.publication import PublicationNotFoundError, PublicationVerificationError
 from thesistrace.publication.serialization import canonical_json_bytes
-from thesistrace.research_access import ResearchActor, ResearchScope
+from thesistrace.research_access import ResearchActor
 from thesistrace.research_authoring.catalog import (
     DATA_SOURCE,
     MARKET_RULES_REF,
@@ -51,7 +50,7 @@ from thesistrace.research_kernel.numeric import MAX_INITIAL_CASH_CNY
 from thesistrace.research_kernel.strategy_program_runtime import StrategyValidationUnavailable
 
 _MARKET = ZoneInfo("Asia/Shanghai")
-FindDefinition = Callable[[UUID, str, str], dict | None]
+FindDefinition = Callable[..., dict | None]
 
 
 class PlanRequest(BaseModel):
@@ -276,34 +275,39 @@ class ResearchPlans:
         self._find_definition = find_definition
         self._read_account = read_account
 
-    def _resolve(self, actor: ResearchActor, kind: str, value: dict) -> dict:
+    def _resolve(self, actor: ResearchActor, kind: str, value: dict, tx=None) -> dict:
         ref = value.get(f"{kind}_ref")
         if ref is None:
             return value
-        try:
-            frozen = self._find_definition(actor.researcher_id, kind, ref)
-        except ResearchOperationError as error:
-            if error.response.error.code == "REF_KIND_MISMATCH":
-                actor.require(ResearchScope.RESEARCH_READ)
-            raise
+        frozen = self._find_definition(actor, kind, ref, tx=tx)
         if frozen is None:
             raise ResearchOperationError("NOT_FOUND", f"Requested {kind} was not found")
-        actor.require(ResearchScope.RESEARCH_READ)
         return deepcopy(frozen)
 
-    def compile(self, actor: ResearchActor, request: PlanRequest) -> CompiledResearch:
+    def compile(self, actor: ResearchActor, request: PlanRequest, *, tx=None) -> CompiledResearch:
         try:
-            return self._compile(actor, request)
-        except (OperationalError, PoolTimeout, DatasetHeadError, DataLifecycleError,
-                PublicationNotFoundError, PublicationVerificationError,
-                FileNotFoundError, GenerationStoreError) as error:
+            return self._compile(actor, request, tx=tx)
+        except (
+            OperationalError,
+            PoolTimeout,
+            DatasetHeadError,
+            DataLifecycleError,
+            PublicationNotFoundError,
+            PublicationVerificationError,
+            FileNotFoundError,
+            GenerationStoreError,
+        ) as error:
             raise ResearchOperationError(
                 "TEMPORARILY_UNAVAILABLE", "Research inputs are temporarily unavailable"
             ) from error
         except ProgramInputError as error:
-            return CompiledResearch(PlanValidation(InvalidPlan(issues=[
-                Issue(code=error.code, path=error.path, message=str(error))
-            ])))
+            return CompiledResearch(
+                PlanValidation(
+                    InvalidPlan(
+                        issues=[Issue(code=error.code, path=error.path, message=str(error))]
+                    )
+                )
+            )
         except StrategyValidationUnavailable as error:
             raise ResearchOperationError(
                 "TEMPORARILY_UNAVAILABLE", "Python validator is busy"
@@ -311,9 +315,9 @@ class ResearchPlans:
         except PlanProblem as problem:
             return CompiledResearch(PlanValidation(InvalidPlan(issues=[problem.issue])))
 
-    def _compile(self, actor: ResearchActor, request: PlanRequest) -> CompiledResearch:
+    def _compile(self, actor: ResearchActor, request: PlanRequest, *, tx=None) -> CompiledResearch:
         context = deepcopy(request.context)
-        plan = self._resolve(actor, "plan", deepcopy(request.plan))
+        plan = self._resolve(actor, "plan", deepcopy(request.plan), tx)
         catalog_ref, entries, _ = definitions()
         if plan.get("language_version", 1) != 1:
             raise PlanProblem("UNSUPPORTED_VERSION", "/plan/language_version", "Unknown language")
@@ -331,7 +335,7 @@ class ResearchPlans:
                     "DATA_REF_UNAVAILABLE", "Requested dataset is unavailable"
                 )
             return _draft(
-                plan, snapshot, entries, lambda spec: self._resolve(actor, "signal", spec)
+                plan, snapshot, entries, lambda spec: self._resolve(actor, "signal", spec, tx)
             )
         task = plan["task"]
         is_factor = task["kind"] == "factor_evaluation"
@@ -356,7 +360,11 @@ class ResearchPlans:
         if mode == "forward" and (is_factor or context["data_source_ref"] != DATA_SOURCE):
             raise PlanProblem("INVALID_PLAN", "/context", "Tracking requires a strategy and source")
         snapshot = (
-            self._snapshots.current()
+            (
+                self._snapshots.current_in_transaction(tx)
+                if tx is not None
+                else self._snapshots.current()
+            )
             if mode == "forward"
             else self._snapshots.resolve(run["data_ref"])
         )
@@ -368,7 +376,7 @@ class ResearchPlans:
         universes = set()
         warmup = 0
         for name, parent, key, path in signal_locations(task):
-            signal = self._resolve(actor, "signal", parent[key])
+            signal = self._resolve(actor, "signal", parent[key], tx)
             requirements = _check_formula(signal, path, snapshot, run.get("period"))
             warmup = max(warmup, requirements.effective_lookback)
             fields.update(requirements.field_bindings.values())

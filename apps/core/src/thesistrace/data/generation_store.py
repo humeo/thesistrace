@@ -1960,9 +1960,9 @@ class MountedGenerationStore:
                     cardinalities.append(int(value[_UNIVERSE_NAMES.index(universe) + 1]))
         return max(cardinalities, default=0)
 
-    def asset_in_universe(self, manifest, universe, asset, sessions):
+    def _universe_rows(self, manifest, universe, sessions, columns):
         if not sessions:
-            return True
+            return []
         root = self._read_family_generation_root(manifest)
         spec, reference = self._family_table_reference(
             root,
@@ -1973,9 +1973,19 @@ class MountedGenerationStore:
             spec,
             reference,
             selected_sessions=sessions,
-            columns={"session", "universe", "instrument_ids", "status"},
+            columns={"session", "universe", "status", *columns},
         )
-        rows = table.filter(pc.equal(table["universe"], universe)).to_pylist()
+        return table.filter(pc.equal(table["universe"], universe)).to_pylist()
+
+    def available_universe_sessions(self, manifest, universe, sessions):
+        return {
+            row["session"]
+            for row in self._universe_rows(manifest, universe, sessions, ())
+            if row["status"] == "available"
+        }
+
+    def asset_in_universe(self, manifest, universe, asset, sessions):
+        rows = self._universe_rows(manifest, universe, sessions, ("instrument_ids",))
         return {row["session"] for row in rows} == sessions and all(
             row["status"] == "available" and asset in row["instrument_ids"] for row in rows
         )
