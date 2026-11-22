@@ -59,3 +59,17 @@ def validate_tool_input(name: str, arguments: object) -> None:
             "type": "value_error", "loc": tuple(error.absolute_path), "input": None,
             "ctx": {"error": ValueError("Input does not satisfy the research contract")},
         }])
+
+@cache
+def partial_definition_validator(name: str) -> Draft202012Validator:
+    """In a draft only the supplied fields and their values must be well formed."""
+    def partial(node):
+        if isinstance(node, list):
+            return [partial(value) for value in node]
+        if isinstance(node, dict):
+            return {
+                ("anyOf" if key == "oneOf" else key): partial(value)
+                for key, value in node.items() if key != "required"
+            }
+        return node
+    return Draft202012Validator(partial(standalone_schema({"$ref": f"#/$defs/{name}"})))

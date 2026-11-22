@@ -48,6 +48,7 @@ def main() -> None:
         with open_core_runtime(settings) as runtime:
             modules = ResearchAgentModules(
                 catalog=runtime.catalog,
+                plans=runtime.plans,
                 pagination=runtime.pagination,
                 data_overview=runtime.data_overview,
                 research_folders=runtime.research_folders,

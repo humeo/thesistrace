@@ -39,6 +39,7 @@ from thesistrace.publication import (
 from thesistrace.research_agent.pagination import ResearchAgentPagination
 from thesistrace.research_authoring import ResearchAuthoringService
 from thesistrace.research_authoring.catalog import ResearchCatalog
+from thesistrace.research_authoring.plans import ResearchPlans
 from thesistrace.research_batch import (
     ResearchBatchService,
     preserve_deleted_run_history,
@@ -168,6 +169,7 @@ def core_environment_is_configured(
 @dataclass(frozen=True)
 class CoreRuntime:
     catalog: ResearchCatalog
+    plans: ResearchPlans
     pagination: ResearchAgentPagination
     database: PostgresDatabase
     data_overview: DatasetOverviewService | None
@@ -313,6 +315,7 @@ def _open_runtime(
         yield CoreRuntime(
             pagination=pagination,
             catalog=ResearchCatalog(dataset_admission, pagination),
+            plans=ResearchPlans(dataset_admission, research_runs.find_definition),
             database=database,
             data_overview=data_overview,
             data_operational_status=data_operational_status,

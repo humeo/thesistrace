@@ -461,6 +461,27 @@ class ResearchRunService:
     def execution_memory_bytes(self) -> int:
         return self._execution_memory_bytes
 
+    def find_definition(self, owner: UUID, kind: str, ref: str) -> dict | None:
+        """Resolve a frozen definition through a live experiment owned by this researcher."""
+        with self._database.transaction() as tx:
+            if kind == "plan":
+                row = tx.execute(
+                    "SELECT immutable_input #> '{research_plan,definition}' AS definition "
+                    "FROM research_runs.runs WHERE researcher_id = %s AND "
+                    "immutable_input #>> '{research_plan,plan_ref}' = %s LIMIT 1", (owner, ref),
+                ).fetchone()
+            elif kind == "signal":
+                row = tx.execute(
+                    "SELECT item.value->'definition' AS definition FROM research_runs.runs r "
+                    "CROSS JOIN LATERAL jsonb_each("
+                    "r.immutable_input #> '{research_plan,resolved_signals}') AS item "
+                    "WHERE r.researcher_id = %s AND item.value->>'signal_ref' = %s LIMIT 1",
+                    (owner, ref),
+                ).fetchone()
+            else:
+                raise ValueError("Unknown research definition kind")
+        return row["definition"] if row else None
+
     def current_admission_dataset(self) -> DatasetAdmissionSnapshot | None:
         if self._current_dataset is None:
             raise RuntimeError("ResearchRun admission Dataset is not configured")

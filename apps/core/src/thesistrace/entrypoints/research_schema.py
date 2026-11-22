@@ -26,6 +26,7 @@ def install_public_research_schemas(app: FastAPI) -> None:
         document = original()
         components = document["components"]["schemas"]
         for tool, path, method, status in (
+            ("validate_plan", "/api/research-plans/validate", "post", "200"),
             ("lookup_catalog", "/api/catalog/entries", "get", "200"),
             ("cancel_experiment", "/api/experiments/{id}/cancel", "post", "200"),
         ):
@@ -41,6 +42,10 @@ def install_public_research_schemas(app: FastAPI) -> None:
                     response["content"]["application/json"]["schema"] = _component_refs(
                         success if code == status else failure
                     )
+            if tool == "validate_plan":
+                operation["requestBody"]["content"]["application/json"]["schema"] = _component_refs(
+                    arguments
+                )
             if tool == "lookup_catalog":
                 fields = arguments["$defs"]["LookupCatalogInput"]["properties"]
                 for parameter in operation["parameters"]:

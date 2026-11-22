@@ -17,7 +17,7 @@ from thesistrace.research_batch.models import (
     ResearchBatchAdmissionIssue,
     ResearchBatchStatus,
 )
-from thesistrace.research_errors import ErrorResponse, Issue, json_pointer
+from thesistrace.research_errors import BusinessError, ErrorResponse, Issue, json_pointer
 from thesistrace.research_folder.models import ResearchFolderSummary
 from thesistrace.research_run.models import (
     RequestId,
@@ -48,6 +48,12 @@ class ResearchAgentErrorCode(StrEnum):
     STATE_CONFLICT = "STATE_CONFLICT"
     IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT"
     TEMPORARILY_UNAVAILABLE = "TEMPORARILY_UNAVAILABLE"
+    INVALID_PLAN = "INVALID_PLAN"
+    REF_KIND_MISMATCH = "REF_KIND_MISMATCH"
+    COMPILE_HASH_MISMATCH = "COMPILE_HASH_MISMATCH"
+    QUOTA_EXCEEDED = "QUOTA_EXCEEDED"
+    SELECTION_REQUIRED = "SELECTION_REQUIRED"
+    ROW_TOO_LARGE = "ROW_TOO_LARGE"
     INTERNAL = "INTERNAL"
 
 
@@ -94,7 +100,12 @@ class ResearchAgentToolError(BaseModel):
         description="Up to 20 safe input diagnostics; values and unknown field names are omitted.",
     )
 
+    diagnostic: BusinessError | None = Field(default=None, exclude=True)
+
     def response(self) -> ErrorResponse:
+        if self.diagnostic is not None:
+            detail = self.diagnostic.model_copy(update={"trace_id": self.trace_id})
+            return ErrorResponse(error=detail)
         issues = [
             Issue(code=issue.code, message=issue.message, path=json_pointer(issue.path))
             for issue in self.issues

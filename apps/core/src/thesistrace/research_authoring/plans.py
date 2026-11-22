@@ -1,0 +1,418 @@
+"""Resolve and compile precisely the research facts shared by preview and admission."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import dataclass
+from datetime import date, datetime, time
+from hashlib import sha256
+from typing import Literal
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from jsonschema.exceptions import best_match
+from psycopg import OperationalError
+from psycopg_pool import PoolTimeout
+from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
+
+from thesistrace.alpha_language import FormulaCompilationError, alpha_language
+from thesistrace.data.admission import DatasetAdmissionService, DatasetWarmupUnavailable
+from thesistrace.data.head_store import DatasetHeadError
+from thesistrace.data.lifecycle import DataLifecycleError
+from thesistrace.publication.serialization import canonical_json_bytes
+from thesistrace.research_authoring.catalog import (
+    COST_MODEL_REF,
+    DATA_SOURCE,
+    MARKET_RULES_REF,
+    ZERO_COST_REF,
+    definitions,
+)
+from thesistrace.research_contract import partial_definition_validator, validate_tool_input
+from thesistrace.research_definition import RESEARCH_UNIVERSES
+from thesistrace.research_errors import Issue, ResearchOperationError, Span, json_pointer
+
+_MARKET = ZoneInfo("Asia/Shanghai")
+FindDefinition = Callable[[UUID, str, str], dict | None]
+
+
+class PlanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    plan: dict
+    context: dict
+
+    @model_validator(mode="before")
+    @classmethod
+    def check_structure(cls, values):
+        validate_tool_input("validate_plan", values)
+        return values
+
+
+class InvalidPlan(BaseModel):
+    valid: Literal[False] = False
+    issues: list[Issue] = Field(min_length=1, max_length=100)
+
+
+class DraftValidation(BaseModel):
+    valid: Literal[True] = True
+    scope: Literal["draft"] = "draft"
+    issues: list[Issue] = Field(default_factory=list, max_length=0)
+
+
+class PhaseDependencies(BaseModel):
+    stage: Literal["signal", "label", "decision", "execution", "valuation"]
+    fields: list[str]
+    rule_refs: list[str]
+
+
+class Estimate(BaseModel):
+    sessions: int | None
+    max_assets: int | None
+    evidence_rows: int | None
+    evidence_bytes: int | None = None
+
+
+class CompleteValidation(BaseModel):
+    valid: Literal[True] = True
+    scope: Literal["complete"] = "complete"
+    issues: list[Issue] = Field(default_factory=list, max_length=0)
+    compile_hash: str
+    dependencies: list[PhaseDependencies]
+    warmup_sessions: int
+    last_label_matures_at: datetime | None
+    estimate: Estimate
+
+
+class PlanValidation(RootModel[InvalidPlan | DraftValidation | CompleteValidation]):
+    pass
+
+
+@dataclass(frozen=True)
+class CompiledResearch:
+    preview: PlanValidation
+    # Successful full compilation supplies precisely the normalized inputs
+    # admission persists in the same transaction as its receipt.
+    plan: dict | None = None
+    context: dict | None = None
+    resolved_signals: dict | None = None
+
+
+class PlanProblem(ValueError):
+    def __init__(self, code: str, path: str, message: str, span: Span | None = None):
+        self.issue = Issue(code=code, path=path, message=message, span=span)
+        super().__init__(message)
+
+
+def definition_ref(kind: str, value: dict) -> str:
+    return f"{kind}_" + sha256(canonical_json_bytes(value)).hexdigest()
+
+
+def _expression(source: object, path: str):
+    if not isinstance(source, str):
+        raise PlanProblem("TYPE_MISMATCH", path, "A signal expression must be a string")
+    try:
+        return alpha_language.compile(source)
+    except FormulaCompilationError as error:
+        diagnostic = error.diagnostics[0]
+        start, end = diagnostic.range.start.offset, diagnostic.range.end.offset
+        code = diagnostic.code
+        if code == "UNKNOWN_IDENTIFIER":
+            code = "UNKNOWN_OPERATOR" if source[end:].lstrip().startswith("(") else "UNKNOWN_FIELD"
+        raise PlanProblem(code, path, diagnostic.message, Span(start=start, end=end)) from error
+
+
+def _draft_signal(signal: object, path: str):
+    if not isinstance(signal, dict):
+        raise PlanProblem("TYPE_MISMATCH", path, "Expected a signal definition")
+    for name in signal:
+        if name not in {
+            "expression",
+            "universe_ref",
+            "decision_at",
+            "direction",
+            "neutralization",
+            "missing",
+            "signal_ref",
+        }:
+            raise PlanProblem("UNKNOWN_FIELD", path + json_pointer([name]), "Unknown signal field")
+    if "universe_ref" in signal and signal["universe_ref"] not in tuple(RESEARCH_UNIVERSES):
+        raise PlanProblem("UNKNOWN_UNIVERSE", f"{path}/universe_ref", "Unknown universe")
+    for key, allowed in (
+        ("direction", ("higher_is_better",)),
+        ("decision_at", ("after_close",)),
+        ("missing", ("exclude_and_count",)),
+        ("neutralization", ("industry", "none")),
+    ):
+        if key in signal and signal[key] not in allowed:
+            raise PlanProblem("INVALID_VALUE", f"{path}/{key}", "Unsupported signal setting")
+    if "expression" in signal:
+        return _expression(signal["expression"], f"{path}/expression")
+
+
+def _draft(plan: dict) -> CompiledResearch:
+    task = plan.get("task", {})
+    if "kind" in task and task["kind"] not in ("factor_evaluation", "strategy_backtest"):
+        raise PlanProblem("UNKNOWN_TASK", "/plan/task/kind", "Unknown task kind")
+    if "signal" in task:
+        _draft_signal(task["signal"], "/plan/task/signal")
+    definitions_to_check = (
+        ("factor_evaluation", "FactorTask"),
+        ("strategy_backtest", "StrategyTask"),
+    )
+    kinds = (
+        [task["kind"]]
+        if "kind" in task
+        else (["strategy_backtest"] if "strategy" in task else ["factor_evaluation"])
+    )
+    for kind, definition in definitions_to_check:
+        if kind not in kinds:
+            continue
+        error = best_match(partial_definition_validator(definition).iter_errors(task))
+        if error is not None:
+            path = json_pointer(["plan", "task", *error.absolute_path])
+            code = "UNKNOWN_FIELD" if error.validator == "additionalProperties" else "TYPE_MISMATCH"
+            raise PlanProblem(code, path, "The supplied task field or value is invalid")
+    strategy = task.get("strategy", {})
+    policy = strategy.get("policy", {})
+    if "score" in policy:
+        _draft_signal(policy["score"], "/plan/task/strategy/policy/score")
+    for key, definition in policy.get("signals", {}).items():
+        _draft_signal(
+            definition, json_pointer(["plan", "task", "strategy", "policy", "signals", key])
+        )
+    return CompiledResearch(PlanValidation(DraftValidation()))
+
+
+def _signal_locations(task: dict):
+    if task["kind"] == "factor_evaluation":
+        yield "subject", task, "signal", "/plan/task/signal"
+        return
+    policy = task["strategy"]["policy"]
+    path = "/plan/task/strategy/policy"
+    if policy["kind"] == "top_k_equal_weight":
+        yield "selection", policy, "score", path + "/score"
+    elif policy["kind"] == "framework":
+        for name in policy["signals"]:
+            yield name, policy["signals"], name, path + "/signals/" + name
+
+
+class ResearchPlans:
+    def __init__(self, snapshots: DatasetAdmissionService, find_definition: FindDefinition):
+        self._snapshots = snapshots
+        self._find_definition = find_definition
+
+    def _resolve(self, owner: UUID, kind: str, value: dict) -> dict:
+        ref = value.get(f"{kind}_ref")
+        if ref is None:
+            return value
+        frozen = self._find_definition(owner, kind, ref)
+        if frozen is None:
+            raise ResearchOperationError("NOT_FOUND", f"Requested {kind} was not found")
+        return deepcopy(frozen)
+
+    def compile(self, owner: UUID, request: PlanRequest) -> CompiledResearch:
+        try:
+            return self._compile(owner, request)
+        except (OperationalError, PoolTimeout, DatasetHeadError, DataLifecycleError) as error:
+            raise ResearchOperationError(
+                "TEMPORARILY_UNAVAILABLE", "Research inputs are temporarily unavailable"
+            ) from error
+        except PlanProblem as problem:
+            return CompiledResearch(PlanValidation(InvalidPlan(issues=[problem.issue])))
+
+    def _compile(self, owner: UUID, request: PlanRequest) -> CompiledResearch:
+        context = deepcopy(request.context)
+        plan = self._resolve(owner, "plan", deepcopy(request.plan))
+        catalog_ref, entries, _ = definitions()
+        if plan.get("language_version", 1) != 1:
+            raise PlanProblem("UNSUPPORTED_VERSION", "/plan/language_version", "Unknown language")
+        if context.get("catalog_ref", catalog_ref) != catalog_ref:
+            raise ResearchOperationError("NOT_FOUND", "Requested catalog was not found")
+        if plan.get("catalog_ref", catalog_ref) != catalog_ref:
+            raise PlanProblem("CATALOG_MISMATCH", "/plan/catalog_ref", "Unknown catalog version")
+        mode = context["mode"]
+        if mode == "draft":
+            if "data_ref" in context and self._snapshots.resolve(context["data_ref"]) is None:
+                raise ResearchOperationError(
+                    "DATA_REF_UNAVAILABLE", "Requested dataset is unavailable"
+                )
+            return _draft(plan)
+        task = plan["task"]
+        is_factor = task["kind"] == "factor_evaluation"
+        run = context.get("run", {})
+        if mode == "historical" and not is_factor and "initial_state" not in run:
+            raise PlanProblem(
+                "INITIAL_STATE_REQUIRED",
+                "/context/run/initial_state",
+                "Strategy backtests require a starting account",
+            )
+        if mode == "forward" and (is_factor or context["data_source_ref"] != DATA_SOURCE):
+            raise PlanProblem("INVALID_PLAN", "/context", "Tracking requires a strategy and source")
+        snapshot = (
+            self._snapshots.current()
+            if mode == "forward"
+            else self._snapshots.resolve(run["data_ref"])
+        )
+        if snapshot is None:
+            raise ResearchOperationError("DATA_REF_UNAVAILABLE", "Requested dataset is unavailable")
+
+        resolved = {}
+        fields = set()
+        universes = set()
+        warmup = 0
+        for name, parent, key, path in _signal_locations(task):
+            signal = self._resolve(owner, "signal", parent[key])
+            expression = _draft_signal(signal, path)
+            if not set(expression.field_ids_by_identifier.values()) <= snapshot.available_field_ids:
+                raise PlanProblem(
+                    "FIELD_UNAVAILABLE",
+                    path + "/expression",
+                    "A required field is absent from the selected snapshot",
+                )
+            warmup = max(warmup, expression.effective_lookback)
+            fields.update(expression.field_ids_by_identifier)
+            universe = signal["universe_ref"]
+            universes.add(universe)
+            if signal["neutralization"] == "industry":
+                fields.add("industry_membership")
+            ref = definition_ref("signal", {"catalog_ref": catalog_ref, "definition": signal})
+            resolved[name] = {"signal_ref": ref, "catalog_ref": catalog_ref, "definition": signal}
+            parent[key] = {"signal_ref": ref}
+        dependencies = []
+        if resolved:
+            dependencies.append(
+                PhaseDependencies(
+                    stage="signal", fields=sorted(fields), rule_refs=sorted(universes)
+                )
+            )
+        if is_factor:
+            self._factor(task, run, entries, dependencies)
+        else:
+            self._strategy(task["strategy"], dependencies, universes)
+        maturity = None
+        estimate = Estimate(sessions=None, max_assets=None, evidence_rows=None)
+        if mode == "historical":
+            estimate, maturity = _historical_period(run, task, snapshot, warmup, universes)
+        fingerprint = sha256(
+            canonical_json_bytes(
+                {
+                    "plan": plan,
+                    "context": context,
+                    "resolved_signals": resolved,
+                }
+            )
+        ).hexdigest()
+        preview = CompleteValidation(
+            compile_hash=fingerprint,
+            dependencies=dependencies,
+            warmup_sessions=warmup,
+            last_label_matures_at=maturity,
+            estimate=estimate,
+        )
+        return CompiledResearch(PlanValidation(preview), plan, context, resolved)
+
+    @staticmethod
+    def _factor(task, run, entries, dependencies):
+        known_metrics = {entry.id for entry in entries if entry.kind == "metric"}
+        for index, metric in enumerate(task["metrics"]):
+            if metric not in known_metrics:
+                raise PlanProblem("UNKNOWN_METRIC", f"/plan/task/metrics/{index}", "Unknown metric")
+        if "initial_state" in run:
+            raise PlanProblem(
+                "INVALID_PLAN", "/context/run/initial_state", "Factor evaluation has no account"
+            )
+        run.setdefault("evidence_level", "standard")
+        task["label"]["holding_sessions"].sort()
+        task["metrics"].sort()
+        dependencies.append(
+            PhaseDependencies(stage="label", fields=["adjusted_open"], rule_refs=[])
+        )
+
+    @staticmethod
+    def _strategy(strategy, dependencies, universes):
+        policy, execution = strategy["policy"], strategy["execution"]
+        if execution["market_rules_ref"] != MARKET_RULES_REF:
+            raise PlanProblem(
+                "UNKNOWN_RULE",
+                "/plan/task/strategy/execution/market_rules_ref",
+                "Unknown market rules",
+            )
+        if execution["cost_model_ref"] not in {COST_MODEL_REF, ZERO_COST_REF}:
+            raise PlanProblem(
+                "UNKNOWN_RULE", "/plan/task/strategy/execution/cost_model_ref", "Unknown cost model"
+            )
+        if "universe_ref" in policy:
+            if policy["universe_ref"] not in RESEARCH_UNIVERSES:
+                raise PlanProblem(
+                    "UNKNOWN_UNIVERSE",
+                    "/plan/task/strategy/policy/universe_ref",
+                    "Unknown strategy universe",
+                )
+            universes.add(policy["universe_ref"])
+        execution.setdefault("unfilled", "cancel_remainder")
+        dependencies.extend(
+            [
+                PhaseDependencies(stage="decision", fields=[], rule_refs=sorted(universes)),
+                PhaseDependencies(
+                    stage="execution",
+                    fields=[execution["at"].removeprefix("next_")],
+                    rule_refs=[execution["market_rules_ref"], execution["cost_model_ref"]],
+                ),
+                PhaseDependencies(stage="valuation", fields=["close"], rule_refs=[]),
+            ]
+        )
+
+
+def _historical_period(run, task, snapshot, warmup, universes):
+    period, calendar = run["period"], snapshot.research_sessions
+    start, end = (
+        date.fromisoformat(period["decision_from"]),
+        date.fromisoformat(period["decision_to"]),
+    )
+    path = "/context/run/period"
+    if start not in calendar or end not in calendar or end < start:
+        raise PlanProblem(
+            "INVALID_PERIOD", path, "Expected ordered trading sessions in the snapshot"
+        )
+    close = datetime.combine(end, time(15), _MARKET)
+    observed = (
+        datetime.fromisoformat(period["observe_through"]).astimezone(_MARKET)
+        if ("observe_through" in period)
+        else close
+    )
+    factor = task["kind"] == "factor_evaluation"
+    if observed < close or (factor and observed != close) or observed.date() not in calendar:
+        raise PlanProblem("INVALID_PLAN", path + "/observe_through", "Invalid observation cutoff")
+    period["observe_through"] = observed.isoformat()
+    first, last = calendar.index(start), calendar.index(end)
+    if first < warmup:
+        raise PlanProblem(
+            "WARMUP_UNAVAILABLE",
+            path + "/decision_from",
+            "The snapshot does not include enough prior trading sessions",
+        )
+    try:
+        assets = max(
+            (
+                snapshot.calculation_shape(start=start, end=end, lookback=warmup, universe=u)[1]
+                for u in universes
+            ),
+            default=1,
+        )
+    except DatasetWarmupUnavailable as error:
+        raise PlanProblem("WARMUP_UNAVAILABLE", path, str(error)) from error
+    maturity = None
+    rows = None
+    if factor:
+        label = task["label"]
+        horizons = label["holding_sessions"]
+        maturity_index = last + label["entry_offset_sessions"] + max(horizons)
+        if maturity_index < len(calendar):
+            maturity = datetime.combine(calendar[maturity_index], time(9, 30), _MARKET)
+        if run["evidence_level"] == "detailed":
+            rows = (last - first + 1) * assets * len(horizons)
+    return Estimate(
+        sessions=calendar.index(observed.date()) - first + 1 + warmup,
+        max_assets=assets,
+        evidence_rows=rows,
+    ), maturity

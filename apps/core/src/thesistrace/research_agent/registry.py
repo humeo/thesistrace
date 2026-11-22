@@ -92,12 +92,12 @@ from thesistrace.research_agent.result_pages import (
 from thesistrace.research_agent.safe_context import safe_tool_call_context
 from thesistrace.research_agent.validation import input_issues
 from thesistrace.research_authoring.catalog import (
-    CatalogLookupError,
     CatalogPage,
     CatalogQuery,
     ResearchCatalog,
 )
 from thesistrace.research_authoring.models import ResearchAuthoringConstraints
+from thesistrace.research_authoring.plans import PlanRequest, PlanValidation, ResearchPlans
 from thesistrace.research_authoring.reference_models import (
     AuthoringGuide,
     AuthoringReference,
@@ -121,7 +121,7 @@ from thesistrace.research_batch import (
     ResearchBatchCancelOutcome as DomainResearchBatchCancelOutcome,
 )
 from thesistrace.research_contract import standalone_schema, tool_schema, validate_tool_input
-from thesistrace.research_errors import ErrorResponse
+from thesistrace.research_errors import ErrorResponse, ResearchOperationError
 from thesistrace.research_folder.models import ResearchFolderList
 from thesistrace.research_folder.service import ResearchFolderTemporarilyUnavailable
 from thesistrace.research_run import (
@@ -297,6 +297,7 @@ class DailyTrackReader(Protocol):
 @dataclass(frozen=True)
 class ResearchAgentModules:
     catalog: ResearchCatalog
+    plans: ResearchPlans
     pagination: ResearchAgentPagination
     data_overview: DataOverviewReader
     research_folders: ResearchFolderReader
@@ -318,12 +319,12 @@ class ResearchAgentCapability:
     handler: Callable[..., BaseModel]
 
     def input_schema(self) -> dict[str, object]:
-        if self.name in {"cancel_experiment", "lookup_catalog"}:
+        if self.name in {"cancel_experiment", "lookup_catalog", "validate_plan"}:
             return tool_schema(self.name, "inputSchema")
         return deepcopy(_model_schema(self.input_model))
 
     def output_schema(self) -> dict[str, object]:
-        if self.name in {"cancel_experiment", "lookup_catalog"}:
+        if self.name in {"cancel_experiment", "lookup_catalog", "validate_plan"}:
             return tool_schema(self.name, "outputSchema")
         schema = deepcopy(_model_schema(self.output_model | ErrorResponse))  # type: ignore[operator]
         schema["$defs"].update(standalone_schema({"$ref": "#/$defs/ErrorResponse"})["$defs"])
@@ -405,6 +406,7 @@ RESEARCH_AGENT_TOOL_NAMES = frozenset(
         "get_research_context",
         "get_authoring_reference",
         "lookup_catalog",
+        "validate_plan",
         "diagnose_alpha_formula",
         "diagnose_research_spec",
         "list_research_runs",
@@ -494,6 +496,15 @@ class ResearchAgentCapabilityRegistry:
                 output_model=CatalogPage,
                 annotations=READ_ONLY_TOOL_ANNOTATIONS,
                 handler=self.lookup_catalog,
+            ),
+            ResearchAgentCapability(
+                name="validate_plan",
+                description="Compile a draft or a complete research plan against a selected snapshot. "
+                            "Return source diagnostics and a preview without admission.",
+                required_scope=ResearchAgentScope.RESEARCH_READ,
+                input_model=PlanRequest, output_model=PlanValidation,
+                annotations=READ_ONLY_TOOL_ANNOTATIONS,
+                handler=self.validate_plan,
             ),
             ResearchAgentCapability(
                 name="diagnose_alpha_formula",
@@ -885,6 +896,14 @@ class ResearchAgentCapabilityRegistry:
             if not isinstance(validated_result, BaseModel):
                 raise TypeError("Research Agent output contract must produce a model")
             return ResearchAgentInvocation(result=validated_result)
+        except ResearchOperationError as error:
+            diagnostic = error.response.error
+            return ResearchAgentInvocation(error=ResearchAgentToolError(
+                code=ResearchAgentErrorCode(diagnostic.code), message=diagnostic.message[:200],
+                retryable=diagnostic.retryable, trace_id=trace_id, diagnostic=diagnostic,
+                context=safe_tool_call_context(capability.name, validated_arguments,
+                                               known_tool_names=RESEARCH_AGENT_TOOL_NAMES),
+            ))
         except ResearchAgentExpectedFailure as error:
             return ResearchAgentInvocation(
                 error=self._tool_error(
@@ -993,16 +1012,15 @@ class ResearchAgentCapabilityRegistry:
 
     def lookup_catalog(self, **arguments: object) -> CatalogPage:
         self._require(ResearchAgentScope.RESEARCH_READ)
-        try:
-            return self._modules.catalog.lookup(
-                self._authority.researcher_id, CatalogQuery.model_validate(arguments),
-            )
-        except CatalogLookupError as error:
-            code = ResearchAgentErrorCode(error.code)
-            temporary = code == ResearchAgentErrorCode.TEMPORARILY_UNAVAILABLE
-            raise ResearchAgentExpectedFailure(
-                code, retryable=temporary, retry_after_seconds=2 if temporary else None,
-            ) from error
+        return self._modules.catalog.lookup(
+            self._authority.researcher_id, CatalogQuery.model_validate(arguments),
+        )
+
+    def validate_plan(self, plan: dict, context: dict) -> PlanValidation:
+        self._require(ResearchAgentScope.RESEARCH_READ)
+        return self._modules.plans.compile(
+            self._authority.researcher_id, PlanRequest(plan=plan, context=context),
+        ).preview
 
     def diagnose_alpha_formula(
         self, source: FormulaSource, context: FormulaContext = "signal",

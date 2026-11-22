@@ -95,7 +95,8 @@ from thesistrace.research_agent import (
     ResearchAgentProductionSettings,
     create_research_agent_http_transport,
 )
-from thesistrace.research_authoring.catalog import CatalogLookupError, CatalogPage, CatalogQuery
+from thesistrace.research_authoring.catalog import CatalogPage, CatalogQuery
+from thesistrace.research_authoring.plans import PlanRequest, PlanValidation
 from thesistrace.research_authoring.reference_models import (
     AuthoringReference,
     AuthoringReferenceQuery,
@@ -113,7 +114,7 @@ from thesistrace.research_batch import (
     ResearchBatchList,
     ResearchBatchTemporarilyUnavailable,
 )
-from thesistrace.research_errors import ErrorResponse, json_pointer
+from thesistrace.research_errors import ErrorResponse, ResearchOperationError, json_pointer
 from thesistrace.research_folder import (
     CreateResearchFolder,
     RenameResearchFolder,
@@ -363,6 +364,7 @@ def create_app(
                 else:
                     app.state.research_agent_modules = ResearchAgentModules(
                         catalog=runtime.catalog,
+                        plans=runtime.plans,
                         pagination=runtime.pagination,
                         data_overview=runtime.data_overview,
                         research_folders=runtime.research_folders,
@@ -515,16 +517,29 @@ def create_app(
         )
         return response
 
+    @app.exception_handler(ResearchOperationError)
+    async def research_refusal(_request: Request, error: ResearchOperationError):
+        status_codes = {
+            "INVALID_INPUT": 422, "INVALID_PLAN": 422, "REF_KIND_MISMATCH": 422,
+            "FORBIDDEN": 403, "NOT_FOUND": 404, "DATA_REF_UNAVAILABLE": 409,
+            "IDEMPOTENCY_CONFLICT": 409, "COMPILE_HASH_MISMATCH": 409, "STATE_CONFLICT": 409,
+            "SELECTION_REQUIRED": 409, "CURSOR_EXPIRED": 410, "ROW_TOO_LARGE": 413,
+            "QUOTA_EXCEEDED": 429, "TEMPORARILY_UNAVAILABLE": 503,
+        }
+        return JSONResponse(status_code=status_codes[error.response.error.code],
+                            content=error.response.model_dump(mode="json"))
+
     @app.exception_handler(RequestValidationError)
     async def admission_validation_error(
         request: Request,
         error: RequestValidationError,
     ):
-        if request.url.path == "/api/catalog/entries":
+        if request.url.path in {"/api/catalog/entries", "/api/research-plans/validate"}:
             part = error.errors()[0]["loc"][1:]
-            path = json_pointer([key if key in CatalogQuery.model_fields else "*" for key in part])
+            known_fields = {*CatalogQuery.model_fields, "plan", "context", "run", "task"}
+            path = json_pointer([key if key in known_fields else "*" for key in part])
             return JSONResponse(status_code=422, content=ErrorResponse.from_code(
-                "INVALID_INPUT", "Catalog query is invalid", path=path,
+                "INVALID_INPUT", "Research request is invalid", path=path,
             ).model_dump(mode="json"))
         if request.url.path.startswith("/api/experiments/"):
             first = error.errors()[0]
@@ -567,17 +582,12 @@ def create_app(
     @app.get("/api/catalog/entries", response_model=CatalogPage,
              responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 410, 422, 503)})
     def lookup_catalog(request: Request, query: Annotated[CatalogQuery, Query()]):
-        try:
-            return _runtime(request).catalog.lookup(_researcher_id(request), query)
-        except CatalogLookupError as error:
-            status_code = {"INVALID_INPUT": 422, "NOT_FOUND": 404, "DATA_REF_UNAVAILABLE": 409,
-                           "CURSOR_EXPIRED": 410,
-                           "TEMPORARILY_UNAVAILABLE": 503}
-            payload = ErrorResponse.from_code(
-                error.code, str(error),
-                retry_after_ms=2000 if status_code[error.code] == 503 else None,
-            )
-            return JSONResponse(status_code=status_code[error.code], content=payload.model_dump())
+        return _runtime(request).catalog.lookup(_researcher_id(request), query)
+
+    @app.post("/api/research-plans/validate", response_model=PlanValidation,
+              responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 503)})
+    def validate_plan(request: Request, command: PlanRequest):
+        return _runtime(request).plans.compile(_researcher_id(request), command).preview
 
     install_alpha_http(app)
 

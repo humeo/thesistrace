@@ -21,6 +21,7 @@ from thesistrace.researcher import ResearcherService
 
 def publish_current_data(
     settings: CoreSettings, *, daily_fields: bool = False, indicator_fields: bool = False,
+    previous: str | None = None,
 ) -> tuple[str, ...]:
     sessions = _weekday_sessions(date(2026, 8, 3), 75)
     benchmark = PreparedBenchmarkSnapshots(settings.benchmark_mount).prepare(
@@ -181,14 +182,14 @@ def publish_current_data(
         ResearcherService(database).bootstrap(TEST_RESEARCHER)
         lifecycle = DatasetLifecycle(database, settings.data_mount)
         lifecycle.protect_candidate(
-            operation_id="research-agent-mcp-head",
+            operation_id=f"research-agent-mcp-head-{generation.manifest_sha256}",
             generation_manifest_sha256=generation.manifest_sha256,
             lease_seconds=60,
         )
         lifecycle.compare_and_swap_head(
-            expected_generation_manifest_sha256=None,
+            expected_generation_manifest_sha256=previous,
             candidate_generation_manifest_sha256=generation.manifest_sha256,
-            operation_id="research-agent-mcp-head",
+            operation_id=f"research-agent-mcp-head-{generation.manifest_sha256}",
             benchmark_snapshot_sha256=benchmark.sha256,
         )
     finally:

@@ -591,7 +591,7 @@ def test_effective_lookback_is_composed_and_bounded() -> None:
 
 
 def test_formula_limits_reject_before_compilation() -> None:
-    too_long = "close + " + "1" * 4090
+    too_long = "close + " + "1" * 8190
     too_deep = "close"
     for _ in range(33):
         too_deep = f"abs({too_deep})"
@@ -644,7 +644,7 @@ def test_work_limit_accepts_boundary_and_rejects_one_over() -> None:
 
 
 def test_source_limit_accepts_boundary_and_rejects_one_over() -> None:
-    boundary = "close".ljust(4096)
+    boundary = "close".ljust(8192)
 
     assert alpha_language.compile(boundary).source == boundary
     assert alpha_language.diagnose(f"{boundary} ").diagnostics[0].code == "FORMULA_TOO_LONG"

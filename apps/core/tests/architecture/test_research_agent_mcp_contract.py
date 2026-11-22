@@ -81,6 +81,7 @@ from thesistrace.research_agent.registry import (
 )
 from thesistrace.research_authoring import ResearchAuthoringService
 from thesistrace.research_authoring.catalog import ResearchCatalog
+from thesistrace.research_authoring.plans import ResearchPlans
 from thesistrace.research_batch.models import (
     FactorEvaluationBatchProgress,
     ResearchBatchAdmissionAccepted,
@@ -979,6 +980,7 @@ def _registry(
             researcher_id=TEST_RESEARCHER_ID
         ),
         modules=ResearchAgentModules(
+            plans=ResearchPlans(catalog_snapshots or _EmptySnapshots(), lambda *_: None),
             catalog=catalog_reader or ResearchCatalog(catalog_snapshots or _EmptySnapshots(),
                                     ResearchAgentPagination(b"p" * 32)),
             pagination=ResearchAgentPagination(b"p" * 32),

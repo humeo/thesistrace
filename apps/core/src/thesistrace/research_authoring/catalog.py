@@ -18,7 +18,7 @@ from thesistrace.data.head_store import DatasetHeadError
 from thesistrace.data.lifecycle import DataLifecycleError
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_definition import RESEARCH_UNIVERSES, default_simulation_costs
-from thesistrace.research_errors import ResourceId
+from thesistrace.research_errors import ResearchOperationError, ResourceId
 from thesistrace.research_kernel.alpha_builtins import BUILTIN_DEFINITIONS
 
 type CatalogKind = Literal[
@@ -203,12 +203,6 @@ def definitions() -> tuple[str, tuple[CatalogEntry, ...], dict[str, str]]:
     return f"catalog_{version}", tuple(entries), families
 
 
-class CatalogLookupError(ValueError):
-    def __init__(self, code: str, message: str):
-        super().__init__(message)
-        self.code = code
-
-
 class ResearchCatalog:
     def __init__(
         self,
@@ -222,14 +216,14 @@ class ResearchCatalog:
         try:
             return self._lookup(owner, query)
         except (OperationalError, PoolTimeout, DataLifecycleError, DatasetHeadError) as error:
-            raise CatalogLookupError(
+            raise ResearchOperationError(
                 "TEMPORARILY_UNAVAILABLE", "Catalog data is unavailable"
             ) from error
 
     def _lookup(self, owner: UUID, query: CatalogQuery) -> CatalogPage:
         catalog_ref, entries, families = definitions()
         if query.catalog_ref is not None and query.catalog_ref != catalog_ref:
-            raise CatalogLookupError("NOT_FOUND", "Catalog version was not found")
+            raise ResearchOperationError("NOT_FOUND", "Catalog version was not found")
         term = None if query.q is None else query.q.strip().casefold()
         page_query = {
             "operation": "lookup_catalog",
@@ -246,9 +240,9 @@ class ResearchCatalog:
                     query=page_query,
                 )
             except InvalidPageCursor as error:
-                raise CatalogLookupError("INVALID_INPUT", "Invalid catalog cursor") from error
+                raise ResearchOperationError("INVALID_INPUT", "Invalid catalog cursor") from error
             if requested_ref is not None and requested_ref != pinned:
-                raise CatalogLookupError("INVALID_INPUT", "Snapshot differs from cursor")
+                raise ResearchOperationError("INVALID_INPUT", "Snapshot differs from cursor")
             requested_ref = pinned
         if requested_ref is None:
             snapshot = None if query.cursor else self._snapshots.current()
@@ -256,7 +250,7 @@ class ResearchCatalog:
             snapshot = self._snapshots.resolve(requested_ref)
         if requested_ref is not None and snapshot is None:
             code = "CURSOR_EXPIRED" if query.cursor else "DATA_REF_UNAVAILABLE"
-            raise CatalogLookupError(code, "Requested dataset is unavailable")
+            raise ResearchOperationError(code, "Requested dataset is unavailable")
         data_ref = None if snapshot is None else snapshot.generation_manifest_sha256
         available = (
             set()
@@ -332,7 +326,7 @@ class ResearchCatalog:
                 ),
             )
         except InvalidPageCursor as error:
-            raise CatalogLookupError("INVALID_INPUT", "Invalid catalogue cursor") from error
+            raise ResearchOperationError("INVALID_INPUT", "Invalid catalogue cursor") from error
 
 
 def _coverage(snapshot: DatasetAdmissionSnapshot | None, family: str | None = None) -> dict | None:
