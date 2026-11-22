@@ -17,6 +17,7 @@ from pydantic import (
     Field,
     Tag,
     ValidationError,
+    ValidationInfo,
     model_validator,
 )
 
@@ -39,9 +40,10 @@ MIN_HOLDINGS_COUNT = 1
 MAX_HOLDINGS_COUNT = 100
 MIN_SELECTION_INTERVAL = 1
 MAX_SELECTION_INTERVAL = 20
-def _normalize_initial_cash(value: str) -> str:
+def _normalize_initial_cash(value: str, info: ValidationInfo) -> str:
     amount = Decimal(value)
-    if amount <= 0 or amount > MAX_INITIAL_CASH_CNY:
+    funded = not (info.context or {}).get("settled_assets")
+    if amount <= 0 or (funded and amount > MAX_INITIAL_CASH_CNY):
         raise ValueError("Initial Cash must be positive and at most 1000000000 CNY")
     whole, separator, fraction = format(amount, "f").partition(".")
     fraction = fraction.rstrip("0")

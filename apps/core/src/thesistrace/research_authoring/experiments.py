@@ -214,6 +214,8 @@ class ResearchExperiments:
                 "TEMPORARILY_UNAVAILABLE", "Experiment receipt is unavailable"
             ) from error
         if previous is not None:
+            if command.run.get("initial_state", {}).get("kind") == "snapshot":
+                actor.require(ResearchScope.RESEARCH_READ)
             if previous["outcome"]["outcome"] == "rejected":
                 _refuse_admission(
                     ResearchRunAdmissionRejectedOutcome.model_validate(
@@ -296,8 +298,7 @@ class ResearchExperiments:
                                 else StrategyBacktestAdmissionCommand)
                 terms = {**config, "policy": {"kind": strategy["policy"]["kind"]}}
                 frozen = frozen.model_copy(update={"program_terms": terms})
-                executable = command_type(research_kind="strategy_backtest",
-                                          **compilation.program_input, **simulation)
+                inputs = compilation.program_input
             else:
                 selection = frozen.resolved_signals.get("selection")
                 signal_input = {"universe": "top3000"}
@@ -307,10 +308,12 @@ class ResearchExperiments:
                         "formula": signal["expression"], "neutralization": signal["neutralization"],
                         "universe": signal["universe_ref"],
                     }
-                executable = PolicyStrategyAdmissionCommand(
-                    research_kind="strategy_backtest", strategy_mode="policy",
-                    config=config, **signal_input, **simulation,
-                )
+                command_type = PolicyStrategyAdmissionCommand
+                inputs = {"strategy_mode": "policy", "config": config, **signal_input}
+            executable = command_type.model_validate(
+                {"research_kind": "strategy_backtest", **inputs, **simulation},
+                context={"settled_assets": portfolio is not None},
+            )
 
         def prepare():
             if command.derived_from:

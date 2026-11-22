@@ -95,9 +95,8 @@ async def _handover(rest, settings, days, tmp_path):
         preview = await call("validate_plan", validate)
         assert preview["valid"], preview
         assert rest.post("/api/research-plans/validate", json=validate).json() == preview
-        receipt = await call(
-            "run_experiment", {**target, "expected_compile_hash": preview["compile_hash"]}
-        )
+        target["expected_compile_hash"] = preview["compile_hash"]
+        receipt = await call("run_experiment", target)
         assert_worker_succeeded(run_research_worker_once(settings))
         detail = rest.get("/api/experiments/" + receipt["experiment_id"]).json()
         assert detail["state"] == "succeeded", detail
@@ -142,6 +141,26 @@ async def _handover(rest, settings, days, tmp_path):
                 == page
             )
             assert [row["values"] for row in page["rows"]] == expected
+        summary = await call(
+            "read_result",
+            {"result_ref": ref, "table": "portfolio_summary", "select": ["metric_id", "value"]},
+        )
+        values = {r["values"]["metric_id"]: r["values"]["value"] for r in summary["rows"]}
+        assert values["total_return"] == pytest.approx(1 / 11)
+        assert values["benchmark_return"] == 0.1 and values["total_fees"] == 0
+        evidence = next(
+            t["evidence_ref"] for t in manifest["tables"] if t["name"] == "execution_events"
+        )
+        fills = await call(
+            "read_evidence", {"evidence_ref": evidence, "where": {"event_kind": "filled"}}
+        )
+        assert fills["availability"] == "available" and fills["rows"] == []
+        wrong_kind = deepcopy(target)
+        wrong_kind["request_id"] = "wrong-account-ref"
+        wrong_kind["run"]["initial_state"]["account_ref"] = source_ref
+        rejected_kind = rest.post("/api/experiments", json=wrong_kind)
+        assert rejected_kind.status_code == 422
+        assert rejected_kind.json()["error"]["code"] == "REF_KIND_MISMATCH"
         rejected = deepcopy(target)
         rejected["request_id"] = "account-too-late"
         rejected["run"]["period"] = {"decision_from": days[22], "decision_to": days[22]}
@@ -205,6 +224,8 @@ async def _account_permissions(rest, settings, target):
                     scopes=frozenset({scope}),
                 )
                 rest.app.dependency_overrides[research_session_actor] = session_dependency(delegate)
+                replay = rest.post("/api/experiments", json=target)
+                assert replay.status_code == 403
                 error = rest.post("/api/experiments", json=command)
                 assert (error.status_code, error.json()["error"]["code"]) == (403, "FORBIDDEN")
                 token = issuer.issue(scopes=(scope.value,))

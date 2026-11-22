@@ -487,16 +487,24 @@ class ResearchRunService:
             else:
                 raise ValueError("Unknown research definition kind")
             if row is None:
-                wrong_kind = tx.execute(
-                    "SELECT 1 FROM research_runs.runs WHERE researcher_id=%s AND "
-                    "(id=%s OR result_manifest_sha256=%s OR immutable_input #>> "
-                    "'{research_plan,plan_ref}'=%s OR jsonb_path_exists(immutable_input, "
-                    "'$.research_plan.resolved_signals.* ? (@.signal_ref == $ref)',"
-                    " jsonb_build_object('ref',%s::text))) LIMIT 1", (owner,ref,ref,ref,ref),
-                ).fetchone()
+                wrong_kind = self._has_reference(tx, owner, ref)
                 if wrong_kind:
                     raise ResearchOperationError("REF_KIND_MISMATCH", f"Reference is not a {kind}")
         return row["definition"] if row else None
+
+    @staticmethod
+    def _has_reference(tx, owner, ref):
+        return tx.execute(
+            "SELECT 1 FROM research_runs.runs WHERE researcher_id=%s AND "
+            "(id=%s OR result_manifest_sha256=%s OR immutable_input #>> "
+            "'{research_plan,plan_ref}'=%s OR jsonb_path_exists(immutable_input, "
+            "'$.research_plan.resolved_signals.* ? (@.signal_ref == $ref)',"
+            " jsonb_build_object('ref',%s::text))) LIMIT 1", (owner,ref,ref,ref,ref),
+        ).fetchone()
+
+    def has_reference(self, owner, ref):
+        with self._database.transaction() as tx:
+            return self._has_reference(tx, owner, ref) is not None
 
     def current_admission_dataset(self) -> DatasetAdmissionSnapshot | None:
         if self._current_dataset is None:
@@ -3461,8 +3469,7 @@ class ResearchRunService:
             claim.immutable_input.research_kind,
             annualized_excess_return=(
                 self._strategy_annualized_excess(final_values)
-                if (claim.immutable_input.research_kind == "strategy_backtest"
-                    and claim.immutable_input.research_plan is None)
+                if claim.immutable_input.research_kind == "strategy_backtest"
                 else None
             ),
         )
@@ -4806,7 +4813,12 @@ def _strategy_comparison_facts(
 def _authorable_input(row: object) -> ResearchRunAuthorableInput:
     assert isinstance(row, dict)
     immutable_input = ImmutableRunInput.model_validate(row["immutable_input"])
-    return ResearchRunAuthorableInput.model_validate(immutable_input.authorable_value())
+    plan = immutable_input.research_plan
+    account = plan.run.get("initial_state", {}) if plan else {}
+    return ResearchRunAuthorableInput.model_validate(
+        immutable_input.authorable_value(),
+        context={"settled_assets": account.get("kind") == "snapshot"},
+    )
 
 
 def _research_progress(row: Mapping[str, object]) -> ResearchRunProgress:

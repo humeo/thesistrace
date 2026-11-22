@@ -27,6 +27,7 @@ from thesistrace.data.admission import (
     DatasetWarmupUnavailable,
 )
 from thesistrace.data.dependencies import resolve_data_dependencies
+from thesistrace.data.generation_store import GenerationStoreError
 from thesistrace.data.head_store import DatasetHeadError
 from thesistrace.data.lifecycle import DataLifecycleError
 from thesistrace.publication import PublicationUnavailableError
@@ -294,7 +295,7 @@ class ResearchPlans:
         try:
             return self._compile(actor, request)
         except (OperationalError, PoolTimeout, DatasetHeadError, DataLifecycleError,
-                PublicationUnavailableError) as error:
+                PublicationUnavailableError, FileNotFoundError, GenerationStoreError) as error:
             raise ResearchOperationError(
                 "TEMPORARILY_UNAVAILABLE", "Research inputs are temporarily unavailable"
             ) from error
@@ -519,7 +520,7 @@ def _handover(account, holdings, snapshot, period):
             "close": str(prices[asset]), "cost": str(value),
         }
     equity = equity.quantize(Decimal("0.01"))
-    if not 0 < equity <= MAX_INITIAL_CASH_CNY:
+    if equity <= 0:
         raise PlanProblem("INVALID_PLAN", path, "Account equity is outside the supported range")
     return {"as_of": close.isoformat(), "cash": account["cash"], "positions": positions,
             "net_asset_value": str(equity)}

@@ -354,7 +354,8 @@ def _execute_strategy(
     initial_cash = Decimal(str(strategy["initial_cash_cny"]))
     if (
         not initial_cash.is_finite() or initial_cash <= 0
-        or initial_cash > MAX_INITIAL_CASH_CNY or initial_cash.as_tuple().exponent < -2
+        or ("starting_portfolio" not in strategy and initial_cash > MAX_INITIAL_CASH_CNY)
+        or initial_cash.as_tuple().exponent < -2
     ):
         raise StrategyCalculationError("invalid Initial Cash")
     if continuation is not None:

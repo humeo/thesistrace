@@ -243,6 +243,9 @@ class ResearchResults:
     def account(self, actor, account_ref):
         prefix, _, result_ref = account_ref.partition(".")
         if prefix != "account" or not result_ref:
+            if self._runs.has_reference(actor.researcher_id, account_ref):
+                actor.require(ResearchScope.RESEARCH_READ)
+                raise ResearchOperationError("REF_KIND_MISMATCH", "Expected an account reference")
             raise ResearchOperationError("NOT_FOUND", "Published account was not found")
         _, _, ref, report = self._published(actor, result_ref)
         if "account_snapshot" not in report:

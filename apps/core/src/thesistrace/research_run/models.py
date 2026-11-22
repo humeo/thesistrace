@@ -548,12 +548,16 @@ class ImmutableRunInput(BaseModel):
             raise ValueError("Strategy Backtest immutable input requires Strategy values")
         if self.costs is not None:
             SimulationCosts.model_validate(self.costs)
+        account = self.research_plan.run.get("initial_state", {}) if self.research_plan else {}
+        starting_account = {"settled_assets": account.get("kind") == "snapshot"}
         if self.strategy and self.strategy.get("kind") == "policy":
             if self.research_plan is None or self.strategy["config"]["policy"] != (
                 self.research_plan.definition["task"]["strategy"]["policy"]
             ):
                 raise ValueError("Built-in policy must match its frozen plan")
-            TypeAdapter(InitialCash).validate_python(self.strategy["initial_cash_cny"])
+            TypeAdapter(InitialCash).validate_python(
+                self.strategy["initial_cash_cny"], context=starting_account
+            )
             return self
         if self.is_direct:
             if any(
@@ -583,7 +587,9 @@ class ImmutableRunInput(BaseModel):
                 or self.expression_admission.effective_lookback != 0
             ):
                 raise ValueError("Frozen Python data or execution environment is invalid")
-            TypeAdapter(InitialCash).validate_python(self.strategy["initial_cash_cny"])
+            TypeAdapter(InitialCash).validate_python(
+                self.strategy["initial_cash_cny"], context=starting_account
+            )
             return self
         if self.strategy is not None and self.strategy.get("kind") != "framework":
             raise ValueError("Frozen Strategy must identify the supported Framework modules")
@@ -614,7 +620,9 @@ class ImmutableRunInput(BaseModel):
                 expected.add("environment")
             if set(self.strategy) != expected:
                 raise ValueError("Frozen Strategy input does not match the current contract")
-            TypeAdapter(InitialCash).validate_python(self.strategy["initial_cash_cny"])
+            TypeAdapter(InitialCash).validate_python(
+                self.strategy["initial_cash_cny"], context=starting_account
+            )
             if programs and not isinstance(self.strategy["environment"], dict):
                 raise ValueError("Framework programs require a frozen execution environment")
             if self.has_builtin_portfolio:
