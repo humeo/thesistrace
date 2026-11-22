@@ -333,8 +333,7 @@ def spec_discriminator(value: object) -> str | None:
 type ResearchSpec = Annotated[
     Annotated[FactorEvaluationSpec, Tag("factor_evaluation")]
     | Annotated[StrategyBacktestSpec, Tag("strategy_backtest:framework")]
-    | Annotated[DirectStrategyBacktestSpec, Tag("strategy_backtest:direct")]
-    | Annotated[PolicyStrategySpec, Tag("strategy_backtest:policy")],
+    | Annotated[DirectStrategyBacktestSpec, Tag("strategy_backtest:direct")],
     Discriminator(spec_discriminator),
 ]
 

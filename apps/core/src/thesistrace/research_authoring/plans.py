@@ -7,6 +7,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, time
+from decimal import Decimal
 from functools import cache
 from hashlib import sha256
 from typing import Literal
@@ -43,6 +44,7 @@ from thesistrace.research_contract import (
 )
 from thesistrace.research_definition import RESEARCH_UNIVERSES
 from thesistrace.research_errors import Issue, ResearchOperationError, Span, json_pointer
+from thesistrace.research_kernel.numeric import MAX_INITIAL_CASH_CNY
 
 _MARKET = ZoneInfo("Asia/Shanghai")
 FindDefinition = Callable[[UUID, str, str], dict | None]
@@ -312,6 +314,12 @@ class ResearchPlans:
                 "INITIAL_STATE_REQUIRED",
                 "/context/run/initial_state",
                 "Strategy backtests require a starting account",
+            )
+        initial = run.get("initial_state", {})
+        if initial.get("kind") == "cash" and Decimal(initial["amount"]) > MAX_INITIAL_CASH_CNY:
+            raise PlanProblem(
+                "INVALID_PLAN", "/context/run/initial_state/amount",
+                f"Initial cash exceeds the engine limit of {MAX_INITIAL_CASH_CNY} CNY",
             )
         if mode == "forward" and (is_factor or context["data_source_ref"] != DATA_SOURCE):
             raise PlanProblem("INVALID_PLAN", "/context", "Tracking requires a strategy and source")

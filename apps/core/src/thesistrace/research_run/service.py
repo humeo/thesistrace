@@ -3240,7 +3240,9 @@ class ResearchRunService:
     ) -> None:
         try:
             require_current_numeric_contract(immutable_input.numeric_execution_contract)
-            spec = TypeAdapter(ResearchSpec).validate_python(immutable_input.authorable_value())
+            spec = TypeAdapter(ResearchSpec | PolicyStrategySpec).validate_python(
+                immutable_input.authorable_value()
+            )
             compiled = (alpha_language.compile(spec.formula) if spec.has_alpha else None)
             exposure = (
                 alpha_language.compile(spec.exposure_expression, context="exposure")

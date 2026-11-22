@@ -149,6 +149,11 @@ def align_market_research_data(
         historical_universe_members=ranked_universe_members,
         industries=industries,
         execution_prices=execution_prices,
+        close_execution_prices={
+            coord: ExecutionPrice(str(row["close_raw"]), str(row["close_adj"]))
+            for coord, row in prices.items()
+            if row.get("close_raw") is not None and row.get("close_adj") is not None
+        },
         trading_states=trading_states,
         price_limits=price_limits,
     )

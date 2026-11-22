@@ -81,7 +81,7 @@ def prepare_daily_strategy(
 
 class _ScheduledPolicy:
     def __init__(self, data, strategy, checksum, alpha_matrix):
-        self.sessions = tuple(data.sessions)
+        self.month_starts = frozenset(strategy.get("month_starts", ()))
         self.config = strategy
         self.checksum = checksum
         self.scores = alpha_values_by_session(alpha_matrix) if alpha_matrix else {}
@@ -94,10 +94,8 @@ class _ScheduledPolicy:
         schedule = self.config["schedule"]
         if session > self.config["period"]["decision_to"]:
             return DailyDecision(state, None, ())
-        index = self.sessions.index(session)
-        if schedule.get("rule") == "first_session_of_month" and index > 0:
-            if session[:7] == self.sessions[index - 1][:7]:
-                return DailyDecision(state, None, ())
+        if schedule.get("rule") == "first_session_of_month" and session not in self.month_starts:
+            return DailyDecision(state, None, ())
         if "every_sessions" in schedule and report_index % schedule["every_sessions"]:
             return DailyDecision(state, None, ())
         policy = self.config["policy"]

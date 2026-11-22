@@ -280,8 +280,7 @@ class PolicyStrategyAdmissionCommand(PolicyStrategySpec, _ResearchRunSubmission)
 type ResearchRunAdmissionCommand = Annotated[
     Annotated[FactorEvaluationAdmissionCommand, Tag("factor_evaluation")]
     | Annotated[StrategyBacktestAdmissionCommand, Tag("strategy_backtest:framework")]
-    | Annotated[DirectStrategyAdmissionCommand, Tag("strategy_backtest:direct")]
-    | Annotated[PolicyStrategyAdmissionCommand, Tag("strategy_backtest:policy")],
+    | Annotated[DirectStrategyAdmissionCommand, Tag("strategy_backtest:direct")],
     Discriminator(spec_discriminator),
 ]
 
@@ -884,7 +883,9 @@ class ResearchRunAuthorableInput(BaseModel):
     def validate_research_kind_contract(self) -> ResearchRunAuthorableInput:
         if self.research_kind == "strategy_backtest" and self.costs is None:
             raise ValueError("Strategy authorable input requires frozen Simulation Costs")
-        TypeAdapter(ResearchSpec).validate_python(self.model_dump(exclude_none=True))
+        TypeAdapter(ResearchSpec | PolicyStrategySpec).validate_python(
+            self.model_dump(exclude_none=True)
+        )
         return self
 
 

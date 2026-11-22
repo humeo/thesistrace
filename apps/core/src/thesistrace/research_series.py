@@ -65,6 +65,8 @@ class AlignedResearchData:
     price_limits: dict[Coordinate, PriceLimit]
     ttm_windows: dict[str, dict[Coordinate, str]] = field(default_factory=dict)
 
+    close_execution_prices: dict[Coordinate, ExecutionPrice] = field(default_factory=dict)
+
     def snapshot(self) -> AlignedResearchData:
         return deepcopy(self)
 
@@ -145,6 +147,7 @@ def slice_research_sessions(
             coordinate: value for coordinate, value in selected_coordinates(data.industries).items()
         },
         execution_prices=selected_coordinates(data.execution_prices),
+        close_execution_prices=selected_coordinates(data.close_execution_prices),
         trading_states={
             coordinate: str(value)
             for coordinate, value in selected_coordinates(data.trading_states).items()

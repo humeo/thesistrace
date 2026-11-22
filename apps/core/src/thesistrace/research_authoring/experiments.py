@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from datetime import datetime
 from hashlib import sha256
 from typing import Literal
@@ -19,6 +20,7 @@ from thesistrace.research_authoring.plans import (
     PlanRequest,
     ResearchPlans,
     definition_ref,
+    exchange_sessions,
 )
 from thesistrace.research_contract import canonical_json_numbers, validate_tool_input
 from thesistrace.research_errors import BusinessError, Issue, ResearchOperationError, ResourceId
@@ -277,6 +279,21 @@ class ResearchExperiments:
                 )
             config = {**strategy, "period": run["period"]}
             cutoff = datetime.fromisoformat(run["period"]["observe_through"])
+            if strategy["schedule"].get("rule") == "first_session_of_month":
+                sessions = compilation.snapshot.research_sessions
+                exchange = exchange_sessions()
+                first = bisect_left(exchange, sessions[0])
+                previous = exchange[first - 1] if first else None
+                month_starts = []
+                for session in sessions:
+                    if previous is None or (previous.year, previous.month) != (
+                        session.year,
+                        session.month,
+                    ):
+                        if common["start_date"] <= session.isoformat() <= common["end_date"]:
+                            month_starts.append(session.isoformat())
+                    previous = session
+                config["month_starts"] = month_starts
             common["end_date"] = cutoff.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
             executable = PolicyStrategyAdmissionCommand(
                 research_kind="strategy_backtest", strategy_mode="policy",
