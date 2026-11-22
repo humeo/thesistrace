@@ -1,4 +1,5 @@
 from decimal import Decimal
+from itertools import product
 
 import anyio
 import pytest
@@ -27,6 +28,7 @@ def rotation_market(case, reverse):
         "priority": (10, 20),
         "tie": (20, 20),
     }[case]
+    previous = {}
     for i, row in enumerate(market["prices"]):
         day, stock = divmod(i, 30)
         opening = closing = Decimal(10)
@@ -44,6 +46,13 @@ def rotation_market(case, reverse):
         ):
             row[field + "_raw"] = f"{value:.4f}"
             row[field + "_adj"] = f"{value:.8f}"
+        prior = previous.get(stock, closing)
+        row.update(
+            pre_close_raw=f"{prior:.4f}",
+            change_raw=f"{closing - prior:.4f}",
+            pct_change_raw=f"{(closing / prior - 1) * 100:.6f}",
+        )
+        previous[stock] = closing
         limit = market["price_limits"][i]
         prohibited = (stock == 2 and case in {"priority", "tie"}) or (
             stock == 1 and case == "blocked"
@@ -109,7 +118,11 @@ async def _verify_rotation(rest, settings, days, case, tmp_path):
     assert account["cash"] == f"{reserve:.2f}"
     run = {
         "data_ref": cat["data_ref"],
-        "period": {"decision_from": days[20], "decision_to": days[21]},
+        "period": {
+            "decision_from": days[20],
+            "decision_to": days[20],
+            "observe_through": days[21] + "T15:00:00+08:00",
+        },
         "initial_state": {"kind": "snapshot", "account_ref": account["account_ref"]},
     }
     plan = monthly_cash(cat, days)["plan"]
@@ -132,17 +145,18 @@ async def _verify_rotation(rest, settings, days, case, tmp_path):
             assert not value.is_error, value.structured_content
             return value.structured_content
 
-        for phase in ("next_open", "next_close"):
+        for phase, transport in product(("next_open", "next_close"), ("mcp", "rest")):
             opening = phase == "next_open"
             strategy["execution"]["at"] = phase
-            args = {"plan": plan, "run": run, "request_id": phase}
+            args = {"plan": plan, "run": run, "request_id": f"{phase}-{transport}"}
             receipt = (
                 await call("run_experiment", args)
-                if opening
+                if transport == "mcp"
                 else rest.post("/api/experiments", json=args).json()
             )
             assert_worker_succeeded(run_research_worker_once(settings))
             result = await call("get_experiment", {"id": receipt["experiment_id"]})
+            assert result == rest.get("/api/experiments/" + receipt["experiment_id"]).json()
             assert result["state"] == "succeeded", result
             ref = result["result_ref"]
             if case == "weights":
@@ -160,8 +174,18 @@ async def _verify_rotation(rest, settings, days, case, tmp_path):
                 winner = "000001.SZ" if case == "tie" else "000002.SZ"
                 holdings, cash, nav = {winner: 100, "000003.SZ": 100}, "0.00", "2000.00"
             for table, columns in [
-                ("terminal_holdings", ["asset", "shares"]),
-                ("portfolio_daily_account", ["cash", "net_asset_value"]),
+                ("terminal_holdings", ["asset", "shares", "sellable_shares", "close_value"]),
+                (
+                    "portfolio_daily_account",
+                    [
+                        "session",
+                        "cash",
+                        "net_asset_value",
+                        "positions_value",
+                        "fees",
+                        "daily_return",
+                    ],
+                ),
             ]:
                 page = await call(
                     "read_result", {"result_ref": ref, "table": table, "select": columns}
@@ -174,6 +198,29 @@ async def _verify_rotation(rest, settings, days, case, tmp_path):
                 )
                 values = [r["values"] for r in page["rows"]]
                 if table == "terminal_holdings":
-                    assert {r["asset"]: r["shares"] for r in values} == holdings
+                    expected = []
+                    for asset, quantity in sorted(holdings.items()):
+                        price = 11 if case == "blocked" and opening and asset == stock else 10
+                        expected.append(
+                            {
+                                "asset": asset,
+                                "shares": quantity,
+                                "sellable_shares": quantity if asset == stock else 0,
+                                "close_value": f"{quantity * price:.2f}",
+                            }
+                        )
+                    assert values == expected
                 else:
-                    assert values[-1] == {"cash": cash, "net_asset_value": nav}
+                    fee = "0.00"
+                    if case == "stage" or (case == "blocked" and not opening):
+                        fee = "0.90" if opening else "1.26"
+                    assert [row["session"] for row in values] == [days[20], days[21]]
+                    base = Decimal(shares * 10 + reserve)
+                    assert values[-1] == {
+                        "session": days[21],
+                        "cash": cash,
+                        "net_asset_value": nav,
+                        "positions_value": f"{Decimal(nav) - Decimal(cash):.2f}",
+                        "fees": fee,
+                        "daily_return": pytest.approx(float(Decimal(nav) / base - 1)),
+                    }
