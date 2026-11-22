@@ -16,7 +16,6 @@ from thesistrace.research_authoring.plans import (
     PlanRequest,
     definition_ref,
     exchange_sessions,
-    uses_definition_reference,
 )
 from thesistrace.research_contract import validate_tool_input
 from thesistrace.research_errors import ResearchOperationError, ResourceId
@@ -243,7 +242,9 @@ class ForwardTests:
                 None,
                 command,
                 register,
-                uses_sources=uses_definition_reference(command.plan),
+                unresolved_sources=lambda tx: self.plans.authorize_replay_definitions(
+                    actor, command.plan, tx=tx
+                ),
             )
         )
 

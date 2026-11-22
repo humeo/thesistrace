@@ -158,6 +158,40 @@ async def _exercise(rest, delegate, issuer, days, settings):
             params={"limit": 1, "cursor": data["next_cursor"]},
         )
         assert rest_revoked.status_code == 403
+        assert (
+            delegate.get("/api/evidence/factor_samples." + refs[0], headers=auth).status_code == 404
+        )
+        historical = {
+            **strategy,
+            "request_id": "typed-history-replay",
+            "derived_from": {"kind": "experiment", "experiment_id": child["experiment_id"]},
+        }
+        historical_receipt = rest.post("/api/experiments", json=historical).json()
+        with runtime.database.transaction() as tx:
+            tx.execute(
+                "UPDATE research_runs.runs SET immutable_input=jsonb_set(immutable_input,"
+                "'{research_plan,source_grants}', %s::jsonb) WHERE id=%s",
+                ('[["research:read"],["tracking:read"]]', historical_receipt["experiment_id"]),
+            )
+        assert delegate.post("/api/experiments", headers=auth, json=historical).json() == {
+            **historical_receipt,
+            "replayed": True,
+        }
+        assert (await call("run_experiment", historical))["replayed"]
+        cancel_url = "/api/experiments/" + child["experiment_id"] + "/cancel"
+        assert (
+            delegate.post(cancel_url, headers=auth, json={"request_id": "cancel-child"}).status_code
+            == 403
+        )
+        canceller = issuer.issue(scopes=("research:cancel",))
+        assert (
+            delegate.post(
+                cancel_url,
+                headers={"Authorization": "Bearer " + canceller},
+                json={"request_id": "cancel-child"},
+            ).status_code
+            == 200
+        )
         assert revoked.structured_content["error"]["code"] == "FORBIDDEN"
         issuer.replace_grant(
             token, ("tracking:read", "tracking:execute", "tracking:stop", "research:execute")

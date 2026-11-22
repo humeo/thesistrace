@@ -86,7 +86,9 @@ def owner_write(database, actor, operation, resource, command, change):
     return recorded_write(database, actor, operation, resource, command, change)
 
 
-def recorded_write(database, actor, operation, resource, command, change, *, uses_sources=False):
+def recorded_write(
+    database, actor, operation, resource, command, change, *, unresolved_sources=None
+):
     fields = command.model_dump(mode="json", exclude={"request_id"}, exclude_unset=True)
     if any(isinstance(v, str) and "\x00" in v for v in fields.values()):
         raise ResearchOperationError("INVALID_INPUT", "Text contains a null character")
@@ -109,7 +111,7 @@ def recorded_write(database, actor, operation, resource, command, change, *, use
                         "IDEMPOTENCY_CONFLICT", "This key identifies another request"
                     )
                 previous = dict(receipt["outcome"])
-                if uses_sources:
+                if unresolved_sources and unresolved_sources(tx):
                     actor.require_recorded_sources(previous["source_grants"])
                 previous.pop("source_grants", None)
                 return {**previous, "replayed": True}

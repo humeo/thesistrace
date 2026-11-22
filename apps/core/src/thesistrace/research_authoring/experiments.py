@@ -195,6 +195,29 @@ class ResearchExperiments:
     def delete(self, actor, run_id, command):
         self._runs.delete(actor, run_id, command)
 
+    def authorize_replay(self, actor, command, grants):
+        # The authenticated fingerprint binds these exact inputs even after deletion.
+        # Typed origins supply their own unambiguous scope. A surviving source
+        # binds an opaque ref; its durable grant receipt authorizes a deleted one.
+        if command.derived_from:
+            actor.require_source(
+                ResearchScope.RESEARCH_READ
+                if command.derived_from["kind"] == "experiment"
+                else ResearchScope.TRACKING_READ
+            )
+        unresolved = self._plans.authorize_replay_definitions(actor, command.plan)
+        initial = command.run.get("initial_state", {})
+        if initial.get("kind") == "snapshot":
+            ref = initial["account_ref"].removeprefix("account.")
+            if self._runs.published_experiment(actor.researcher_id, ref):
+                actor.require_source(ResearchScope.RESEARCH_READ)
+            elif self._runs.published_forward(actor.researcher_id, ref):
+                actor.require_source(ResearchScope.TRACKING_READ)
+            else:
+                unresolved = True
+        if unresolved:
+            actor.require_recorded_sources(grants)
+
     def submit(self, actor: ResearchActor, command: ExperimentCommand) -> ExperimentReceipt:
         actor.require(ResearchScope.RESEARCH_EXECUTE)
         owner = actor.researcher_id
@@ -213,7 +236,7 @@ class ResearchExperiments:
             if previous["outcome"]["outcome"] == "rejected":
                 prior = previous["outcome"]
                 if command.uses_sources():
-                    actor.require_recorded_sources(prior["source_grants"])
+                    self.authorize_replay(actor, command, prior["source_grants"])
                 _refuse_admission(
                     ResearchRunAdmissionRejectedOutcome(
                         outcome="rejected", issues=prior["issues"], replayed=True
@@ -222,7 +245,7 @@ class ResearchExperiments:
             archived = previous.get("archived")
             if archived is not None:
                 if command.uses_sources():
-                    actor.require_recorded_sources(archived["source_grants"])
+                    self.authorize_replay(actor, command, archived["source_grants"])
                 return ExperimentReceipt(
                     experiment_id=previous["id"], request_id=command.request_id, replayed=True,
                     plan_ref=archived["plan_ref"], signals=archived["signals"],
@@ -231,7 +254,7 @@ class ResearchExperiments:
                 )
             stored = FrozenResearchPlan.model_validate(previous["immutable_input"]["research_plan"])
             if command.uses_sources():
-                actor.require_recorded_sources(stored.source_grants)
+                self.authorize_replay(actor, command, stored.source_grants)
             return ExperimentReceipt.from_frozen(previous["id"], command.request_id, stored, True)
         executable, frozen, snapshot = self.prepare_execution(actor, command)
 

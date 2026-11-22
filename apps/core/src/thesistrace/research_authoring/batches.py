@@ -327,7 +327,8 @@ class ResearchBatches:
                         "WHERE researcher_id=%s AND id=%s",
                         (owner, outcome.batch.id),
                     ).fetchone()
-                actor.require_recorded_sources(row["grants"])
+                for child in children:
+                    self.experiments.authorize_replay(actor, child, row["grants"])
             return BatchReceipt(
                 request_id=command.request_id,
                 batch_id=outcome.batch.id,

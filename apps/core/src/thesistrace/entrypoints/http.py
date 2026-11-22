@@ -1590,11 +1590,11 @@ def create_app(
         request: Request,
         id: ResearchResourceId,
         command: ResearchRunCancelCommand,
+        actor: SessionActor,
     ) -> CancelExperimentReceipt | JSONResponse:
+        actor.require(ResearchScope.RESEARCH_CANCEL)
         try:
-            outcome = _runtime(request).research_runs.cancel(
-                _researcher_id(request), id, command
-            )
+            outcome = _runtime(request).research_runs.cancel(actor.researcher_id, id, command)
         except ResearchRunCancelConflict as error:
             return JSONResponse(status_code=409, content=ErrorResponse.from_code(
                 error.code, str(error)

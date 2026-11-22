@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from time import perf_counter_ns
+from time import perf_counter_ns, time
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -100,7 +100,9 @@ class ResearcherBoundTokenVerifier:
 
     async def verify_token(self, token: str) -> AccessToken | None:
         access_token = await self._delegate.verify_token(token)
-        if access_token is None:
+        if access_token is None or (
+            access_token.expires_at and access_token.expires_at < int(time())
+        ):
             return None
         try:
             _token_researcher_id(access_token)

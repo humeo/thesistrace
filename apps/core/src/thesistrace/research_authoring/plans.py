@@ -282,6 +282,23 @@ class ResearchPlans:
         self._find_definition = find_definition
         self._read_account = read_account
 
+    def authorize_replay_definitions(self, actor, plan, *, tx=None):
+        """Check hashes that remain visible through an owned experiment or track."""
+        refs = (
+            [("plan", plan["plan_ref"])]
+            if "plan_ref" in plan
+            else [
+                ("signal", parent[key]["signal_ref"])
+                for _, parent, key, _ in signal_locations(plan["task"])
+                if "signal_ref" in parent[key]
+            ]
+        )
+        missing = False
+        for kind, ref in refs:
+            if self._find_definition(actor, kind, ref, tx=tx) is None:
+                missing = True
+        return missing
+
     def _resolve(self, actor: ResearchActor, kind: str, value: dict, tx=None) -> dict:
         ref = value.get(f"{kind}_ref")
         if ref is None:

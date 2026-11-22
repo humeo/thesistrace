@@ -225,9 +225,15 @@ class ResearchResults:
                 "ROW_TOO_LARGE", "A result row exceeds the page budget"
             ) from error
 
-    def _published(self, actor, result_ref):
+    def _published(self, actor, result_ref, *, evidence_table=None):
         record = self._runs.published_experiment(actor.researcher_id, result_ref)
         if record:
+            if evidence_table is not None and evidence_table != (
+                "factor_samples"
+                if record["immutable_input"]["research_kind"] == "factor_evaluation"
+                else "execution_events"
+            ):
+                raise ResearchOperationError("NOT_FOUND", "Evidence reference was not published")
             actor.require_source(ResearchScope.RESEARCH_READ)
             frozen = FrozenResearchPlan.model_validate(record["immutable_input"]["research_plan"])
             record["owner"] = {"kind": "experiment", "experiment_id": record["id"]}
@@ -238,6 +244,8 @@ class ResearchResults:
             record = self._runs.published_forward(actor.researcher_id, result_ref)
             if record is None:
                 raise ResearchOperationError("NOT_FOUND", "Published result was not found")
+            if evidence_table is not None and evidence_table != "execution_events":
+                raise ResearchOperationError("NOT_FOUND", "Evidence reference was not published")
             actor.require_source(ResearchScope.TRACKING_READ)
             record["owner"] = {"kind": "forward_test", "forward_test_id": record["id"]}
             plan_ref, plan = record["origin"]["plan_ref"], record["origin"]["plan"]
@@ -273,7 +281,9 @@ class ResearchResults:
         else:
             result_ref = query.result_ref
             name = query.table
-        record, plan, ref, report = self._published(actor, result_ref)
+        record, plan, ref, report = self._published(
+            actor, result_ref, evidence_table=name if evidence else None
+        )
         sample_ref = None
         for descriptor in report["tables"]:
             if descriptor["kind"] == "evidence":
