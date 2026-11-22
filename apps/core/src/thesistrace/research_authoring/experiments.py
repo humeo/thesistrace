@@ -271,7 +271,9 @@ class ResearchExperiments:
         else:
             strategy = task["strategy"]
             initial = run["initial_state"]
-            if initial["kind"] != "cash" or strategy["policy"]["kind"] != "buy_notional":
+            if initial["kind"] != "cash" or strategy["policy"]["kind"] not in {
+                "buy_notional", "top_k_equal_weight",
+            }:
                 raise ResearchOperationError(
                     "INVALID_PLAN", "Unsupported strategy or starting account"
                 )
@@ -283,9 +285,17 @@ class ResearchExperiments:
                 config["benchmark_levels"] = compilation.snapshot.benchmark_closes(
                     common["start_date"], common["end_date"],
                 )
+            selection = frozen.resolved_signals.get("selection")
+            signal_input = {"universe": "top3000"}
+            if selection is not None:
+                signal = selection["definition"]
+                signal_input = {
+                    "formula": signal["expression"], "neutralization": signal["neutralization"],
+                    "universe": signal["universe_ref"],
+                }
             executable = PolicyStrategyAdmissionCommand(
                 research_kind="strategy_backtest", strategy_mode="policy",
-                config=config, universe="top3000", initial_cash_cny=initial["amount"],
+                config=config, **signal_input, initial_cash_cny=initial["amount"],
                 costs=cost_models()[strategy["execution"]["cost_model_ref"]], **common,
             )
 

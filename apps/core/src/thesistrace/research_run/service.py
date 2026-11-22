@@ -63,6 +63,7 @@ from thesistrace.publication import (
 from thesistrace.publication.holding_retention import HOLDING_KIND, HoldingRetention
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_definition import PolicyStrategySpec
+from thesistrace.research_errors import ResearchOperationError
 from thesistrace.research_kernel.alpha_expression import estimate_alpha_run_work
 from thesistrace.research_kernel.common_inputs import (
     common_input_references,
@@ -484,6 +485,16 @@ class ResearchRunService:
                 ).fetchone()
             else:
                 raise ValueError("Unknown research definition kind")
+            if row is None:
+                wrong_kind = tx.execute(
+                    "SELECT 1 FROM research_runs.runs WHERE researcher_id=%s AND "
+                    "(id=%s OR result_manifest_sha256=%s OR immutable_input #>> "
+                    "'{research_plan,plan_ref}'=%s OR jsonb_path_exists(immutable_input, "
+                    "'$.research_plan.resolved_signals.* ? (@.signal_ref == $ref)',"
+                    " jsonb_build_object('ref',%s::text))) LIMIT 1", (owner,ref,ref,ref,ref),
+                ).fetchone()
+                if wrong_kind:
+                    raise ResearchOperationError("REF_KIND_MISMATCH", f"Reference is not a {kind}")
         return row["definition"] if row else None
 
     def current_admission_dataset(self) -> DatasetAdmissionSnapshot | None:

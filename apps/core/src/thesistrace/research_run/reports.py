@@ -608,6 +608,8 @@ def _execution_rows(section, raw, report):
         if not raw["rejection_reason"]:
             return
         identifier, kind, cause = raw["order_id"], "rejected", raw["rejection_reason"]
+        public_causes = {"upper_limit_buy": "buy_blocked", "lower_limit_sell": "sell_blocked"}
+        cause = public_causes.get(cause, cause)
         requested, filled = raw["legal_quantity"], 0
     elif section == "strategy_execution_constraints":
         identifier, cause = raw["constraint_id"], raw["reason"]

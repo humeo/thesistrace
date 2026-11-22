@@ -791,6 +791,11 @@ def _execute_strategy(
                             if raw_open > 0
                             else 0
                         )
+                        if policy and policy["kind"] == "top_k_equal_weight":
+                            legal_quantity = affordable_quantity(
+                                board=instruments[instrument_id].board, quantity=legal_quantity,
+                                raw_open=raw_open, net_cash=deficit, costs=costs,
+                            )
                         quantity = affordable_quantity(
                             board=instruments[instrument_id].board,
                             quantity=legal_quantity,

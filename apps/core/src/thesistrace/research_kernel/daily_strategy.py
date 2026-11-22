@@ -99,12 +99,18 @@ class _ScheduledPolicy:
         if "every_sessions" in schedule and report_index % schedule["every_sessions"]:
             return DailyDecision(state, None, ())
         policy = self.config["policy"]
-        if policy["kind"] != "buy_notional":
-            raise ValueError("Unsupported built-in policy")
-        ids = ["equity:" + policy["asset"]]
+        if policy["kind"] == "buy_notional":
+            ids = ["equity:" + policy["asset"]]
+            mode = "increase"
+        else:
+            scores = sorted(
+                self.scores[session], key=lambda row: (-row["value"], row["instrument_id"])
+            )
+            ids = [row["instrument_id"] for row in scores[:policy["k"]]]
+            mode = "rebalance"
         target = PendingTarget(
             decision_session=session,
-            reason="buy_notional",
+            reason=policy["kind"],
             contract_checksum=self.checksum,
             execution=(
                 "next_research_session_close"
@@ -112,10 +118,10 @@ class _ScheduledPolicy:
                 else "next_research_session_open"
             ),
             allocation={
-                "mode": "increase",
+                "mode": mode,
                 "instrument_ids": ids,
-                "relative_weights": {ids[0]: "1"},
-                "exposure": 1.0,
+                "relative_weights": {asset: str(Fraction(1, len(ids))) for asset in ids},
+                "exposure": 1.0 if ids else 0.0,
             },
             position_limits={},
         )
