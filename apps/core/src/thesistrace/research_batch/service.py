@@ -1607,12 +1607,37 @@ class ResearchBatchService:
             if len(generation_ids) != 1:
                 raise RuntimeError("Factor Batch Generation is inconsistent")
             if batch_kind == "strategy_sweep":
+                cache = transaction.execute(
+                    "SELECT binding,binding_checksum "
+                    "FROM research_batches.private_alpha_factor_artifacts "
+                    "WHERE batch_id=%s FOR UPDATE",
+                    (batch_id,),
+                ).fetchone()
+                new_end = claimed_items[0][2].immutable_input.data_admission.last_research_session
+                if cache:
+                    period = cache["binding"].get("research_period", {})
+                    old_end = period.get("last_session")
+                    if (
+                        old_end != new_end.isoformat()
+                        and hashlib.sha256(canonical_json_bytes(cache["binding"])).hexdigest()
+                        == cache["binding_checksum"]
+                        and transaction.execute(
+                            "SELECT 1 FROM research_batches.items i JOIN research_runs.runs r "
+                            "ON r.id=i.research_run_id WHERE i.batch_id=%s "
+                            "AND i.outcome IS NOT NULL "
+                            "AND r.immutable_input#>>'{data_admission,last_research_session}'=%s "
+                            "AND r.immutable_input#>>'{data_admission,first_research_session}'=%s "
+                            "LIMIT 1",
+                            (batch_id, old_end, period.get("first_session")),
+                        ).fetchone()
+                    ):
+                        self._release_private_artifact_in_transaction(transaction, batch_id)
                 transaction.execute(
                     "UPDATE research_batches.progress SET shared_alpha_factor_status='pending' "
                     "WHERE batch_id=%s AND shared_alpha_factor_status='succeeded' AND NOT EXISTS "
                     "(SELECT FROM research_batches.private_alpha_factor_artifacts "
                     "WHERE batch_id=%s)",
-                    (batch_id,batch_id),
+                    (batch_id, batch_id),
                 )
             updated = transaction.execute(
                 """

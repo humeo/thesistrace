@@ -305,12 +305,17 @@ async def _partial_failure(rest, settings, days, tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("kind", "framework"),
-    [("strategy_sweep", False), ("strategy_sweep", True), ("independent_strategies", False)],
+    ("kind", "framework", "exhaust"),
+    [
+        ("strategy_sweep", False, False),
+        ("strategy_sweep", True, False),
+        ("strategy_sweep", False, True),
+        ("independent_strategies", False, False),
+    ],
 )
 @pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
 def test_same_cutoff_can_end_two_member_accounts_on_different_sessions(
-    published_market, kind, framework
+    published_market, kind, framework, exhaust
 ):
     rest, _, days, _ = published_market
     cat = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
@@ -363,6 +368,28 @@ def test_same_cutoff_can_end_two_member_accounts_on_different_sessions(
     }
     response = rest.post("/api/research-batches", json=payload)
     assert response.status_code == 202, response.text
+    if exhaust:
+        from thesistrace.research_batch.execution import ResearchBatchChildLost
+
+        def fail_first(event):
+            if (
+                event.get("event") == "research_batch_execution_item_started"
+                and event.get("item_ordinal") == 1
+            ):
+                raise ResearchBatchChildLost("Injected worker loss throughout first member retries")
+
+        for _ in range(6):
+            assert rest.app.state.core_runtime.research_batches.process_next(
+                on_execution_event=fail_first
+            )
+            state = rest.get("/api/research-batches/" + response.json()["batch_id"]).json()
+            if state["state"] != "queued":
+                break
+        assert state["state"] == "completed_with_failures", state
+        assert [i["state"] for i in state["items"]] == ["failed", "succeeded"]
+        ref = state["items"][1]["result_ref"]
+        assert rest.get("/api/results/" + ref).json()["account_snapshot"]["as_of"][:10] == days[21]
+        return
     published = None
     if kind == "strategy_sweep":
         from thesistrace.research_batch.execution import ResearchBatchChildLost
