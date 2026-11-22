@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import cache
 from hashlib import sha256
+from importlib.metadata import version as distribution_version
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
@@ -160,7 +161,7 @@ def definitions() -> tuple[str, tuple[CatalogEntry, ...], dict[str, str]]:
                 "calendar",
                 "cn_a_sessions",
                 "A股交易日历",
-                "Published exchange sessions, Asia/Shanghai.",
+                "XSHG (Asia/Shanghai), " + distribution_version("exchange-calendars"),
             ),
             _rule(
                 "market_rules",

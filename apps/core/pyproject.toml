@@ -19,6 +19,8 @@ dependencies = [
   "wasmtime==49.0.0",
   "cachetools>=7.2,<8",
   "psutil>=7.2,<8",
+  "rfc3339-validator>=0.1.4,<0.2",
+  "exchange-calendars>=4.11,<5",
 ]
 
 [project.scripts]

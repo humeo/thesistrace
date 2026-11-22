@@ -142,6 +142,23 @@ async def _compare_previews(settings, rest, sessions, tmp_path):
 
         publish_current_data(settings, previous=catalog["data_ref"], daily_fields=True)
         latest = rest.get("/api/catalog/entries", params={"ids": "close"}).json()["data_ref"]
+        malformed = deepcopy(request)
+        malformed["context"]["run"]["period"]["observe_through"] = "invalidZ"
+        assert (await preview(malformed, 422))["error"]["code"] == "INVALID_INPUT"
+        integral = deepcopy(request)
+        integral["plan"]["task"]["label"]["holding_sessions"] = [5.0]
+        assert await preview(integral) == first
+        boundary = deepcopy(request)
+        boundary["context"]["run"]["period"]["decision_to"] = sessions[-1]
+        completed = await preview(boundary)
+        assert completed["last_label_matures_at"] == "2026-11-23T09:30:00+08:00"
+        partial = {"context": {"mode": "draft", "data_ref": catalog["data_ref"]},
+                   "plan": {"task": {"signal": {"expression": "rank(pe)"}}}}
+        assert (await preview(partial))["issues"][0]["code"] == "FIELD_UNAVAILABLE"
+        partial["plan"]["task"] = {"metrics": ["not_registered"]}
+        assert (await preview(partial))["issues"][0]["path"] == "/plan/task/metrics/0"
+        partial["plan"]["task"] = {"metrcs": []}
+        assert (await preview(partial))["issues"][0]["path"] == "/plan/task/metrcs"
         different_snapshot = deepcopy(request)
         different_snapshot["context"]["run"]["data_ref"] = latest
         assert latest != catalog["data_ref"]

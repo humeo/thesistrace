@@ -73,3 +73,14 @@ def partial_definition_validator(name: str) -> Draft202012Validator:
             }
         return node
     return Draft202012Validator(partial(standalone_schema({"$ref": f"#/$defs/{name}"})))
+
+
+def canonical_json_numbers(value):
+    """Represent integral JSON numbers identically for validation, indexing and hashing."""
+    if isinstance(value, dict):
+        return {key: canonical_json_numbers(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [canonical_json_numbers(item) for item in value]
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value

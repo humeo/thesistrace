@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, time
+from functools import cache
 from hashlib import sha256
 from typing import Literal
 from uuid import UUID
@@ -17,7 +19,13 @@ from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
 
 from thesistrace.alpha_language import FormulaCompilationError, alpha_language
-from thesistrace.data.admission import DatasetAdmissionService, DatasetWarmupUnavailable
+from thesistrace.alpha_language.requirements import expression_requirements
+from thesistrace.data.admission import (
+    DatasetAdmissionService,
+    DatasetAdmissionSnapshot,
+    DatasetWarmupUnavailable,
+)
+from thesistrace.data.dependencies import resolve_data_dependencies
 from thesistrace.data.head_store import DatasetHeadError
 from thesistrace.data.lifecycle import DataLifecycleError
 from thesistrace.publication.serialization import canonical_json_bytes
@@ -28,7 +36,11 @@ from thesistrace.research_authoring.catalog import (
     ZERO_COST_REF,
     definitions,
 )
-from thesistrace.research_contract import partial_definition_validator, validate_tool_input
+from thesistrace.research_contract import (
+    canonical_json_numbers,
+    partial_definition_validator,
+    validate_tool_input,
+)
 from thesistrace.research_definition import RESEARCH_UNIVERSES
 from thesistrace.research_errors import Issue, ResearchOperationError, Span, json_pointer
 
@@ -45,7 +57,7 @@ class PlanRequest(BaseModel):
     @classmethod
     def check_structure(cls, values):
         validate_tool_input("validate_plan", values)
-        return values
+        return canonical_json_numbers(values)
 
 
 class InvalidPlan(BaseModel):
@@ -95,6 +107,7 @@ class CompiledResearch:
     plan: dict | None = None
     context: dict | None = None
     resolved_signals: dict | None = None
+    snapshot: DatasetAdmissionSnapshot | None = None
 
 
 class PlanProblem(ValueError):
@@ -149,36 +162,84 @@ def _draft_signal(signal: object, path: str):
         return _expression(signal["expression"], f"{path}/expression")
 
 
-def _draft(plan: dict) -> CompiledResearch:
+def _check_formula(signal, path, snapshot, period=None):
+    expression = _draft_signal(signal, path)
+    if expression is None:
+        return None
+    requirements = expression_requirements(expression)
+    if snapshot is None:
+        return requirements
+    field_ids = frozenset(requirements.field_bindings)
+    dependencies = resolve_data_dependencies(
+        field_ids=field_ids,
+        neutralization=signal.get("neutralization"),
+        require_industry=requirements.require_industry,
+    )
+    if not field_ids <= snapshot.available_field_ids:
+        raise PlanProblem(
+            "FIELD_UNAVAILABLE",
+            path + "/expression",
+            "A required field is absent from the selected snapshot",
+        )
+    if not dependencies.required_families <= snapshot.family_coverage.keys():
+        raise PlanProblem("FIELD_UNAVAILABLE", path, "A required data family is unavailable")
+    if period:
+        start, end = (date.fromisoformat(period[key]) for key in ("decision_from", "decision_to"))
+        sessions = snapshot.research_sessions
+        if start in sessions and end in sessions and start <= end:
+            first = sessions.index(start)
+            if first >= requirements.effective_lookback and dependencies.unavailable_families(
+                snapshot.family_coverage,
+                start=start,
+                end=end,
+                calculation_start=sessions[first - requirements.effective_lookback],
+            ):
+                raise PlanProblem(
+                    "FIELD_UNAVAILABLE", path, "Field coverage excludes required sessions"
+                )
+    return requirements
+
+
+def _check_metrics(metrics, entries):
+    known = {entry.id for entry in entries if entry.kind == "metric"}
+    for index, metric in enumerate(metrics):
+        if metric not in known:
+            raise PlanProblem("UNKNOWN_METRIC", f"/plan/task/metrics/{index}", "Unknown metric")
+
+
+def _draft(plan, snapshot, entries, resolve_signal) -> CompiledResearch:
     task = plan.get("task", {})
-    if "kind" in task and task["kind"] not in ("factor_evaluation", "strategy_backtest"):
+    kind = task.get("kind", "strategy_backtest" if "strategy" in task else "factor_evaluation")
+    if kind not in ("factor_evaluation", "strategy_backtest"):
         raise PlanProblem("UNKNOWN_TASK", "/plan/task/kind", "Unknown task kind")
-    if "signal" in task:
-        _draft_signal(task["signal"], "/plan/task/signal")
-    definitions_to_check = (
-        ("factor_evaluation", "FactorTask"),
-        ("strategy_backtest", "StrategyTask"),
-    )
-    kinds = (
-        [task["kind"]]
-        if "kind" in task
-        else (["strategy_backtest"] if "strategy" in task else ["factor_evaluation"])
-    )
-    for kind, definition in definitions_to_check:
-        if kind not in kinds:
-            continue
-        error = best_match(partial_definition_validator(definition).iter_errors(task))
-        if error is not None:
-            path = json_pointer(["plan", "task", *error.absolute_path])
-            code = "UNKNOWN_FIELD" if error.validator == "additionalProperties" else "TYPE_MISMATCH"
-            raise PlanProblem(code, path, "The supplied task field or value is invalid")
-    strategy = task.get("strategy", {})
-    policy = strategy.get("policy", {})
+    definition = "FactorTask" if kind == "factor_evaluation" else "StrategyTask"
+    for key in task:
+        allowed = (
+            {"kind", "signal", "label", "metrics"}
+            if definition == "FactorTask"
+            else {"kind", "strategy"}
+        )
+        if key not in allowed:
+            raise PlanProblem(
+                "UNKNOWN_FIELD", json_pointer(["plan", "task", key]), "Unknown task field"
+            )
+    if "signal" in task and isinstance(task["signal"], dict):
+        _check_formula(resolve_signal(task["signal"]), "/plan/task/signal", snapshot)
+    error = best_match(partial_definition_validator(definition).iter_errors(task))
+    if error is not None:
+        path = json_pointer(["plan", "task", *error.absolute_path])
+        raise PlanProblem("TYPE_MISMATCH", path, "The supplied task field or value is invalid")
+    _check_metrics(task.get("metrics", []), entries)
+    policy = task.get("strategy", {}).get("policy", {})
     if "score" in policy:
-        _draft_signal(policy["score"], "/plan/task/strategy/policy/score")
-    for key, definition in policy.get("signals", {}).items():
-        _draft_signal(
-            definition, json_pointer(["plan", "task", "strategy", "policy", "signals", key])
+        _check_formula(
+            resolve_signal(policy["score"]), "/plan/task/strategy/policy/score", snapshot
+        )
+    for key, spec in policy.get("signals", {}).items():
+        _check_formula(
+            resolve_signal(spec),
+            json_pointer(["plan", "task", "strategy", "policy", "signals", key]),
+            snapshot,
         )
     return CompiledResearch(PlanValidation(DraftValidation()))
 
@@ -232,11 +293,16 @@ class ResearchPlans:
             raise PlanProblem("CATALOG_MISMATCH", "/plan/catalog_ref", "Unknown catalog version")
         mode = context["mode"]
         if mode == "draft":
-            if "data_ref" in context and self._snapshots.resolve(context["data_ref"]) is None:
+            snapshot = (
+                self._snapshots.resolve(context["data_ref"]) if "data_ref" in context else None
+            )
+            if "data_ref" in context and snapshot is None:
                 raise ResearchOperationError(
                     "DATA_REF_UNAVAILABLE", "Requested dataset is unavailable"
                 )
-            return _draft(plan)
+            return _draft(
+                plan, snapshot, entries, lambda spec: self._resolve(owner, "signal", spec)
+            )
         task = plan["task"]
         is_factor = task["kind"] == "factor_evaluation"
         run = context.get("run", {})
@@ -262,18 +328,12 @@ class ResearchPlans:
         warmup = 0
         for name, parent, key, path in _signal_locations(task):
             signal = self._resolve(owner, "signal", parent[key])
-            expression = _draft_signal(signal, path)
-            if not set(expression.field_ids_by_identifier.values()) <= snapshot.available_field_ids:
-                raise PlanProblem(
-                    "FIELD_UNAVAILABLE",
-                    path + "/expression",
-                    "A required field is absent from the selected snapshot",
-                )
-            warmup = max(warmup, expression.effective_lookback)
-            fields.update(expression.field_ids_by_identifier)
+            requirements = _check_formula(signal, path, snapshot, run.get("period"))
+            warmup = max(warmup, requirements.effective_lookback)
+            fields.update(requirements.field_bindings.values())
             universe = signal["universe_ref"]
             universes.add(universe)
-            if signal["neutralization"] == "industry":
+            if requirements.require_industry or signal["neutralization"] == "industry":
                 fields.add("industry_membership")
             ref = definition_ref("signal", {"catalog_ref": catalog_ref, "definition": signal})
             resolved[name] = {"signal_ref": ref, "catalog_ref": catalog_ref, "definition": signal}
@@ -309,14 +369,11 @@ class ResearchPlans:
             last_label_matures_at=maturity,
             estimate=estimate,
         )
-        return CompiledResearch(PlanValidation(preview), plan, context, resolved)
+        return CompiledResearch(PlanValidation(preview), plan, context, resolved, snapshot)
 
     @staticmethod
     def _factor(task, run, entries, dependencies):
-        known_metrics = {entry.id for entry in entries if entry.kind == "metric"}
-        for index, metric in enumerate(task["metrics"]):
-            if metric not in known_metrics:
-                raise PlanProblem("UNKNOWN_METRIC", f"/plan/task/metrics/{index}", "Unknown metric")
+        _check_metrics(task["metrics"], entries)
         if "initial_state" in run:
             raise PlanProblem(
                 "INVALID_PLAN", "/context/run/initial_state", "Factor evaluation has no account"
@@ -363,6 +420,32 @@ class ResearchPlans:
         )
 
 
+@cache
+def exchange_sessions() -> tuple[date, ...]:
+    """The published Shanghai calendar can outlast the last observed market price."""
+    from exchange_calendars import get_calendar
+    from exchange_calendars.exchange_calendar_xshg import XSHGExchangeCalendar
+
+    calendar = get_calendar(
+        "XSHG", start=XSHGExchangeCalendar.bound_min(), end=XSHGExchangeCalendar.bound_max()
+    )
+    return tuple(calendar.sessions.date)
+
+
+def _maturity(calendar, index):
+    if index < len(calendar):
+        return calendar[index]
+    exchange = exchange_sessions()
+    offset = bisect_right(exchange, calendar[-1]) + index - len(calendar)
+    if calendar[-1] < exchange[0] or offset >= len(exchange):
+        raise PlanProblem(
+            "CALENDAR_COVERAGE_UNAVAILABLE",
+            "/plan/task/label/holding_sessions",
+            "The frozen exchange calendar does not cover the label maturity date",
+        )
+    return exchange[offset]
+
+
 def _historical_period(run, task, snapshot, warmup, universes):
     period, calendar = run["period"], snapshot.research_sessions
     start, end = (
@@ -407,8 +490,7 @@ def _historical_period(run, task, snapshot, warmup, universes):
         label = task["label"]
         horizons = label["holding_sessions"]
         maturity_index = last + label["entry_offset_sessions"] + max(horizons)
-        if maturity_index < len(calendar):
-            maturity = datetime.combine(calendar[maturity_index], time(9, 30), _MARKET)
+        maturity = datetime.combine(_maturity(calendar, maturity_index), time(9, 30), _MARKET)
         if run["evidence_level"] == "detailed":
             rows = (last - first + 1) * assets * len(horizons)
     return Estimate(

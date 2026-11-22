@@ -21,7 +21,7 @@ from thesistrace.researcher import ResearcherService
 
 def publish_current_data(
     settings: CoreSettings, *, daily_fields: bool = False, indicator_fields: bool = False,
-    previous: str | None = None,
+    previous: str | None = None, indicator_pending: bool = False,
 ) -> tuple[str, ...]:
     sessions = _weekday_sessions(date(2026, 8, 3), 75)
     benchmark = PreparedBenchmarkSnapshots(settings.benchmark_mount).prepare(
@@ -171,6 +171,7 @@ def publish_current_data(
             })))
         candidate = FinancialIndicatorCandidateStore(settings.data_mount).build(
             collection_evidence_sha256s=collections, instrument_ids=identities, sessions=sessions,
+            unresolved_sources={instrument_ids[0]: "2026-07-31"} if indicator_pending else {},
         )
         generation = MountedGenerationStore(settings.data_mount).compose_with_indicator_candidate(
             generation.manifest_sha256, candidate,

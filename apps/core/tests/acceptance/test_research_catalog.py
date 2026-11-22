@@ -141,3 +141,23 @@ def test_catalog_preserves_the_financial_discovery_gap_of_a_selected_publication
             assert frozen["known_gaps"] == [{"from": "2026-08-05", "to": "2026-08-06"}]
     finally:
         drop_product_schemas(settings)
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
+def test_pending_indicator_catalog_exposes_observations_without_a_completeness_date(tmp_path):
+    settings = isolated_core_settings(tmp_path / "data")
+    settings.data_mount.mkdir(parents=True)
+    drop_product_schemas(settings)
+    initialize_core(settings.database_url)
+    try:
+        sessions = publish_current_data(settings, indicator_fields=True, indicator_pending=True)
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            result = rest.get("/api/catalog/entries", params={"ids": "roe"})
+            assert result.status_code == 200
+            assert result.json()["items"][0]["detail"]["coverage"] == {
+                "available_from": sessions[0], "available_to": sessions[-1],
+                "published_through": None,
+                "known_gaps": [{"from": sessions[0], "to": sessions[-1]}],
+            }
+    finally:
+        drop_product_schemas(settings)
