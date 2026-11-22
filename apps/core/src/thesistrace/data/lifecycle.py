@@ -128,14 +128,17 @@ class DatasetLifecycle:
                 (generation_ref,),
             ).fetchone() is not None or self._is_current(generation_ref)
 
-    def published_through(self, generation_ref: str) -> list[str]:
+    def published_through(self, generation_ref: str, ids: list[str] | None) -> list[str]:
         with self._database.transaction() as tx:
             rows = tx.execute(
                 "SELECT manifest_sha256 FROM data.published_generations WHERE ordinal <= "
-                "(SELECT ordinal FROM data.published_generations WHERE manifest_sha256 = %s)",
-                (generation_ref,),
+                "(SELECT ordinal FROM data.published_generations WHERE manifest_sha256 = %s) "
+                "AND (%s::text[] IS NULL OR manifest_sha256 = ANY(%s))", (generation_ref, ids, ids),
             ).fetchall()
-        return sorted({generation_ref, *(row["manifest_sha256"] for row in rows)})
+        refs = {row["manifest_sha256"] for row in rows}
+        if ids is None or generation_ref in ids:
+            refs.add(generation_ref)
+        return sorted(refs)
 
     def _is_current(self, generation_ref: str) -> bool:
         head = self._heads.current_pointer()

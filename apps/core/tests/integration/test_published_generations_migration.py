@@ -41,7 +41,7 @@ def test_backfill_preserves_verified_receipts_and_excludes_unpublished_objects(p
             source_name=source, source_lineage={"fixture": source},
         ).manifest_sha256
 
-    prior, candidate = materialize("retired"), materialize("unpublished")
+    prior, swapped, candidate = [materialize(label) for label in ("retired", "swapped", "prepared")]
     with prior_database.transaction() as tx:
         tx.execute(
             "INSERT INTO data.bootstrap_operations (idempotency_key, fingerprint, status, "
@@ -50,12 +50,29 @@ def test_backfill_preserves_verified_receipts_and_excludes_unpublished_objects(p
             "('completed', %s, 'succeeded','owner',now(),now(),CURRENT_DATE,CURRENT_DATE, "
             "%s,CURRENT_DATE,now())", ("a" * 64, prior),
         )
+        for name, ref, moved in (("swapped", swapped, True), ("prepared", candidate, False)):
+            tx.execute(
+                "INSERT INTO data.industry_refresh_operations "
+                "(idempotency_key, fingerprint, source_generation_manifest_sha256, "
+                "observation_through_session, status, composed_generation_manifest_sha256, "
+                "publication_prepared_at, publication_head_moved_at) VALUES "
+                "(%s,%s,%s,CURRENT_DATE,'running',%s,now(),CASE WHEN %s THEN now() END)",
+                (name, "b" * 64, prior, ref, moved),
+            )
     assert migrate(prior_database, tmp_path)["status"] == "validated"
-    assert migrate(prior_database, tmp_path, apply=True)["publications"] == 1
+    assert migrate(prior_database, tmp_path, apply=True)["publications"] == 2
     verify_core_schema(prior_database)
     assert migrate(prior_database, tmp_path, apply=True)["status"] == "already_current"
+    with prior_database.transaction() as tx:
+        assert tx.execute(
+            "SELECT has_table_privilege('core_runtime', 'data.published_generations', 'INSERT') "
+            "AND has_table_privilege('core_runtime', 'data.published_generations', 'SELECT') "
+            "AND has_sequence_privilege('core_runtime', 'data.published_generations_ordinal_seq', "
+            "'USAGE') AS allowed"
+        ).fetchone()["allowed"]
     snapshots = DatasetAdmissionService(prior_database, tmp_path)
     assert snapshots.resolve(prior).generation_manifest_sha256 == prior
+    assert snapshots.resolve(swapped).generation_manifest_sha256 == swapped
     assert snapshots.resolve(candidate) is None
 
 

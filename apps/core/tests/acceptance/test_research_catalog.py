@@ -94,6 +94,7 @@ async def _query_catalog(settings, rest, sessions, tmp_path):
             candidate_generation_manifest_sha256=candidate, operation_id="replace-head",
         )
         assert get(ids=["close"])[1]["data_ref"] == candidate
+        assert (await lookup(ids=[candidate], data_ref=page["data_ref"]))["items"] == []
         versions = await lookup(kinds=["dataset"])
         assert {row["id"] for row in versions["items"]} == {page["data_ref"], candidate}
         historic = await lookup(ids=[page["data_ref"]], kinds=["dataset"])
@@ -101,6 +102,9 @@ async def _query_catalog(settings, rest, sessions, tmp_path):
         continued = await lookup(kinds=["operator"], limit=1, cursor=unpinned_page["next_cursor"])
         assert continued["data_ref"] == page["data_ref"]
         assert continued["items"] != unpinned_page["items"]
+        for term in (" ", "ß" * 256):
+            assert (await lookup(q=term, ids=["close"]))["error"]["code"] == "INVALID_INPUT"
+            assert (await lookup(q=term, kinds=["metric"])) == get(q=term, kinds=["metric"])[1]
         for malformed in ({"q": None}, {"limit": True}, {"limit": "1"}):
             assert (await lookup(**malformed))["error"]["code"] == "INVALID_INPUT"
         assert (await lookup(**requested)) == details

@@ -43,7 +43,6 @@ COST_MODEL_REF = "cn_a_standard_costs_v1"
 ZERO_COST_REF = "zero_costs_v1"
 
 
-
 class CatalogQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     q: str | None = Field(default=None, min_length=1, max_length=256)
@@ -55,11 +54,6 @@ class CatalogQuery(BaseModel):
     data_ref: ResourceId | None = None
     limit: int = Field(default=20, ge=1, le=100)
     cursor: str | None = Field(default=None, min_length=1, max_length=4096)
-
-    @field_validator("q")
-    @classmethod
-    def normalized_term(cls, value: str | None) -> str | None:
-        return value.strip().casefold() if value is not None else None
 
     @field_validator("ids", "kinds")
     @classmethod
@@ -106,8 +100,10 @@ def _rule(kind: CatalogKind, identifier: str, name: str, semantics: str) -> Cata
     }
     if kind == "metric":
         detail["parameters_schema"] = {
-            "type": "object", "properties": {"horizon_sessions": {"type": "integer", "minimum": 1}},
-            "required": ["horizon_sessions"], "additionalProperties": False,
+            "type": "object",
+            "properties": {"horizon_sessions": {"type": "integer", "minimum": 1}},
+            "required": ["horizon_sessions"],
+            "additionalProperties": False,
         }
         detail["metric_key"] = {"id": identifier, "version": "1"}
     return CatalogEntry(id=identifier, kind=kind, name=name, summary=semantics, detail=detail)
@@ -158,14 +154,30 @@ def definitions() -> tuple[str, tuple[CatalogEntry, ...], dict[str, str]]:
                 },
             )
         )
-    entries.extend((
-        _rule("calendar", "cn_a_sessions", "A股交易日历", "Published exchange sessions, Asia/Shanghai."),
-        _rule("market_rules", MARKET_RULES_REF, "A股日频成交规则",
-              "Buy in lots of 100 shares with settled available cash; sell settled holdings first."),
-        _rule("cost_model", COST_MODEL_REF, "A股标准费率",
-              default_simulation_costs().model_dump_json()),
-        _rule("cost_model", ZERO_COST_REF, "零费用模型", "No fees or slippage."),
-    ))
+    entries.extend(
+        (
+            _rule(
+                "calendar",
+                "cn_a_sessions",
+                "A股交易日历",
+                "Published exchange sessions, Asia/Shanghai.",
+            ),
+            _rule(
+                "market_rules",
+                MARKET_RULES_REF,
+                "A股日频成交规则",
+                "Buy in lots of 100 shares with settled available cash; "
+                "sell settled holdings first.",
+            ),
+            _rule(
+                "cost_model",
+                COST_MODEL_REF,
+                "A股标准费率",
+                default_simulation_costs().model_dump_json(),
+            ),
+            _rule("cost_model", ZERO_COST_REF, "零费用模型", "No fees or slippage."),
+        )
+    )
     for universe in RESEARCH_UNIVERSES:
         entries.append(
             _rule("universe", universe, universe, "Daily published universe membership.")
@@ -207,31 +219,41 @@ class ResearchCatalog:
         self._pagination = pagination
 
     def lookup(self, owner: UUID, query: CatalogQuery) -> CatalogPage:
+        try:
+            return self._lookup(owner, query)
+        except (OperationalError, PoolTimeout, DataLifecycleError, DatasetHeadError) as error:
+            raise CatalogLookupError(
+                "TEMPORARILY_UNAVAILABLE", "Catalog data is unavailable"
+            ) from error
+
+    def _lookup(self, owner: UUID, query: CatalogQuery) -> CatalogPage:
         catalog_ref, entries, families = definitions()
         if query.catalog_ref is not None and query.catalog_ref != catalog_ref:
             raise CatalogLookupError("NOT_FOUND", "Catalog version was not found")
-        page_query = {"operation": "lookup_catalog", "catalog_ref": catalog_ref,
-                      **query.model_dump(exclude={"limit", "cursor", "data_ref", "catalog_ref"})}
+        term = None if query.q is None else query.q.strip().casefold()
+        page_query = {
+            "operation": "lookup_catalog",
+            "catalog_ref": catalog_ref,
+            **query.model_dump(exclude={"q", "limit", "cursor", "data_ref", "catalog_ref"}),
+            "q": term,
+        }
         requested_ref = query.data_ref
         if query.cursor:
             try:
                 pinned = self._pagination.version(
-                    query.cursor, identity=str(owner), query=page_query,
+                    query.cursor,
+                    identity=str(owner),
+                    query=page_query,
                 )
             except InvalidPageCursor as error:
                 raise CatalogLookupError("INVALID_INPUT", "Invalid catalog cursor") from error
             if requested_ref is not None and requested_ref != pinned:
                 raise CatalogLookupError("INVALID_INPUT", "Snapshot differs from cursor")
             requested_ref = pinned
-        try:
-            if requested_ref is None:
-                snapshot = None if query.cursor else self._snapshots.current()
-            else:
-                snapshot = self._snapshots.resolve(requested_ref)
-        except (OperationalError, PoolTimeout, DataLifecycleError, DatasetHeadError) as error:
-            raise CatalogLookupError(
-                "TEMPORARILY_UNAVAILABLE", "Catalog data is unavailable"
-            ) from error
+        if requested_ref is None:
+            snapshot = None if query.cursor else self._snapshots.current()
+        else:
+            snapshot = self._snapshots.resolve(requested_ref)
         if requested_ref is not None and snapshot is None:
             code = "CURSOR_EXPIRED" if query.cursor else "DATA_REF_UNAVAILABLE"
             raise CatalogLookupError(code, "Requested dataset is unavailable")
@@ -258,20 +280,25 @@ class ResearchCatalog:
             )
         ]
         if data_ref and (query.kinds is None or "dataset" in query.kinds):
-            if query.ids:
-                refs = [ref for ref in query.ids if len(ref) == 64]
-            else:
-                refs = self._snapshots.published_through(data_ref)
+            requested_datasets = (
+                None if query.ids is None else [ref for ref in query.ids if len(ref) == 64]
+            )
+            refs = self._snapshots.published_through(data_ref, requested_datasets)
             for ref in refs:
                 selected = snapshot if ref == data_ref else None
                 if query.ids and selected is None:
                     selected = self._snapshots.resolve(ref)
                     if selected is None:
                         continue
-                additions.append(CatalogEntry(
-                    id=ref, kind="dataset", name=ref, summary="Published research snapshot.",
-                    detail={"definition_ref": ref, "coverage": _coverage(selected)},
-                ))
+                additions.append(
+                    CatalogEntry(
+                        id=ref,
+                        kind="dataset",
+                        name=ref,
+                        summary="Published research snapshot.",
+                        detail={"definition_ref": ref, "coverage": _coverage(selected)},
+                    )
+                )
         for entry in sorted((*entries, *additions), key=lambda e: (e.kind, e.id)):
             if query.market is not None and query.market != "CN_A":
                 break
@@ -279,9 +306,7 @@ class ResearchCatalog:
                 continue
             if query.ids is not None and entry.id not in query.ids:
                 continue
-            if query.q and query.q not in (
-                f"{entry.id} {entry.name} {entry.summary}".casefold()
-            ):
+            if term and term not in (f"{entry.id} {entry.name} {entry.summary}".casefold()):
                 continue
             detail = None
             if view == "detail":
@@ -295,7 +320,8 @@ class ResearchCatalog:
                 identity=str(owner),
                 cursor=query.cursor,
                 limit=query.limit,
-                query=page_query, version=data_ref,
+                query=page_query,
+                version=data_ref,
                 build=lambda rows, cursor: CatalogPage(
                     view=view,
                     catalog_ref=catalog_ref,
@@ -313,7 +339,9 @@ def _coverage(snapshot: DatasetAdmissionSnapshot | None, family: str | None = No
     if snapshot is None:
         return None
     if family is not None:
-        covered = snapshot.family_coverage.get(family)
+        covered = snapshot.family_observation_ranges.get(family) or snapshot.family_coverage.get(
+            family
+        )
         if covered is None:
             return None
         start, end = covered.start, covered.end
@@ -330,7 +358,7 @@ def _coverage(snapshot: DatasetAdmissionSnapshot | None, family: str | None = No
     return {
         "available_from": start.isoformat(),
         "available_to": end.isoformat(),
-        "published_through": min(end, published).isoformat(),
+        "published_through": None if published is None else min(end, published).isoformat(),
         "known_gaps": [
             {"from": lower.isoformat(), "to": upper.isoformat()} for lower, upper in gaps
         ],

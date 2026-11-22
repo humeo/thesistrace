@@ -170,6 +170,16 @@ def test_generation_composes_indicator_without_changing_original_root(
     assert "equity.eod_price" in generation_family_coverage(pending_generation)
     assert "equity.financial_indicator" in generation_family_coverage(combined)
 
+    from thesistrace.data.admission import DatasetAdmissionService
+    from thesistrace.research_authoring.catalog import _coverage
+
+    snapshots = DatasetAdmissionService(None, tmp_path)
+    pending = snapshots._snapshot(market_store.open_admission(pending_generation.manifest_sha256))
+    assert _coverage(pending, "equity.financial_indicator") == {
+        "available_from": "2026-08-07", "available_to": "2026-08-07",
+        "published_through": None, "known_gaps": [{"from": "2026-08-07", "to": "2026-08-07"}],
+    }
+
     FINANCIAL_ANNOUNCEMENT_CATEGORIES = ("年报", "半年报", "一季报", "三季报", "补充更正")
 
     discovery = raw_store.store(canonical_json_bytes({

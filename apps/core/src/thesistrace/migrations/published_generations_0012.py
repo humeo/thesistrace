@@ -30,10 +30,16 @@ HISTORICAL_REFS = """
         WHERE status='succeeded' AND outcome IN ('published','no_change','degraded')
     UNION ALL SELECT published_generation_manifest_sha256, published_at
         FROM data.financial_refresh_operations
+    UNION ALL SELECT composed_generation_manifest_sha256, publication_head_moved_at
+        FROM data.financial_refresh_operations WHERE publication_head_moved_at IS NOT NULL
     UNION ALL SELECT published_generation_manifest_sha256, published_at
         FROM data.financial_daily_refresh_operations
+    UNION ALL SELECT composed_generation_manifest_sha256, publication_head_moved_at
+        FROM data.financial_daily_refresh_operations WHERE publication_head_moved_at IS NOT NULL
     UNION ALL SELECT published_generation_manifest_sha256, published_at
         FROM data.industry_refresh_operations
+    UNION ALL SELECT composed_generation_manifest_sha256, publication_head_moved_at
+        FROM data.industry_refresh_operations WHERE publication_head_moved_at IS NOT NULL
     UNION ALL SELECT immutable_input #>> '{data_admission,generation_manifest_sha256}', created_at
         FROM research_runs.runs
 """
@@ -67,6 +73,10 @@ def migrate(database: PostgresDatabase, mount: Path, *, apply: bool = False) -> 
         ))
         if version == SOURCE:
             tx.execute(ddl)
+            if tx.execute("SELECT to_regrole('core_runtime') role").fetchone()["role"]:
+                tx.execute("GRANT SELECT, INSERT ON data.published_generations TO core_runtime")
+                tx.execute("GRANT USAGE ON SEQUENCE data.published_generations_ordinal_seq "
+                           "TO core_runtime")
             tx.execute(
                 "INSERT INTO data.published_generations(manifest_sha256) SELECT ref FROM ("
                 + HISTORICAL_REFS + ") proven WHERE ref IS NOT NULL "

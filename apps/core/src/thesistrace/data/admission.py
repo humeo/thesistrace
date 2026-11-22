@@ -43,7 +43,8 @@ class DatasetAdmissionSnapshot:
 
     # Frozen family quality belongs to the selected generation, even after a refresh.
     family_gap_ranges: Mapping[str, tuple[date, date]] = field(default_factory=dict)
-    family_published_through: Mapping[str, date] = field(default_factory=dict)
+    family_published_through: Mapping[str, date | None] = field(default_factory=dict)
+    family_observation_ranges: Mapping[str, DatasetCoverage] = field(default_factory=dict)
 
     def research_period(self, start: date, end: date) -> tuple[date, ...]:
         if start > end:
@@ -98,16 +99,29 @@ class DatasetAdmissionService:
             return None
         return self._snapshot(admission)
 
-    def published_through(self, data_ref: str) -> list[str]:
-        return self._lifecycle.published_through(data_ref)
+    def published_through(self, data_ref: str, ids: list[str] | None = None) -> list[str]:
+        if ids == []:
+            return []
+        return self._lifecycle.published_through(data_ref, ids)
 
     def _snapshot(self, admission: MountedGenerationAdmission) -> DatasetAdmissionSnapshot:
         sessions = tuple(date.fromisoformat(value) for value in admission.research_calendar)
         gaps = {}
         published = {}
+        observation_ranges = {}
         for family in admission.generation.families:
             coverage = family.dataset_coverage
-            if coverage["kind"] in DISCOVERY_COVERAGE_KINDS:
+            if coverage["kind"] == "financial-indicator-observation-range":
+                start = date.fromisoformat(str(coverage["start"]))
+                end = date.fromisoformat(str(coverage["end"]))
+                observation_ranges[family.family_id] = DatasetCoverage(start=start, end=end)
+                watermark = coverage["complete_through_session"]
+                complete = None if watermark is None else date.fromisoformat(str(watermark))
+                published[family.family_id] = complete
+                if coverage["pending_instrument_count"] and (complete is None or complete < end):
+                    first_pending = start if complete is None else complete + timedelta(days=1)
+                    gaps[family.family_id] = (first_pending, end)
+            elif coverage["kind"] in DISCOVERY_COVERAGE_KINDS:
                 complete = date.fromisoformat(str(coverage["discovery_complete_through_session"]))
                 published[family.family_id] = complete
                 if coverage["discovery_gap_count"]:
@@ -116,6 +130,7 @@ class DatasetAdmissionService:
                         gaps[family.family_id] = (complete + timedelta(days=1), end)
         return DatasetAdmissionSnapshot(
             family_gap_ranges=gaps,
+            family_observation_ranges=observation_ranges,
             family_published_through=published,
             generation_manifest_sha256=admission.generation.manifest_sha256,
             data_through_session=date.fromisoformat(
