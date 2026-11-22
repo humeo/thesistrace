@@ -39,7 +39,7 @@ POLL_TARGET = {
 KNOWN_TOOL_NAMES = frozenset(POLL_TARGET) | frozenset(POLL_TARGET.values()) | frozenset(
     {
         "diagnose_alpha_formula",
-        "get_alpha_catalog",
+        "lookup_catalog",
         "get_daily_track_result",
         "get_research_context",
         "get_research_run_result",
@@ -69,7 +69,7 @@ def public_tools(tools: Iterable[Tool]) -> dict[str, Tool]:
 
 def tool_result(outcome: Mapping[str, object]) -> CallToolResult:
     structured = dict(outcome)
-    is_error = "code" in structured or structured.get("outcome") == "rejected"
+    is_error = "error" in structured or structured.get("outcome") == "rejected"
     return CallToolResult(
         content=[
             TextContent(
@@ -208,7 +208,7 @@ class ScriptedPublicMCP:
         if result.structured_content is None:
             raise AssertionError("public CallToolResult omitted structuredContent")
         rejected = result.structured_content.get("outcome") == "rejected"
-        if result.is_error != ("code" in result.structured_content or rejected):
+        if result.is_error != ("error" in result.structured_content or rejected):
             raise AssertionError("public CallToolResult isError disagrees with structuredContent")
         text_blocks = [block for block in result.content if isinstance(block, TextContent)]
         if len(text_blocks) != 1:
@@ -452,23 +452,26 @@ class DeterministicTrajectoryHarness:
         self._last_public_observation = outcome
         if self._required_replay is not None:
             self._required_replay = None
+        error = outcome.get("error", {})
         retry_after = outcome.get("retry_after_seconds")
+        if "retry_after_ms" in error:
+            retry_after = (error["retry_after_ms"] + 999) // 1000
         if isinstance(retry_after, int):
             wait_target = (
                 action.name
-                if outcome.get("code") == "TEMPORARILY_UNAVAILABLE"
+                if error.get("code") == "TEMPORARILY_UNAVAILABLE"
                 else POLL_TARGET.get(action.name)
             )
             if wait_target is not None:
                 self._required_wait = (wait_target, retry_after)
-        if outcome.get("code") not in {None, "TEMPORARILY_UNAVAILABLE"}:
+        if error.get("code") not in {None, "TEMPORARILY_UNAVAILABLE"}:
             self._permanent_failures.add(fingerprint)
-            self._permanent_error_codes.add(str(outcome["code"]))
-        trace_id = outcome.get("trace_id")
+            self._permanent_error_codes.add(str(error["code"]))
+        trace_id = error.get("trace_id")
         if isinstance(trace_id, str):
             self.trace_ids.append(trace_id)
         self._observe_outcome(action.name, arguments, outcome)
-        sanitized = _sanitize_outcome(outcome)
+        sanitized = _sanitize_outcome(error or outcome)
         self.trajectory.append({"action": "tool", "tool": action.name, **sanitized})
         self.tool_envelopes.append(
             {

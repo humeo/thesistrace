@@ -108,6 +108,9 @@ class DatasetLifecycle:
                     return pointer
         raise DataLifecycleError("Dataset Head changed repeatedly during inspection")
 
+    def published_pointer(self, generation_ref: str) -> DatasetHeadPointer | None:
+        return self._heads.published_pointer(generation_ref)
+
     def current_admission_in_transaction(
         self,
         transaction: PostgresTransaction,

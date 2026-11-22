@@ -81,7 +81,7 @@ async def _exercise_stdio(settings: CoreSettings, stderr_path: Path) -> None:
             assert [tool.name for tool in tools.tools] == [
                 "get_research_context",
                 "get_authoring_reference",
-                "get_alpha_catalog",
+                "lookup_catalog",
                 "diagnose_alpha_formula",
                 "diagnose_research_spec",
                 "list_research_runs",
@@ -117,18 +117,14 @@ async def _exercise_stdio(settings: CoreSettings, stderr_path: Path) -> None:
             assert overview["available_field_ids"] == []
 
             catalog = await client.call_tool(
-                "get_alpha_catalog",
-                {"identifiers": ["ts_mean", "unknown_identifier", "close"]},
+                "lookup_catalog",
+                {"ids": ["ts_mean", "unknown_identifier", "close"]},
             )
             assert catalog.is_error is False
-            assert catalog.structured_content["fields"] == []
-            assert catalog.structured_content["generation_manifest_sha256"] is None
-            assert [
-                builtin["identifier"] for builtin in catalog.structured_content["builtins"]
-            ] == ["ts_mean"]
-            assert catalog.structured_content["unknown_identifiers"] == [
-                "close", "unknown_identifier",
-            ]
+            assert catalog.structured_content["data_ref"] is None
+            items = {item["id"]: item for item in catalog.structured_content["items"]}
+            assert set(items) == {"close", "ts_mean"}
+            assert items["close"]["detail"]["coverage"] is None
 
             diagnostic = await client.call_tool(
                 "diagnose_alpha_formula",
@@ -139,26 +135,16 @@ async def _exercise_stdio(settings: CoreSettings, stderr_path: Path) -> None:
             assert diagnostic.structured_content["diagnostics"][0]["code"] == ("UNKNOWN_IDENTIFIER")
             assert diagnostic.structured_content["diagnostics"][0]["range"]["start"]["offset"] == 0
 
-            first_full_catalog = await client.call_tool("get_alpha_catalog", {})
-            second_full_catalog = await client.call_tool("get_alpha_catalog", {})
+            first_full_catalog = await client.call_tool("lookup_catalog", {})
+            second_full_catalog = await client.call_tool("lookup_catalog", {})
             first_page = first_full_catalog.structured_content
             second_page = second_full_catalog.structured_content
             assert bool(first_page["next_cursor"]) == bool(second_page["next_cursor"])
             assert {key: value for key, value in first_page.items() if key != "next_cursor"} == {
                 key: value for key, value in second_page.items() if key != "next_cursor"
             }
-            assert [
-                field["identifier"] for field in first_full_catalog.structured_content["fields"]
-            ] == sorted(
-                field["identifier"] for field in first_full_catalog.structured_content["fields"]
-            )
-            assert [
-                builtin["identifier"]
-                for builtin in first_full_catalog.structured_content["builtins"]
-            ] == sorted(
-                builtin["identifier"]
-                for builtin in first_full_catalog.structured_content["builtins"]
-            )
+            keys = [(item["kind"], item["id"]) for item in first_page["items"]]
+            assert keys == sorted(keys)
 
             malformed = await client.call_tool(
                 "diagnose_alpha_formula",
@@ -234,7 +220,7 @@ def _assert_raw_stdio_process_exits_cleanly(settings: CoreSettings) -> None:
         assert [tool["name"] for tool in tools["result"]["tools"]] == [
             "get_research_context",
             "get_authoring_reference",
-            "get_alpha_catalog",
+            "lookup_catalog",
             "diagnose_alpha_formula",
             "diagnose_research_spec",
             "list_research_runs",

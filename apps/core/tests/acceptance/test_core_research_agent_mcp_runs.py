@@ -1156,11 +1156,12 @@ def test_mcp_daily_field_catalog_and_submission_complete_through_real_worker(
 
 async def _exercise_daily_fields(settings: CoreSettings, tmp_path: Path) -> None:
     async with _mcp_client(settings, tmp_path / "mcp-daily.stderr.log") as client:
-        catalog = await client.call_tool("get_alpha_catalog", {
-            "identifiers": ["close_raw", "pe", "turnover_rate"],
+        catalog = await client.call_tool("lookup_catalog", {
+            "ids": ["close_raw", "pe", "turnover_rate"],
         })
         assert catalog.is_error is False
-        assert {field["identifier"] for field in catalog.structured_content["fields"]} == {
+        assert {field["id"] for field in catalog.structured_content["items"]
+                if field["detail"]["coverage"] is not None} == {
             "close_raw", "pe", "turnover_rate",
         }
         accepted = await client.call_tool("submit_research_run", {
@@ -1219,21 +1220,14 @@ async def _exercise_statement_fields(settings: CoreSettings, tmp_path: Path, ttm
     formula = ("rank(operating_cash_flow_ttm - cash_paid_capex_ttm)" if ttm else
                "rank((monetary_funds + cash_equivalents) / assets)")
     async with _mcp_client(settings, tmp_path / "mcp-stocks.stderr.log") as client:
-        catalog = await client.call_tool("get_alpha_catalog", {
-            "identifiers": identifiers,
+        catalog = await client.call_tool("lookup_catalog", {
+            "ids": identifiers,
         })
         assert catalog.is_error is False
-        fields = {field["identifier"]: field for field in catalog.structured_content["fields"]}
+        fields = {field["id"]: field["detail"] for field in catalog.structured_content["items"]}
         assert set(fields) == set(identifiers)
         assert all(field["unit"] == "CNY" for field in fields.values())
-        if ttm:
-            assert all(field["report_period_selection"] == "latest_visible_ttm"
-                       for field in fields.values())
-        else:
-            assert fields["cash_equivalents"]["report_period_selection"] == (
-                "latest_visible_quarterly_or_annual"
-            )
-            assert fields["contract_liabilities"]["applicable_company_types"] == ["1", "2", "4"]
+        assert all(field["coverage"] and field["known_at"] for field in fields.values())
         accepted = await client.call_tool("submit_research_run", {
             **_command("mcp-statement-stocks"),
             "formula": formula,
@@ -1274,18 +1268,15 @@ async def _exercise_indicator_fields(settings: CoreSettings, tmp_path: Path) -> 
         "gross_profit", "fcff", "ebit_to_interest",
     ]
     async with _mcp_client(settings, tmp_path / "mcp-indicators.stderr.log") as client:
-        response = await client.call_tool("get_alpha_catalog", {"identifiers": identifiers})
+        response = await client.call_tool("lookup_catalog", {"ids": identifiers})
         assert response.is_error is False
-        fields = {item["identifier"]: item for item in response.structured_content["fields"]}
+        fields = {item["id"]: item["detail"] for item in response.structured_content["items"]}
         assert set(fields) == set(identifiers)
         assert fields["roe"]["unit"] == "ratio"
         assert fields["eps"]["unit"] == "CNY/share"
         assert fields["current_ratio"]["unit"] == "multiple"
-        assert fields["gross_profit"]["source_column"] == "gross_margin"
         assert fields["fcff"]["unit"] == "CNY"
-        assert fields["equity_parent_ytd_growth"]["source_column"] == "eqt_yoy"
         assert fields["ebit_to_interest"]["unit"] == "multiple"
-        assert all(item["family_id"] == "equity.financial_indicator" for item in fields.values())
         accepted = await client.call_tool("submit_research_run", {
             **_command("mcp-indicator-pilot"),
             "formula": "rank(roe + debt_to_assets + q_ocf_to_sales + equity_parent_ytd_growth)",

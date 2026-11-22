@@ -88,7 +88,7 @@ def test_http_discovery_reports_real_pool_pressure_and_recovers(
                         with anyio.fail_after(0.5):
                             assert (await http.get("/health/live")).status_code == 200
                         assert not discovery_finished.is_set()
-                    discovery_results.append(await client.call_tool("get_alpha_catalog", {}))
+                    discovery_results.append(await client.call_tool("lookup_catalog", {}))
                     for result in discovery_results:
                         assert result.is_error is True
                         assert result.structured_content["error"]["code"] == (
@@ -96,7 +96,7 @@ def test_http_discovery_reports_real_pool_pressure_and_recovers(
                         )
                         assert result.structured_content["error"]["retryable"] is True
                         assert result.structured_content["error"]["retry_after_ms"] == 2000
-                    for path in ("/api/data", "/api/alpha/catalog", "/api/research-folders"):
+                    for path in ("/api/data", "/api/catalog/entries", "/api/research-folders"):
                         response = await http.get(path)
                         assert response.status_code == 503, (path, response.text)
                         assert "pool" not in response.text.lower()

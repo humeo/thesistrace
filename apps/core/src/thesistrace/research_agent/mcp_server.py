@@ -61,7 +61,7 @@ RESEARCH_AGENT_MAX_CONCURRENT_CALLS = 4
 RESEARCH_AGENT_TOOL_OUTCOME_META_KEY = "thesistrace/tool-outcome"
 RESEARCH_AGENT_INSTRUCTIONS = (
     "QAgentis performs researcher-owned research and simulated Daily Tracking. "
-    "For new research, use available get_research_context/get_alpha_catalog information, "
+    "For new research, use available get_research_context/lookup_catalog information, "
     "read get_authoring_reference for unfamiliar Formula syntax or Python SDK members, "
     "then diagnose_research_spec before submit_research_run or submit_research_batch. "
     f"{' '.join(EXECUTION_RECOMMENDATIONS)} "

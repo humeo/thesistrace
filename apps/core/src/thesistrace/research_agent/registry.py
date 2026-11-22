@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
@@ -12,9 +11,6 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from thesistrace.alpha_language.models import (
-    AlphaAuthoringCatalog,
-    AlphaBuiltinCatalogEntry,
-    AlphaFieldCatalogEntry,
     FormulaContext,
     FormulaDiagnostics,
 )
@@ -49,16 +45,12 @@ from thesistrace.daily_track.quota import TrackingSelectionError
 from thesistrace.data.models import DataOverview
 from thesistrace.data.overview import DatasetOverviewTemporarilyUnavailable
 from thesistrace.research_agent.models import (
-    AlphaCatalogIdentifiers,
-    AlphaCatalogKind,
-    AlphaCatalogView,
     CancelExperimentInput,
     CancelResearchBatchInput,
     CancelResearchBatchOutcome,
     DiagnoseAlphaFormulaInput,
     DiagnoseResearchSpecInput,
     FormulaSource,
-    GetAlphaCatalogInput,
     GetDailyTrackInput,
     GetResearchBatchInput,
     GetResearchContextInput,
@@ -99,6 +91,12 @@ from thesistrace.research_agent.result_pages import (
 )
 from thesistrace.research_agent.safe_context import safe_tool_call_context
 from thesistrace.research_agent.validation import input_issues
+from thesistrace.research_authoring.catalog import (
+    CatalogLookupError,
+    CatalogPage,
+    CatalogQuery,
+    ResearchCatalog,
+)
 from thesistrace.research_authoring.models import ResearchAuthoringConstraints
 from thesistrace.research_authoring.reference_models import (
     AuthoringGuide,
@@ -162,13 +160,6 @@ class ResearchFolderReader(Protocol):
 
 
 class AlphaAuthoringLanguage(Protocol):
-    def catalog(
-        self,
-        *,
-        available_field_ids: frozenset[str] | None = None,
-        generation_manifest_sha256: str | None = None,
-    ) -> AlphaAuthoringCatalog: ...
-
     def diagnose(
         self, source: str, *, context: FormulaContext = "signal",
     ) -> FormulaDiagnostics: ...
@@ -305,6 +296,7 @@ class DailyTrackReader(Protocol):
 
 @dataclass(frozen=True)
 class ResearchAgentModules:
+    catalog: ResearchCatalog
     pagination: ResearchAgentPagination
     data_overview: DataOverviewReader
     research_folders: ResearchFolderReader
@@ -326,12 +318,12 @@ class ResearchAgentCapability:
     handler: Callable[..., BaseModel]
 
     def input_schema(self) -> dict[str, object]:
-        if self.name == "cancel_experiment":
+        if self.name in {"cancel_experiment", "lookup_catalog"}:
             return tool_schema(self.name, "inputSchema")
         return deepcopy(_model_schema(self.input_model))
 
     def output_schema(self) -> dict[str, object]:
-        if self.name == "cancel_experiment":
+        if self.name in {"cancel_experiment", "lookup_catalog"}:
             return tool_schema(self.name, "outputSchema")
         schema = deepcopy(_model_schema(self.output_model | ErrorResponse))  # type: ignore[operator]
         schema["$defs"].update(standalone_schema({"$ref": "#/$defs/ErrorResponse"})["$defs"])
@@ -412,7 +404,7 @@ RESEARCH_AGENT_TOOL_NAMES = frozenset(
     {
         "get_research_context",
         "get_authoring_reference",
-        "get_alpha_catalog",
+        "lookup_catalog",
         "diagnose_alpha_formula",
         "diagnose_research_spec",
         "list_research_runs",
@@ -460,7 +452,7 @@ class ResearchAgentCapabilityRegistry:
                     "Start here when creating or editing research. Read current data readiness, "
                     "authoring constraints, a documentation guide and one folder page. "
                     "Read get_authoring_reference for complete formula syntax and Python SDK "
-                    "semantics; use get_alpha_catalog for available fields and functions. "
+                    "semantics; use lookup_catalog for available fields and functions. "
                     "Constraints include executable Direct/Framework templates. Diagnose the "
                     "complete configuration with diagnose_research_spec before submitting. "
                     "Follow folders.next_cursor with folder_cursor; "
@@ -482,7 +474,7 @@ class ResearchAgentCapabilityRegistry:
                     "for its full signature, parameters, behavior, object fields and examples. "
                     "Unknown symbols return found=false with the index, never guessed APIs. "
                     "Read relevant entries before writing unfamiliar formulas or Python. "
-                    "Use get_alpha_catalog for currently available fields/functions, then "
+                    "Use lookup_catalog for currently available fields/functions, then "
                     "diagnose_research_spec for the complete configuration."
                 ),
                 required_scope=ResearchAgentScope.RESEARCH_READ,
@@ -492,22 +484,16 @@ class ResearchAgentCapabilityRegistry:
                 handler=self.get_authoring_reference,
             ),
             ResearchAgentCapability(
-                name="get_alpha_catalog",
+                name="lookup_catalog",
                 description=(
-                    "Find available Alpha fields and functions before writing a formula or "
-                    "requesting Python history. Set kind=fields or functions to browse separately; "
-                    "query searches identifiers, field IDs and descriptions by case-insensitive "
-                    "substring. identifiers selects exact names; filters intersect. Fields precede "
-                    "functions in identifier order. The combined limit defaults to 20, at most 50. "
-                    "Follow next_cursor with cursor and unchanged filters. Use field.identifier "
-                    "in formulas and field.field_id in Data.history. Read get_authoring_reference "
-                    "for formula syntax and Python SDK semantics."
+                    "Search versioned fields, operators, rules and metrics by q or fetch their "
+                    "definitions by ids. Select a published data_ref to see field coverage."
                 ),
                 required_scope=ResearchAgentScope.RESEARCH_READ,
-                input_model=GetAlphaCatalogInput,
-                output_model=AlphaCatalogView,
+                input_model=CatalogQuery,
+                output_model=CatalogPage,
                 annotations=READ_ONLY_TOOL_ANNOTATIONS,
-                handler=self.get_alpha_catalog,
+                handler=self.lookup_catalog,
             ),
             ResearchAgentCapability(
                 name="diagnose_alpha_formula",
@@ -933,6 +919,7 @@ class ResearchAgentCapabilityRegistry:
     ) -> ResearchAgentToolError:
         messages = {
             ResearchAgentErrorCode.INVALID_INPUT: "Tool input is invalid",
+            ResearchAgentErrorCode.DATA_REF_UNAVAILABLE: "Requested dataset is unavailable",
             ResearchAgentErrorCode.FORBIDDEN: "Tool authority is insufficient",
             ResearchAgentErrorCode.NOT_FOUND: "Requested resource was not found",
             ResearchAgentErrorCode.STATE_CONFLICT: "Resource state does not allow this operation",
@@ -1001,69 +988,18 @@ class ResearchAgentCapabilityRegistry:
         request = AuthoringReferenceQuery(topic=topic, symbol=symbol)
         return self._modules.research_authoring.reference(request.topic, request.symbol)
 
-    def get_alpha_catalog(
-        self,
-        identifiers: AlphaCatalogIdentifiers | None = None,
-        cursor: str | None = None,
-        limit: int = 20,
-        kind: AlphaCatalogKind = "all",
-        query: str | None = None,
-    ) -> AlphaCatalogView:
+    def lookup_catalog(self, **arguments: object) -> CatalogPage:
         self._require(ResearchAgentScope.RESEARCH_READ)
-        request = GetAlphaCatalogInput(
-            identifiers=identifiers, kind=kind, query=query, cursor=cursor, limit=limit,
-        )
         try:
-            overview = self._modules.data_overview.overview()
-        except DatasetOverviewTemporarilyUnavailable as error:
-            raise _temporarily_unavailable() from error
-        catalog = self._modules.alpha_language.catalog(
-            available_field_ids=frozenset(overview.available_field_ids),
-            generation_manifest_sha256=overview.generation_manifest_sha256,
-        )
-        entries = [
-            *sorted(catalog.fields, key=lambda item: item.identifier),
-            *sorted(catalog.builtins, key=lambda item: item.identifier),
-        ]
-        known = {item.identifier for item in entries}
-        requested = None if request.identifiers is None else set(request.identifiers)
-        selected = [
-            item for item in entries
-            if (requested is None or item.identifier in requested)
-            and (request.kind == "all"
-                 or (request.kind == "fields" and isinstance(item, AlphaFieldCatalogEntry))
-                 or (request.kind == "functions" and isinstance(item, AlphaBuiltinCatalogEntry)))
-            and (request.query is None or request.query in " ".join(
-                value for value in item.model_dump().values() if isinstance(value, str)
-            ).casefold())
-        ]
-        unknown = [] if requested is None else sorted(requested - known)
-        try:
-            return self._modules.pagination.page(
-                selected,
-                identity=str(self._authority.researcher_id),
-                query={
-                    "tool": "get_alpha_catalog",
-                    "identifiers": None if requested is None else sorted(requested),
-                    "kind": request.kind,
-                    "query": request.query,
-                    "catalog": hashlib.sha256(
-                        catalog.model_dump_json().encode("utf-8")
-                    ).hexdigest(),
-                },
-                cursor=request.cursor,
-                limit=request.limit,
-                build=lambda kept, next_cursor: AlphaCatalogView(
-                    generation_manifest_sha256=catalog.generation_manifest_sha256,
-                    fields=[item for item in kept if isinstance(item, AlphaFieldCatalogEntry)],
-                    builtins=[item for item in kept if isinstance(item, AlphaBuiltinCatalogEntry)],
-                    industries=list(catalog.industries),
-                    unknown_identifiers=unknown,
-                    next_cursor=next_cursor,
-                ),
+            return self._modules.catalog.lookup(
+                self._authority.researcher_id, CatalogQuery.model_validate(arguments),
             )
-        except InvalidPageCursor as error:
-            raise ResearchAgentExpectedFailure(ResearchAgentErrorCode.INVALID_INPUT) from error
+        except CatalogLookupError as error:
+            code = ResearchAgentErrorCode(error.code)
+            temporary = code == ResearchAgentErrorCode.TEMPORARILY_UNAVAILABLE
+            raise ResearchAgentExpectedFailure(
+                code, retryable=temporary, retry_after_seconds=2 if temporary else None,
+            ) from error
 
     def diagnose_alpha_formula(
         self, source: FormulaSource, context: FormulaContext = "signal",
@@ -1358,7 +1294,11 @@ class ResearchAgentCapabilityRegistry:
                 ResearchRunCancelCommand(request_id=request_id),
             )
         except ResearchRunCancelConflict as error:
-            raise ResearchAgentExpectedFailure(ResearchAgentErrorCode(error.code)) from error
+            code = ResearchAgentErrorCode(error.code)
+            temporary = code == ResearchAgentErrorCode.TEMPORARILY_UNAVAILABLE
+            raise ResearchAgentExpectedFailure(
+                code, retryable=temporary, retry_after_seconds=2 if temporary else None,
+            ) from error
         except ResearchRunTemporarilyUnavailable as error:
             raise _temporarily_unavailable() from error
         if outcome is None:

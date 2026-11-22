@@ -1,7 +1,11 @@
 """Complete-record business pages; callers own ordering and authenticated cursors."""
 
+import hashlib
+import json
+from base64 import urlsafe_b64encode
 from collections.abc import Callable
 
+from cryptography.fernet import Fernet, InvalidToken
 from pydantic import BaseModel
 
 BUSINESS_PAGE_BYTES = 32 * 1024
@@ -27,3 +31,67 @@ def fit_page[Record, Page: BaseModel](
         if len(page.model_dump_json().encode("utf-8")) <= byte_budget:
             return page
     raise PageCapacityError("Business page exceeds its declared record or metadata limit")
+
+
+class InvalidPageCursor(ValueError):
+    pass
+
+
+class CollectionPagination:
+    def __init__(self, secret: bytes) -> None:
+        self._cipher = Fernet(urlsafe_b64encode(secret))
+
+    def page[Item: BaseModel, Page: BaseModel](
+        self,
+        items: list[Item],
+        *,
+        identity: str,
+        query: dict[str, object],
+        cursor: str | None,
+        limit: int,
+        build: Callable[[list[Item], str | None], Page],
+        byte_budget: int = BUSINESS_PAGE_BYTES,
+    ) -> Page:
+        if isinstance(limit, bool) or not 1 <= limit <= 100:
+            raise ValueError("Page limit must be between 1 and 100")
+        # A changed record/order invalidates the cursor instead of silently skipping data.
+        scope = hashlib.sha256(
+            json.dumps(
+                {
+                    "identity": identity,
+                    "query": query,
+                    "records": [item.model_dump(mode="json") for item in items],
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()
+        offset = 0
+        if cursor is not None:
+            try:
+                payload = json.loads(self._cipher.decrypt(cursor.encode("ascii")))
+                if not isinstance(payload, dict) or set(payload) != {"scope", "after"}:
+                    raise ValueError
+                offset = payload["after"]
+                if (
+                    payload["scope"] != scope
+                    or type(offset) is not int
+                    or not 0 < offset < len(items)
+                ):
+                    raise ValueError
+            except (InvalidToken, ValueError, UnicodeError, TypeError) as error:
+                raise InvalidPageCursor("Page cursor is invalid for this query") from error
+
+        def render(kept: list[Item]) -> Page:
+            after = offset + len(kept)
+            next_cursor = None
+            if after < len(items):
+                next_cursor = self._cipher.encrypt(
+                    json.dumps({"scope": scope, "after": after}, separators=(",", ":")).encode(
+                        "utf-8"
+                    )
+                ).decode("ascii")
+            return build(kept, next_cursor)
+
+        return fit_page(items[offset : offset + limit], render, byte_budget=byte_budget)

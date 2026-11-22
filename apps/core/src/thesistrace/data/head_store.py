@@ -70,6 +70,27 @@ class MountedDatasetHeadStore:
             return None
         return _pointer_from_manifest(_parse_head(content))
 
+    def published_pointer(self, manifest_sha256: str) -> DatasetHeadPointer | None:
+        """Return a genuine Head for this generation, never an unpublished candidate."""
+        _require_sha256(manifest_sha256)
+        current = self.current_pointer()
+        if current is not None and current.generation_manifest_sha256 == manifest_sha256:
+            return current
+        root_fd = self._open_root()
+        try:
+            with _head_history(root_fd, create=False) as history_fd:
+                content = _read_optional_entry(history_fd, manifest_sha256)
+        except FileNotFoundError:
+            return None
+        finally:
+            os.close(root_fd)
+        if content is None:
+            return None
+        prior = _pointer_from_manifest(_parse_head(content))
+        if prior.generation_manifest_sha256 != manifest_sha256:
+            raise DatasetHeadError("Published Head reference is inconsistent")
+        return prior
+
     def resolve_descriptor(self, pointer: DatasetHeadPointer) -> MountedFamilyGenerationDescriptor:
         try:
             generation = self._generations.inspect_root(pointer.generation_manifest_sha256)
@@ -163,6 +184,11 @@ class MountedDatasetHeadStore:
                 ),
             )
             content = _head_bytes(candidate_head)
+            # Only an already visible Head may enter history. A crash before the
+            # swap can duplicate the current pointer, never publish its candidate.
+            if current is not None and current_identity != generation.manifest_sha256:
+                with _head_history(root_fd, create=True) as history_fd:
+                    _replace_entry(history_fd, current_identity, current_content)
             _replace_entry(root_fd, _HEAD_NAME, content)
             return candidate_head
         except DatasetHeadError:
@@ -333,6 +359,23 @@ def _read_optional_entry(root_fd: int, name: str) -> bytes | None:
         return bytes(content)
     except OSError as error:
         raise DatasetHeadError("Dataset Head manifest could not be read") from error
+    finally:
+        os.close(descriptor)
+
+
+@contextmanager
+def _head_history(root_fd: int, *, create: bool) -> Iterator[int]:
+    name = "published-heads"
+    if create:
+        try:
+            os.mkdir(name, mode=0o700, dir_fd=root_fd)
+            os.fsync(root_fd)
+        except FileExistsError:
+            pass
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor = os.open(name, flags, dir_fd=root_fd)
+    try:
+        yield descriptor
     finally:
         os.close(descriptor)
 

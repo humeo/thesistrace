@@ -338,12 +338,12 @@ async def _exercise_http_contract(
             first_context = context.structured_content
 
             catalog = await client.call_tool(
-                "get_alpha_catalog",
-                {"identifiers": ["close", "ts_mean", "unknown_identifier"]},
+                "lookup_catalog",
+                {"ids": ["close", "ts_mean", "unknown_identifier"]},
             )
             assert catalog.is_error is False
-            validate(catalog.structured_content, tools_by_name["get_alpha_catalog"].output_schema)
-            assert catalog.structured_content["unknown_identifiers"] == ["unknown_identifier"]
+            validate(catalog.structured_content, tools_by_name["lookup_catalog"].output_schema)
+            assert [i["id"] for i in catalog.structured_content["items"]] == ["close", "ts_mean"]
 
             diagnostic = await client.call_tool(
                 "diagnose_alpha_formula",
@@ -1942,7 +1942,7 @@ async def _exercise_allowlist_intersection(app, token: str) -> None:
         async with _mcp_client(app, token) as client:
             discovered = await client.list_tools()
             assert [tool.name for tool in discovered.tools] == ["get_research_context"]
-            denied = await client.call_tool("get_alpha_catalog", {})
+            denied = await client.call_tool("lookup_catalog", {})
             assert denied.is_error is True
             assert denied.structured_content["error"]["code"] == "FORBIDDEN"
             denied_cancel = await client.call_tool(

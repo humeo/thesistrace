@@ -6,26 +6,20 @@ from thesistrace.data.fields import MARKET_FIELDS, alpha_field_catalog
 from thesistrace.entrypoints.alpha_http import install_alpha_http
 
 
-def _client(*, available_field_ids: frozenset[str] = frozenset(
-    field.field_id for field in MARKET_FIELDS
-)) -> TestClient:
+def _client() -> TestClient:
     app = FastAPI()
-    install_alpha_http(
-        app,
-        catalog_snapshot=lambda _request: alpha_language.catalog(
-            available_field_ids=available_field_ids,
-            generation_manifest_sha256="a" * 64,
-        ),
-    )
+    install_alpha_http(app)
     return TestClient(app)
 
 
-def test_alpha_catalog_is_public_and_contains_no_execution_implementation() -> None:
-    with _client() as client:
-        response = client.get("/api/alpha/catalog")
+def _language_catalog(available_field_ids=frozenset(field.field_id for field in MARKET_FIELDS)):
+    return alpha_language.catalog(
+        available_field_ids=available_field_ids, generation_manifest_sha256="a" * 64,
+    ).model_dump(mode="json")
 
-    assert response.status_code == 200
-    catalog = response.json()
+
+def test_alpha_catalog_contains_no_execution_implementation() -> None:
+    catalog = _language_catalog()
     market_fields = {
         field["identifier"]: field["field_id"]
         for field in catalog["fields"]
@@ -54,10 +48,9 @@ def test_alpha_catalog_is_public_and_contains_no_execution_implementation() -> N
 
 
 def test_alpha_catalog_exposes_financial_fields_and_cross_sectional_rank() -> None:
-    with _client(
-        available_field_ids=frozenset(field.field_id for field in alpha_field_catalog())
-    ) as client:
-        catalog = client.get("/api/alpha/catalog").json()
+    catalog = _language_catalog(
+        frozenset(field.field_id for field in alpha_field_catalog())
+    )
 
     financial = {
         field["identifier"]: field
@@ -242,8 +235,7 @@ def test_alpha_catalog_exposes_financial_fields_and_cross_sectional_rank() -> No
 
 
 def test_alpha_catalog_hides_financial_fields_until_the_current_head_is_ready() -> None:
-    with _client() as client:
-        catalog = client.get("/api/alpha/catalog").json()
+    catalog = _language_catalog()
 
     assert {field["family_id"] for field in catalog["fields"]} == {"equity.eod_price"}
     assert "rank" in {builtin["identifier"] for builtin in catalog["builtins"]}
@@ -342,23 +334,18 @@ def test_expression_diagnostic_context_selects_the_required_root_type() -> None:
         ).status_code == 422
 
 
-def test_alpha_http_catalog_keeps_a_partial_family_partial() -> None:
-    with _client(
-        available_field_ids=frozenset({"financial.balance_sheet.total_assets.latest_reported"})
-    ) as client:
-        catalog = client.get("/api/alpha/catalog").json()
+def test_alpha_language_catalog_keeps_a_partial_family_partial() -> None:
+    catalog = _language_catalog(
+        frozenset({"financial.balance_sheet.total_assets.latest_reported"})
+    )
 
     assert [field["identifier"] for field in catalog["fields"]] == ["assets"]
     assert catalog["generation_manifest_sha256"] == "a" * 64
 
 
-def test_daily_basic_http_catalog_preserves_family_units_and_actual_availability() -> None:
-    with _client(available_field_ids=frozenset(
-        field.field_id for field in alpha_field_catalog()
-    )) as client:
-        result = client.get("/api/alpha/catalog")
-    assert result.status_code == 200
-    daily = {field["identifier"]: field for field in result.json()["fields"]
+def test_daily_basic_language_catalog_preserves_family_units_and_actual_availability() -> None:
+    catalog = _language_catalog(frozenset(field.field_id for field in alpha_field_catalog()))
+    daily = {field["identifier"]: field for field in catalog["fields"]
              if field["family_id"] == "equity.daily_basic"}
     assert set(daily) == {
         "total_mv", "circ_mv", "total_share", "float_share", "free_share",
@@ -369,8 +356,7 @@ def test_daily_basic_http_catalog_preserves_family_units_and_actual_availability
     assert daily["pe"]["unit"] == "multiple"
     assert daily["turnover_rate"]["unit"] == "ratio"
     assert all(field["research_category"] == "market" for field in daily.values())
-    with _client() as client:
-        prices = client.get("/api/alpha/catalog").json()
+    prices = _language_catalog()
     assert not any(field["family_id"] == "equity.daily_basic" for field in prices["fields"])
 
 

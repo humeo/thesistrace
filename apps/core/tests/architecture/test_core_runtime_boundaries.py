@@ -87,6 +87,8 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
     allowed = {
         "_http_body": set(),
         "_memory": set(),
+        "research_contract": set(),
+        "research_errors": set(),
         "_postgres": set(),
         "_paging": set(),
         "benchmark": set(),
@@ -131,6 +133,7 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
             "research_series",
         },
         "research_run": {
+            "research_errors",
             "research_definition",
             "daily_holding_evidence",
             "daily_holding_queries",
@@ -166,6 +169,10 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
             "research_series",
         },
         "research_authoring": {
+            "research_errors",
+            "_paging",
+            "data",
+            "publication",
             "research_definition",
             "alpha_language",
             "research_kernel",
@@ -173,6 +180,8 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
             "research_run",
         },
         "research_agent": {
+            "research_errors",
+            "research_contract",
             "_http_body",
             "_paging",
             "_postgres",
@@ -188,6 +197,7 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
         "fixture": {"data"},
         "adapters": {"benchmark", "data", "fixture", "operational_events"},
         "entrypoints": {
+            "research_errors",
             "_http_body",
             "daily_holding_queries",
             "strategy_event_wire",
@@ -462,7 +472,7 @@ def test_postgres_support_contains_mechanics_but_no_product_sql() -> None:
 def test_http_route_and_action_inventory_is_exactly_the_core_resources() -> None:
     assert _http_routes() == {
         ("get", "/api/billing/usage"),
-        ("get", "/api/alpha/catalog"),
+        ("get", "/api/catalog/entries"),
         ("post", "/api/alpha/diagnostics"),
         ("get", "/api/data"),
         ("get", "/api/operator/data/status"),

@@ -64,20 +64,11 @@ def _tool_error(
     retry_after_seconds: int | None = None,
     trace_id: str,
 ) -> dict[str, object]:
-    return {
-        "code": code,
-        "message": "Tool request could not be completed",
-        "retryable": code == "TEMPORARILY_UNAVAILABLE",
-        "trace_id": trace_id,
-        "retry_after_seconds": retry_after_seconds,
-        "context": {
-            "tool_name": tool_name,
-            "run_id": None,
-            "batch_id": None,
-            "track_id": None,
-            "request_id": None,
-        },
-    }
+    return {"error": {
+        "code": code, "message": "Tool request could not be completed",
+        "retryable": code == "TEMPORARILY_UNAVAILABLE", "trace_id": trace_id,
+        **({"retry_after_ms": retry_after_seconds * 1000} if retry_after_seconds else {}),
+    }}
 
 
 def test_fake_model_authors_submits_polls_and_pages_research_results() -> None:
@@ -98,8 +89,8 @@ def test_fake_model_authors_submits_polls_and_pages_research_results() -> None:
             "get_research_context", {}, research_context_payload()
         ),
         ScriptedExchange(
-            "get_alpha_catalog",
-            {"identifiers": ["close", "ts_mean"]},
+            "lookup_catalog",
+            {"ids": ["close", "ts_mean"]},
             alpha_catalog_payload(),
         ),
         ScriptedExchange(
@@ -186,7 +177,7 @@ def test_fake_model_authors_submits_polls_and_pages_research_results() -> None:
     model = ScriptedFakeModel(
         [
             CallTool("get_research_context", {}),
-            CallTool("get_alpha_catalog", {"identifiers": ["close", "ts_mean"]}),
+            CallTool("lookup_catalog", {"ids": ["close", "ts_mean"]}),
             CallTool("diagnose_alpha_formula", {"source": "unknown_alpha + close"}),
             CallTool("diagnose_alpha_formula", {"source": "close"}),
             CallTool("submit_research_run", factor_command_payload),

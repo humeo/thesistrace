@@ -22,7 +22,7 @@ from psycopg import OperationalError
 from psycopg_pool import PoolTimeout
 from pydantic import ValidationError
 
-from thesistrace.alpha_language import AlphaAuthoringCatalog, FormulaDiagnostics, alpha_language
+from thesistrace.alpha_language import alpha_language
 from thesistrace.daily_track import (
     DAILY_TRACK_RESULT_SECTIONS,
     DailyTrackDetailUnavailable,
@@ -80,6 +80,7 @@ from thesistrace.research_agent.registry import (
     ResearchAgentForbidden,
 )
 from thesistrace.research_authoring import ResearchAuthoringService
+from thesistrace.research_authoring.catalog import ResearchCatalog
 from thesistrace.research_batch.models import (
     FactorEvaluationBatchProgress,
     ResearchBatchAdmissionAccepted,
@@ -299,7 +300,7 @@ def test_sweep_schema_matches_shared_alpha_and_single_mode_constraints():
     "tool,dependency",
     [
         ("get_research_context", "overview"),
-        ("get_alpha_catalog", "overview"),
+        ("lookup_catalog", "catalog"),
         ("get_research_context", "folders"),
     ],
 )
@@ -321,7 +322,10 @@ def test_discovery_reads_report_dependency_unavailability_without_retrying_progr
             yield  # pragma: no cover
 
     database = UnavailableDatabase()
-    registry = _registry(**({
+    from thesistrace.data.admission import DatasetAdmissionService
+
+    registry = _registry(**({"catalog_snapshots": DatasetAdmissionService(database, tmp_path)}
+                            if dependency == "catalog" else {
         "data_overview": DatasetOverviewService(
             database, tmp_path / "data", tmp_path / "benchmark",
         ),
@@ -394,6 +398,11 @@ def test_context_sdk_templates_can_be_validated_and_executed_in_the_real_guest(s
     else:
         assert result.output["allocation"]["instrument_ids"] == ["equity:600001.SH"]
         assert result.output["allocation"]["exposure"] == 1.0
+
+
+class _EmptySnapshots:
+    def current(self):
+        return None
 
 
 class _DataOverviewReader:
@@ -727,14 +736,8 @@ class _ConcurrentDataOverviewReader(_DataOverviewReader):
         return super().overview()
 
 
-class _ExplodingAlphaLanguage:
-    def catalog(
-        self,
-        *,
-        available_field_ids: frozenset[str] | None = None,
-        generation_manifest_sha256: str | None = None,
-    ) -> AlphaAuthoringCatalog:
-        del available_field_ids, generation_manifest_sha256
+class _ExplodingCatalog:
+    def lookup(self, owner, query):
         raise RuntimeError(
             "private-formula-canary private-hypothesis-canary "
             "SELECT private-sql-canary FROM secret_table "
@@ -742,37 +745,16 @@ class _ExplodingAlphaLanguage:
             "observation=private-observation-canary position=private-position-canary"
         )
 
-    def diagnose(self, source: str, *, context="signal") -> FormulaDiagnostics:
-        del source
-        raise RuntimeError("private-formula-canary")
 
-
-class _OversizedAlphaLanguage:
-    def catalog(
-        self,
-        *,
-        available_field_ids: frozenset[str] | None = None,
-        generation_manifest_sha256: str | None = None,
-    ) -> AlphaAuthoringCatalog:
-        catalog = alpha_language.catalog(
-            available_field_ids=available_field_ids,
-            generation_manifest_sha256=generation_manifest_sha256,
+class _OversizedCatalog:
+    def lookup(self, owner, query):
+        page = ResearchCatalog(_EmptySnapshots(), ResearchAgentPagination(b"p" * 32)).lookup(
+            owner, query,
         )
-        first = catalog.fields[0]
-        return AlphaAuthoringCatalog(
-            fields=[
-                first.model_copy(
-                    update={
-                        "description": "wire-response-canary-"
-                        * (RESEARCH_AGENT_MAX_WIRE_RESPONSE_BYTES // 10)
-                    }
-                )
-            ],
-            builtins=[],
-        )
-
-    def diagnose(self, source: str, *, context="signal") -> FormulaDiagnostics:
-        return alpha_language.diagnose(source, context=context)
+        item = page.items[0].model_copy(update={
+            "summary": "wire-response-canary-" * (RESEARCH_AGENT_MAX_WIRE_RESPONSE_BYTES // 10),
+        })
+        return page.model_copy(update={"items": [item]})
 
 
 def _run_summary() -> ResearchRunSummary:
@@ -984,6 +966,8 @@ def _registry(
     *,
     allowed_tools: frozenset[str] | None = None,
     data_overview: _DataOverviewReader | None = None,
+    catalog_snapshots=None,
+    catalog_reader=None,
     selected_alpha_language: AlphaAuthoringLanguage = alpha_language,
     research_folders: _ResearchFolderReader | None = None,
     research_runs: _ResearchRunReader | None = None,
@@ -995,6 +979,8 @@ def _registry(
             researcher_id=TEST_RESEARCHER_ID
         ),
         modules=ResearchAgentModules(
+            catalog=catalog_reader or ResearchCatalog(catalog_snapshots or _EmptySnapshots(),
+                                    ResearchAgentPagination(b"p" * 32)),
             pagination=ResearchAgentPagination(b"p" * 32),
             data_overview=data_overview or _DataOverviewReader(),
             research_folders=research_folders or _ResearchFolderReader(),
@@ -1189,54 +1175,28 @@ def test_mcp_can_discover_and_read_the_public_strategy_sdk_without_repository_ac
     }
 
 
-def test_registry_catalog_filter_is_bounded_sorted_and_reports_unknowns() -> None:
-    catalog = _registry().get_alpha_catalog(identifiers=["ts_mean", "missing_identifier", "close"])
-
-    assert [item.identifier for item in catalog.fields] == ["close"]
-    assert [item.identifier for item in catalog.builtins] == ["ts_mean"]
-    assert catalog.unknown_identifiers == ["missing_identifier"]
-    with pytest.raises(ValidationError):
-        _registry().get_alpha_catalog(identifiers=["close"] * 51)
-
-
-def test_catalog_can_discover_functions_without_paging_through_fields() -> None:
+def test_registry_catalog_filters_and_paginates_one_versioned_collection() -> None:
     registry = _registry()
-    functions = registry.get_alpha_catalog(kind="functions")
-    assert functions.fields == []
-    assert {"rank", "ts_mean", "if_else"} <= {item.identifier for item in functions.builtins}
-    assert functions.next_cursor is None
-
-    field = registry.get_alpha_catalog(kind="fields", query="price.close.adjusted")
-    assert [item.identifier for item in field.fields] == ["close"]
-    assert field.builtins == []
-    function = registry.get_alpha_catalog(kind="functions", query=" TS_MEAN ")
-    assert [item.identifier for item in function.builtins] == ["ts_mean"]
-    assert registry.get_alpha_catalog(query="not-a-real-field").fields == []
-
-    page = registry.get_alpha_catalog(kind="functions", limit=1)
-    assert page.next_cursor is not None
-    with pytest.raises(ResearchAgentExpectedFailure):
-        registry.get_alpha_catalog(kind="fields", limit=1, cursor=page.next_cursor)
-    with pytest.raises(ResearchAgentExpectedFailure):
-        registry.get_alpha_catalog(kind="functions", query="rank", cursor=page.next_cursor)
-    with pytest.raises(ValidationError):
-        registry.get_alpha_catalog(query="   ")
-
-
-def test_registry_catalog_paginates_fields_and_builtins_as_one_collection() -> None:
-    registry = _registry()
-    names = ["close", "rank", "ts_mean"]
-    first = registry.get_alpha_catalog(identifiers=names, limit=2)
-    assert [item.identifier for item in [*first.fields, *first.builtins]] == ["close", "rank"]
-    assert first.next_cursor is not None
-    second = registry.get_alpha_catalog(identifiers=names, limit=2, cursor=first.next_cursor)
-    assert [item.identifier for item in [*second.fields, *second.builtins]] == ["ts_mean"]
+    names = ["close", "rank", "ts_mean", "missing_identifier"]
+    first = registry.lookup_catalog(ids=names, limit=2)
+    assert [item.id for item in first.items] == ["close", "rank"]
+    assert first.next_cursor
+    second = registry.lookup_catalog(ids=names, limit=2, cursor=first.next_cursor)
+    assert [item.id for item in second.items] == ["ts_mean"]
     assert second.next_cursor is None
-    default = registry.get_alpha_catalog()
-    assert len(default.fields) + len(default.builtins) <= 20
-    assert default.next_cursor is not None
+    assert all(item.detail for item in [*first.items, *second.items])
+    default = registry.lookup_catalog()
+    assert len(default.items) <= 20 and default.next_cursor
+    assert all(item.detail is None for item in default.items)
+    assert [item.id for item in registry.lookup_catalog(kinds=["operator"], q=" TS_MEAN ").items
+            ] == ["ts_mean"]
+    assert registry.lookup_catalog(kinds=["field"], q="not-a-real-field").items == []
     with pytest.raises(ResearchAgentExpectedFailure):
-        registry.get_alpha_catalog(identifiers=["close"], cursor=first.next_cursor)
+        registry.lookup_catalog(ids=["close"], cursor=first.next_cursor)
+    with pytest.raises(ValidationError):
+        registry.lookup_catalog(ids=names, q="close")
+    with pytest.raises(ValidationError):
+        registry.lookup_catalog(ids=["close"] * 51)
 
 
 def test_registry_context_paginates_folders_and_invalidates_changed_collections() -> None:
@@ -1305,7 +1265,7 @@ def test_registry_intersects_deployment_allowlist_and_rechecks_it_on_invocation(
         "get_research_context"
     ]
     denied = registry.invoke(
-        "get_alpha_catalog",
+        "lookup_catalog",
         {},
         trace_id="trace_allowlist",
     )
@@ -2179,7 +2139,7 @@ def test_inventory_scopes_descriptions_annotations_and_schemas_are_exact() -> No
     assert RESEARCH_AGENT_TOOL_NAMES == {
         "get_research_context",
         "get_authoring_reference",
-        "get_alpha_catalog",
+        "lookup_catalog",
         "diagnose_alpha_formula",
         "diagnose_research_spec",
         "list_research_runs",
@@ -2202,9 +2162,9 @@ def test_inventory_scopes_descriptions_annotations_and_schemas_are_exact() -> No
     canonical = _canonical_contract()
 
     assert sha256(canonical).hexdigest() == (
-        "956ac12e4cb11e3a90c9de41e654f02747d5fd45f101edc2383d8574cb4eec32"
+        "a68a6bc6b7af5b7e96edcdc60f6d66e6399c2cc2854ee18063b0055b644c2559"
     )
-    assert len(canonical) == 381581
+    assert len(canonical) == 383714
 
 
 def test_v1_ingress_limits_are_fixed_and_cover_the_maximum_valid_batch() -> None:
@@ -2738,7 +2698,7 @@ async def _exercise_in_memory_protocol() -> None:
         assert set(tools) == {
             "get_research_context",
             "get_authoring_reference",
-            "get_alpha_catalog",
+            "lookup_catalog",
             "diagnose_alpha_formula",
             "diagnose_research_spec",
             "list_research_runs",
@@ -2768,7 +2728,7 @@ async def _exercise_in_memory_protocol() -> None:
         for tool in tools.values():
             assert tool.output_schema is not None
             assert tool.output_schema["type"] == "object"
-            assert len(tool.output_schema["anyOf"]) == 2
+            assert len(tool.output_schema.get("oneOf", tool.output_schema.get("anyOf", []))) == 2
             error_definition = tool.output_schema["$defs"]["ErrorResponse"]
             assert error_definition["required"] == ["error"]
             assert tool.annotations is not None
@@ -2845,15 +2805,19 @@ async def _exercise_in_memory_protocol() -> None:
                     assert definition["additionalProperties"] is False
             else:
                 assert tool.annotations.read_only_hint is True
-                assert tool.input_schema["additionalProperties"] is False
+                schema = tool.input_schema
+                root = schema
+                if "$ref" in schema:
+                    root = schema["$defs"][schema["$ref"].split("/")[-1]]
+                assert root["additionalProperties"] is False
         assert set(tools["get_research_context"].input_schema["properties"]) == {
             "folder_cursor",
             "folder_limit",
         }
         assert (
-            tools["get_alpha_catalog"].input_schema["properties"]["identifiers"]["anyOf"][0][
-                "maxItems"
-            ]
+            tools["lookup_catalog"].input_schema["$defs"]["LookupCatalogInput"]["properties"][
+                "ids"
+            ]["maxItems"]
             == 50
         )
         assert (
@@ -2998,12 +2962,12 @@ async def _exercise_in_memory_protocol() -> None:
         )
 
         catalog = await client.call_tool(
-            "get_alpha_catalog",
-            {"identifiers": ["ts_mean", "unknown_identifier", "close"]},
+            "lookup_catalog",
+            {"ids": ["ts_mean", "unknown_identifier", "close"]},
         )
         assert catalog.is_error is False
-        validate(catalog.structured_content, tools["get_alpha_catalog"].output_schema)
-        assert catalog.structured_content["unknown_identifiers"] == ["unknown_identifier"]
+        validate(catalog.structured_content, tools["lookup_catalog"].output_schema)
+        assert [i["id"] for i in catalog.structured_content["items"]] == ["close", "ts_mean"]
         assert isinstance(catalog.content[0], TextContent)
         assert json.loads(catalog.content[0].text) == catalog.structured_content
         assert catalog.meta is not None
@@ -3023,13 +2987,13 @@ async def _exercise_in_memory_protocol() -> None:
         assert invalid.structured_content["valid"] is False
 
         malformed = await client.call_tool(
-            "get_alpha_catalog",
-            {"identifiers": ["close"] * 51},
+            "lookup_catalog",
+            {"ids": ["close"] * 51},
         )
         assert malformed.is_error is True
         validate(
             malformed.structured_content,
-            tools["get_alpha_catalog"].output_schema,
+            tools["lookup_catalog"].output_schema,
         )
         extra = await client.call_tool(
             "get_research_context",
@@ -3199,10 +3163,10 @@ async def _exercise_destructive_cancel_protocol() -> None:
 
 
 async def _exercise_sanitized_failure() -> None:
-    registry = _registry(selected_alpha_language=_ExplodingAlphaLanguage())
+    registry = _registry(catalog_reader=_ExplodingCatalog())
     events: list[OperationalEvent] = []
     async with Client(_server(registry, events=events)) as client:
-        result = await client.call_tool("get_alpha_catalog", {})
+        result = await client.call_tool("lookup_catalog", {})
 
     assert result.is_error is True
     assert len(result.content) == 1
@@ -3217,7 +3181,7 @@ async def _exercise_sanitized_failure() -> None:
         "retryable": False,
         "trace_id": "trace_test_0",
     }}
-    assert events[0].context["tool_name"] == "get_alpha_catalog"
+    assert events[0].context["tool_name"] == "lookup_catalog"
     assert events[0].context["failure_code"] == "INTERNAL"
     assert events[0].context["trace_id"] == "trace_test_0"
     serialized_diagnostics = str(result.model_dump()) + str(events[0].context)
@@ -3396,8 +3360,8 @@ async def _exercise_transport_business_outcomes() -> None:
         (
             "INTERNAL",
             lambda: (
-                _registry(selected_alpha_language=_ExplodingAlphaLanguage()),
-                "get_alpha_catalog",
+                _registry(catalog_reader=_ExplodingCatalog()),
+                "lookup_catalog",
                 {},
             ),
         ),
@@ -3535,11 +3499,11 @@ async def _exercise_wire_response_ceiling() -> None:
     events: list[OperationalEvent] = []
     async with Client(
         _server(
-            _registry(selected_alpha_language=_OversizedAlphaLanguage()),
+            _registry(catalog_reader=_OversizedCatalog()),
             events=events,
         )
     ) as client:
-        result = await client.call_tool("get_alpha_catalog", {})
+        result = await client.call_tool("lookup_catalog", {})
 
     assert result.is_error is True
     assert result.structured_content["error"]["code"] == "EXECUTION_FAILED"
@@ -3814,8 +3778,8 @@ def _server(
 
 def test_registry_conditional_signal_diagnostics_and_catalog() -> None:
     registry = _registry()
-    catalog = registry.get_alpha_catalog(identifiers=["if_else"])
-    assert [item.identifier for item in catalog.builtins] == ["if_else"]
+    catalog = registry.lookup_catalog(ids=["if_else"])
+    assert [item.id for item in catalog.items] == ["if_else"]
     for source, valid in (
         ("if_else(close > open or close == 0, close, open)", True),
         ("if_else(close, close, open)", False),
@@ -3828,10 +3792,8 @@ def test_registry_conditional_signal_diagnostics_and_catalog() -> None:
 
 def test_registry_common_inputs_share_formal_industry_choices_and_diagnostics():
     registry = _registry()
-    catalog = registry.get_alpha_catalog(identifiers=["industry_return", "universe_return"])
-    assert catalog.industries == alpha_language.catalog().industries
-    assert len(catalog.industries) == 31
-    assert {item.identifier for item in catalog.builtins} == {"industry_return", "universe_return"}
+    catalog = registry.lookup_catalog(ids=["industry_return", "universe_return"])
+    assert {item.id for item in catalog.items} == {"industry_return", "universe_return"}
     for source, valid in (
         ("close * industry_return(801010)", True),
         ("close * industry_return(801020)", False),

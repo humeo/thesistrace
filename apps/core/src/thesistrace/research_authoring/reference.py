@@ -54,7 +54,7 @@ AUTHORING_GUIDE = AuthoringGuide(
     steps=(
         "Read get_research_context for current data coverage, readiness and research folders.",
         "Read get_authoring_reference for the relevant workflow, formula syntax or Python SDK. "
-        "Browse get_alpha_catalog(kind='fields' or 'functions', query=...) for available inputs.",
+        "Browse lookup_catalog(kinds=['field'] or ['operator'], q=...) for available inputs.",
         *EXECUTION_RECOMMENDATIONS,
         "Write the complete ResearchSpec using current schemas. Diagnose formulas with "
         "diagnose_alpha_formula and the complete configuration with diagnose_research_spec; "
@@ -285,8 +285,8 @@ def _formula_entries(constraints: ResearchAuthoringConstraints):
                 "numeric operands; and/or/not require boolean operands. Scalars and common "
                 "series can broadcast into instrument series; exposure cannot use that result.",
                 "Missing or non-finite inputs can produce missing values, not implicit zero. "
-                "Read each function's missing_value_behavior and numeric_behavior from "
-                "get_alpha_catalog. Rolling windows require their declared observations.",
+                "Read each function's missing_rule and returns from "
+                "lookup_catalog. Rolling windows require their declared observations.",
             ),
             examples=(AuthoringExample(title="Common daily exposure", language="formula",
                                        context="exposure",
@@ -296,15 +296,12 @@ def _formula_entries(constraints: ResearchAuthoringConstraints):
             symbol="fields_and_functions",
             description="Discover data and functions from the live catalog.",
             notes=(
-                "get_alpha_catalog(kind='fields', query=...) searches currently available fields. "
-                "Each entry includes identifier, canonical field_id, unit, provenance, temporal "
-                "availability and missingness. Formulae use identifier, not field_id.",
-                "get_alpha_catalog(kind='functions') browses mathematical functions separately "
-                "from fields. Each entry has parameters, types, bounds, result semantics and "
-                "examples. Use identifiers for exact lookup; combine query/kind as filters.",
-                "The catalog is pinned to its reported generation manifest. Follow next_cursor "
-                "with unchanged filters. Available financial fields depend on current published "
-                "data; language support alone does not prove data readiness.",
+                "Search fields with lookup_catalog(kinds=['field'], q=...). Use ids to open "
+                "definitions, including units, timing, missing values and snapshot coverage. "
+                "Formulae use the entry ID. Field summaries identify the canonical data ID.",
+                "Use kinds=['operator'] to browse functions. Fetch their ids to inspect "
+                "signatures, result types, lookback and missing-value rules.",
+                "Pass the same catalog_ref, data_ref and filters for stable subsequent pages.",
             ),
         ),
     )

@@ -94,7 +94,7 @@ from thesistrace.research_agent import (
     ResearchAgentProductionSettings,
     create_research_agent_http_transport,
 )
-from thesistrace.research_agent.pagination import ResearchAgentPagination
+from thesistrace.research_authoring.catalog import CatalogLookupError, CatalogPage, CatalogQuery
 from thesistrace.research_authoring.reference_models import (
     AuthoringReference,
     AuthoringReferenceQuery,
@@ -361,7 +361,8 @@ def create_app(
                     yield
                 else:
                     app.state.research_agent_modules = ResearchAgentModules(
-                        pagination=ResearchAgentPagination.from_database(runtime.database),
+                        catalog=runtime.catalog,
+                        pagination=runtime.pagination,
                         data_overview=runtime.data_overview,
                         research_folders=runtime.research_folders,
                         alpha_language=alpha_language,
@@ -518,6 +519,12 @@ def create_app(
         request: Request,
         error: RequestValidationError,
     ):
+        if request.url.path == "/api/catalog/entries":
+            part = error.errors()[0]["loc"][1:]
+            path = json_pointer([key if key in CatalogQuery.model_fields else "*" for key in part])
+            return JSONResponse(status_code=422, content=ErrorResponse.from_code(
+                "INVALID_INPUT", "Catalog query is invalid", path=path,
+            ).model_dump(mode="json"))
         if request.url.path.startswith("/api/experiments/"):
             first = error.errors()[0]
             location = tuple(first["loc"][1:])
@@ -556,14 +563,21 @@ def create_app(
             content={"detail": "Research discovery is unavailable"},
         )
 
-    def catalog_snapshot(request: Request) -> AlphaAuthoringCatalog:
-        overview = _data_overview(request).overview()
-        return alpha_language.catalog(
-            available_field_ids=frozenset(overview.available_field_ids),
-            generation_manifest_sha256=overview.generation_manifest_sha256,
-        )
+    @app.get("/api/catalog/entries", response_model=CatalogPage,
+             responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 503)})
+    def lookup_catalog(request: Request, query: Annotated[CatalogQuery, Query()]):
+        try:
+            return _runtime(request).catalog.lookup(_researcher_id(request), query)
+        except CatalogLookupError as error:
+            status_code = {"INVALID_INPUT": 422, "NOT_FOUND": 404, "DATA_REF_UNAVAILABLE": 409,
+                           "TEMPORARILY_UNAVAILABLE": 503}
+            payload = ErrorResponse.from_code(
+                error.code, str(error),
+                retry_after_ms=2000 if status_code[error.code] == 503 else None,
+            )
+            return JSONResponse(status_code=status_code[error.code], content=payload.model_dump())
 
-    install_alpha_http(app, catalog_snapshot=catalog_snapshot)
+    install_alpha_http(app)
 
     @app.get("/api/research/authoring-reference", response_model=AuthoringReference)
     def get_authoring_reference(

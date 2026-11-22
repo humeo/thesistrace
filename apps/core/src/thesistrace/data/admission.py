@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, field
+from datetime import date, timedelta
 from pathlib import Path
+from re import fullmatch
 
 from thesistrace._postgres import PostgresDatabase
 from thesistrace.data.dependencies import generation_family_coverage
-from thesistrace.data.generation_store import MountedGenerationStore
+from thesistrace.data.financial_disclosures import DISCOVERY_COVERAGE_KINDS
+from thesistrace.data.generation_store import (
+    GenerationStoreError,
+    MountedGenerationAdmission,
+    MountedGenerationStore,
+)
 from thesistrace.data.lifecycle import DatasetLifecycle
 from thesistrace.data.models import DatasetCoverage, FinancialResearchReadiness
 
@@ -34,6 +40,10 @@ class DatasetAdmissionSnapshot:
     universe_member_union_cardinalities: UniverseMemberUnionCardinalities
     financial_research_readiness: FinancialResearchReadiness
     family_coverage: Mapping[str, DatasetCoverage]
+
+    # Frozen family quality belongs to the selected generation, even after a refresh.
+    family_gap_ranges: Mapping[str, tuple[date, date]] = field(default_factory=dict)
+    family_published_through: Mapping[str, date] = field(default_factory=dict)
 
     def research_period(self, start: date, end: date) -> tuple[date, ...]:
         if start > end:
@@ -74,10 +84,36 @@ class DatasetAdmissionService:
 
     def current(self) -> DatasetAdmissionSnapshot | None:
         admission = self._lifecycle.current_admission()
-        if admission is None:
+        return self._snapshot(admission) if admission is not None else None
+
+    def resolve(self, data_ref: str) -> DatasetAdmissionSnapshot | None:
+        """Read a specifically published generation, including a retained former Head."""
+        if not fullmatch(r"[0-9a-f]{64}", data_ref):
             return None
+        if self._lifecycle.published_pointer(data_ref) is None:
+            return None
+        try:
+            admission = self._generations.open_admission(data_ref)
+        except (FileNotFoundError, GenerationStoreError):
+            return None
+        return self._snapshot(admission)
+
+    def _snapshot(self, admission: MountedGenerationAdmission) -> DatasetAdmissionSnapshot:
         sessions = tuple(date.fromisoformat(value) for value in admission.research_calendar)
+        gaps = {}
+        published = {}
+        for family in admission.generation.families:
+            coverage = family.dataset_coverage
+            if coverage["kind"] in DISCOVERY_COVERAGE_KINDS:
+                complete = date.fromisoformat(str(coverage["discovery_complete_through_session"]))
+                published[family.family_id] = complete
+                if coverage["discovery_gap_count"]:
+                    end = date.fromisoformat(str(coverage["discovery_attempted_through_session"]))
+                    if end > complete:
+                        gaps[family.family_id] = (complete + timedelta(days=1), end)
         return DatasetAdmissionSnapshot(
+            family_gap_ranges=gaps,
+            family_published_through=published,
             generation_manifest_sha256=admission.generation.manifest_sha256,
             data_through_session=date.fromisoformat(
                 admission.generation.data_through_session

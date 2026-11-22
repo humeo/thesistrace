@@ -17,8 +17,9 @@ from thesistrace.research_agent import (
     ResearchAgentScope,
     create_research_agent_mcp_server,
 )
-from thesistrace.research_agent.models import AlphaCatalogView, ResearchContext
+from thesistrace.research_agent.models import ResearchContext
 from thesistrace.research_agent.pagination import ResearchAgentPagination
+from thesistrace.research_authoring.catalog import CatalogPage, definitions
 from thesistrace.research_authoring.reference import AUTHORING_GUIDE
 from thesistrace.research_authoring.service import CURRENT_RESEARCH_AUTHORING_CONSTRAINTS
 from thesistrace.research_batch import research_batch_polling_detail
@@ -56,6 +57,7 @@ def trajectory_registry(
             scopes=scopes,
         ),
         modules=ResearchAgentModules(
+            catalog=unused,
             pagination=ResearchAgentPagination(b"p" * 32),
             data_overview=unused,
             research_folders=unused,
@@ -172,14 +174,10 @@ def research_context_payload() -> dict[str, object]:
 
 
 def alpha_catalog_payload() -> dict[str, object]:
-    catalog = alpha_language.catalog()
-    return AlphaCatalogView(
-        industries=[],
-        generation_manifest_sha256="a" * 64,
-        fields=[item for item in catalog.fields if item.identifier == "close"],
-        builtins=[item for item in catalog.builtins if item.identifier == "ts_mean"],
-        unknown_identifiers=[],
-        next_cursor=None,
+    catalog_ref, entries, _ = definitions()
+    return CatalogPage(
+        view="detail", catalog_ref=catalog_ref, data_ref=None, data_source_ref="cn_a_daily",
+        items=[entry for entry in entries if entry.id in {"close", "ts_mean"}], next_cursor=None,
     ).model_dump(mode="json")
 
 

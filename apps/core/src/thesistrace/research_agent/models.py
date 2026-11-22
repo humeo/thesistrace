@@ -4,13 +4,10 @@ from enum import StrEnum
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from thesistrace.alpha_language.language import MAX_FORMULA_LENGTH
 from thesistrace.alpha_language.models import (
-    AlphaBuiltinCatalogEntry,
-    AlphaFieldCatalogEntry,
-    AlphaIndustryCatalogEntry,
     FormulaContext,
 )
 from thesistrace.data.models import DataOverview
@@ -43,6 +40,7 @@ class ResearchAgentScope(StrEnum):
 
 
 class ResearchAgentErrorCode(StrEnum):
+    DATA_REF_UNAVAILABLE = "DATA_REF_UNAVAILABLE"
     INVALID_INPUT = "INVALID_INPUT"
     NOT_FOUND = "NOT_FOUND"
     FORBIDDEN = "FORBIDDEN"
@@ -144,15 +142,6 @@ class ResearchContext(BaseModel):
     authoring_guide: AuthoringGuide
 
 
-AlphaCatalogIdentifier = Annotated[
-    str,
-    Field(strict=True, min_length=1, max_length=100, pattern=r"^[a-z][a-z0-9_]*$"),
-]
-AlphaCatalogIdentifiers = Annotated[
-    list[AlphaCatalogIdentifier],
-    Field(min_length=1, max_length=50),
-]
-type AlphaCatalogKind = Literal["all", "fields", "functions"]
 FormulaSource = Annotated[str, Field(strict=True, max_length=MAX_FORMULA_LENGTH)]
 
 
@@ -161,26 +150,6 @@ class GetResearchContextInput(BaseModel):
 
     folder_cursor: Annotated[str, Field(strict=True, min_length=1, max_length=1024)] | None = None
     folder_limit: Annotated[int, Field(strict=True, ge=1, le=50)] = 20
-
-
-class GetAlphaCatalogInput(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-    identifiers: AlphaCatalogIdentifiers | None = None
-    kind: AlphaCatalogKind = "all"
-    query: Annotated[str, Field(strict=True, min_length=1, max_length=200)] | None = None
-    cursor: Annotated[str, Field(strict=True, min_length=1, max_length=1024)] | None = None
-    limit: Annotated[int, Field(strict=True, ge=1, le=50)] = 20
-
-    @field_validator("query")
-    @classmethod
-    def normalize_query(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        value = value.strip().casefold()
-        if not value:
-            raise ValueError("Catalog query must contain a search term")
-        return value
 
 
 class DiagnoseAlphaFormulaInput(BaseModel):
@@ -194,19 +163,6 @@ class DiagnoseResearchSpecInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     spec: ResearchSpec
-
-
-class AlphaCatalogView(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-    generation_manifest_sha256: Annotated[
-        str, Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
-    ] | None
-    fields: list[AlphaFieldCatalogEntry]
-    builtins: list[AlphaBuiltinCatalogEntry]
-    industries: Annotated[list[AlphaIndustryCatalogEntry], Field(max_length=31)]
-    unknown_identifiers: list[str]
-    next_cursor: str | None
 
 
 ResearchRunId = Annotated[str, Field(strict=True, min_length=1, max_length=200)]

@@ -112,8 +112,8 @@ def test_composite_formula_runs_and_starts_a_daily_track(tmp_path: Path) -> None
 
     with TestClient(create_app(settings)) as client:
         runtime = client.app.state.core_runtime
-        catalog = client.get("/api/alpha/catalog").json()
-        assert "rank" in {item["identifier"] for item in catalog["builtins"]}
+        catalog = client.get("/api/catalog/entries", params={"ids": "rank"}).json()
+        assert "rank" in {item["id"] for item in catalog["items"]}
         accepted = client.post(
             "/api/research-runs",
             json=_run_command(
