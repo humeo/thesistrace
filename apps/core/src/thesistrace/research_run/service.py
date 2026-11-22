@@ -4349,6 +4349,8 @@ def _admitted_input(
         execution_plan = plan_research_chunks(
             calculation_sessions=calculation_sessions,
             factor_labels=research_plan.factor_labels if research_plan else DEFAULT_FACTOR_LABELS,
+            collect_samples=(research_plan is not None
+                             and research_plan.run.get("evidence_level") == "detailed"),
             union_cardinalities=(
                 lambda windows: snapshot.universe_member_union_cardinalities(
                     command.universe, windows,

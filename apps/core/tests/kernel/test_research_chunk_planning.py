@@ -224,3 +224,19 @@ def test_rotating_members_are_counted_across_the_workers_entire_slice():
             factor_labels=FactorLabels(holding_sessions=tuple(range(1, 201))),
             union_cardinalities=rotating,
         )
+
+
+def test_detailed_sample_frame_budget_includes_censored_rows_at_cutoff():
+    from thesistrace.research_kernel.factor_evidence import FactorLabels
+
+    common = dict(
+        calculation_sessions=_sessions(128), research_session_offset=20,
+        formula_work=3, node_count=2, field_count=1, maximum_universe_cardinality=1000,
+        effective_lookback=20, execution_memory_bytes=1536 * 1024**2,
+        factor_labels=FactorLabels(holding_sessions=tuple(range(1, 151))),
+    )
+    assert plan_research_chunks(**common).chunk_session_count == 128
+    with pytest.raises(ResearchChunkCapacityError, match="evidence at cutoff"):
+        plan_research_chunks(**common, collect_samples=True)
+    common["factor_labels"] = FactorLabels(holding_sessions=tuple(range(1, 41)))
+    assert plan_research_chunks(**common, collect_samples=True).chunk_session_count < 128

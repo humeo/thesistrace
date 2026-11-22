@@ -6,7 +6,7 @@ import json
 from bisect import bisect_right
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from itertools import batched
-from tempfile import SpooledTemporaryFile
+from tempfile import SpooledTemporaryFile, TemporaryFile
 from weakref import finalize
 
 from thesistrace.research_kernel.strategy_event_limits import (
@@ -31,7 +31,7 @@ _EVENT_SECTIONS = frozenset(
 )
 
 _ROW_SECTIONS = {"holding_observations", "factor_daily_observations", "factor_samples"}
-_FRAME_SECTIONS = _EVENT_SECTIONS | _ROW_SECTIONS
+_FRAME_SECTIONS = _EVENT_SECTIONS | _ROW_SECTIONS | {"continuation_json"}
 
 
 class EventByteBudgetExceeded(ValueError):
@@ -48,9 +48,16 @@ def _replace_events(message: Mapping, key: str, value: object) -> dict:
         name: item
         for name, item in _container(message).items()
         if name not in {"strategy_events", "strategy_event_counts", *_ROW_SECTIONS}
+        and not (name == "continuation" and "continuation_json" in value)
     }
     if key == "strategy_events":
         value = dict(value)
+        if "continuation_json" in value:
+            with TemporaryFile(mode="w+t", encoding="utf-8") as stream:
+                for row in value.pop("continuation_json"):
+                    stream.write(row["fragment"])
+                stream.seek(0)
+                container["continuation"] = json.load(stream)
         for section in _ROW_SECTIONS.intersection(value):
             container[section] = value.pop(section)
     container[key] = value
@@ -77,6 +84,16 @@ def _row_bytes(rows: list, section: str) -> int:
     return total
 
 
+def _continuation_fragments(value):
+    with SpooledTemporaryFile(
+        max_size=MAX_EVENT_FRAME_BYTES, mode="w+t", encoding="utf-8",
+    ) as stream:
+        json.dump(value, stream, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+        stream.seek(0)
+        while fragment := stream.read(4096):
+            yield {"fragment": fragment}
+
+
 def strategy_event_messages(message: Mapping) -> Iterator[dict]:
     """Send small row frames followed by the original acknowledgment boundary."""
     container = _container(message)
@@ -89,11 +106,13 @@ def strategy_event_messages(message: Mapping) -> Iterator[dict]:
     events = dict(events)
     for section in sorted(_ROW_SECTIONS.intersection(container)):
         events[section] = container[section]
+    if "continuation" in container:
+        # A long label window may retain more than one wire message of pending scores.
+        events["continuation_json"] = _continuation_fragments(container["continuation"])
     counts = {}
     for section, rows in events.items():
-        if not isinstance(rows, (list, SpoolRows)):
+        if section != "continuation_json" and not isinstance(rows, (list, SpoolRows)):
             raise ValueError("Strategy event rows are invalid")
-        counts[section] = len(rows)
         selected, start, frame_bytes = [], 0, 0
         for row in rows:
             size = _row_bytes([row], section)
@@ -108,6 +127,7 @@ def strategy_event_messages(message: Mapping) -> Iterator[dict]:
                 selected, frame_bytes = [], 0
             selected.append(row)
             frame_bytes += size
+        counts[section] = start + len(selected)
         if selected:
             yield {
                 "status": "strategy_event_frame", "section": section,

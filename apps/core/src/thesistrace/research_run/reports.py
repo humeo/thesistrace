@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 from datetime import date
-from heapq import merge
-from itertools import groupby
+from heapq import merge, nsmallest
+from itertools import chain, groupby
 
 from psycopg import OperationalError
 from psycopg_pool import PoolTimeout
@@ -102,6 +102,14 @@ def _validate_filter(column, predicate):
         raise ResearchOperationError("INVALID_INPUT", "Range boundaries are reversed", path=path)
 
 
+def _overlaps(low, high, predicate):
+    if not isinstance(predicate, dict):
+        return predicate is not None and low <= predicate <= high
+    if "in" in predicate:
+        return any(v is not None and low <= v <= high for v in predicate["in"])
+    return not (predicate.get("lte", high) < low or predicate.get("gte", low) > high)
+
+
 def _matches(row, filters):
     for key, predicate in filters.items():
         value = row[key]
@@ -155,7 +163,9 @@ def _factor_day_rows(observations, table):
                 )
             elif table == "factor_missing_counts":
                 result.extend(
-                    {**coords, "stage": "label", "reason": reason, "count": n}
+                    {**coords, "stage": "label",
+                     "reason": "unmatured" if reason == "right_censored_by_research_period_end"
+                     else reason, "count": n}
                     for reason, n in missing.items()
                 )
             elif table == "factor_quantile_returns":
@@ -229,9 +239,10 @@ class ResearchResults:
         )
         bundle = self._publication.read_selected(ref, frozenset({"research_report"}))
         report = json.loads(bundle.payloads["research_report"].content)
-        sample_ref = f"factor_samples.{result_ref}"
+        sample_ref = None
         for descriptor in report["tables"]:
             if descriptor["name"] == "factor_samples":
+                sample_ref = f"factor_samples.{result_ref}"
                 retention = self._retention.describe(ref)
                 descriptor.update(
                     evidence_ref=sample_ref,
@@ -326,7 +337,7 @@ class ResearchResults:
                 key = [row[name] for name in primary_key]
                 if (after is None or key > after) and _matches(row, filters):
                     projected = DataRow(values={k: row[k] for k in selection})
-                    if name == "factor_daily_stats":
+                    if name == "factor_daily_stats" and sample_ref is not None:
                         projected.evidence_ref = sample_ref
                     chosen.append((key, projected))
                     if len(chosen) == limit:
@@ -344,7 +355,7 @@ class ResearchResults:
         }
 
         def empty(state):
-            return ResultRead({**metadata, "availability": state, "rows": [], "next_cursor": None})
+            return page(lambda after: (), {**metadata, "availability": state})
 
         if table["availability"] != "available":
             return empty(table["availability"])
@@ -357,25 +368,39 @@ class ResearchResults:
             index = json.loads(payload("factor_samples"))
 
             def samples(after):
-                by_horizon = {}
-                for part in index:
-                    horizon = part["first"][2]
-                    if "horizon_sessions" in filters and not _matches(
-                        {"horizon_sessions": horizon},
-                        {"horizon_sessions": filters["horizon_sessions"]},
+                # Keep one bounded Parquet partition and one response page, independent of horizons.
+                size = query.limit + 1
+                selected = []
+
+                def sample_key(row):
+                    return [row[k] for k in primary_key]
+
+                for part in sorted(index, key=lambda p: p["first"]):
+                    first, last = part["first"], part["last"]
+                    if len(selected) == size and first > sample_key(selected[-1]):
+                        break
+                    if after is not None and last <= after:
+                        continue
+                    bounds = {
+                        "session": (first[0], last[0]),
+                        "horizon_sessions": (first[2], first[2]),
+                    }
+                    if first[0] == last[0]:
+                        bounds["asset"] = (first[1], last[1])
+                    if any(
+                        not _overlaps(low, high, filters[col])
+                        for col, (low, high) in bounds.items()
+                        if col in filters
                     ):
                         continue
-                    if after is None or part["last"] > after:
-                        by_horizon.setdefault(horizon, []).append(part)
-
-                def horizon_rows(parts):
-                    for part in sorted(parts, key=lambda p: p["first"]):
-                        yield from read_partition(payload(part["part"]))
-
-                return merge(
-                    *(horizon_rows(parts) for parts in by_horizon.values()),
-                    key=lambda row: [row[k] for k in primary_key],
-                )
+                    rows = read_partition(payload(part["part"]))
+                    matches = (
+                        row
+                        for row in rows
+                        if (after is None or sample_key(row) > after) and _matches(row, filters)
+                    )
+                    selected = nsmallest(size, chain(selected, matches), key=sample_key)
+                return selected
 
             return page(samples, {**metadata, "availability": "available"})
 

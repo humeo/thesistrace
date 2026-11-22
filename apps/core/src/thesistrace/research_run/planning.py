@@ -38,6 +38,7 @@ def plan_research_chunks(
     max_chunk_sessions: int = DEFAULT_MAX_CHUNK_SESSIONS,
     factor_labels: FactorLabels = DEFAULT_FACTOR_LABELS,
     union_cardinalities: Callable[[tuple], tuple[int, ...]] | None = None,
+    collect_samples: bool = False,
 ) -> ResearchExecutionPlan:
     if not calculation_sessions or calculation_sessions != tuple(sorted(calculation_sessions)):
         raise ValueError("Research calculation sessions must be ordered")
@@ -75,6 +76,31 @@ def plan_research_chunks(
                 raise ResearchChunkCapacityError(str(error)) from error
             candidate = max(1, candidate // 2)
             continue
+        if collect_samples:
+            # Every last-chunk signal, including remaining unobservable labels, is emitted.
+            # Frames spool to disk, but their cumulative encoded size is independently bounded.
+            size = capacity.session_count
+            total = len(calculation_sessions)
+            largest_frame_set = 0
+            for start in range(0, total, size):
+                before = max(0, start - research_session_offset)
+                end = min(start + size, total)
+                after = max(0, end - research_session_offset)
+                resolved = 0
+                for horizon in factor_labels.holding_sessions:
+                    lag = factor_labels.entry_offset_sessions + horizon
+                    upper = after if end == total else max(0, after - lag)
+                    resolved += upper - max(0, before - lag)
+                largest_frame_set = max(largest_frame_set, resolved)
+            # Daily aggregate and all its stock rows share the same acknowledgement.
+            encoded = largest_frame_set * (4096 + 384 * maximum_universe_cardinality)
+            if encoded > execution_memory_bytes:
+                if size == 1:
+                    raise ResearchChunkCapacityError(
+                        "Worker capacity cannot receive the detailed factor evidence at cutoff"
+                    )
+                candidate = max(1, size // 2)
+                continue
         if union_cardinalities is None or capacity.session_count == candidate:
             break
         candidate = capacity.session_count

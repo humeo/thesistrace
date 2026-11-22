@@ -57,6 +57,10 @@ class PublicationVerificationError(ValueError):
     pass
 
 
+class PublicationPayloadExpired(PublicationVerificationError):
+    """A retained diagnostic payload reached its deadline during a read."""
+
+
 class PublicationUnavailableError(
     PublicationPreparationError,
     PublicationVerificationError,
@@ -643,7 +647,7 @@ class Publication:
             "AND (expired_at IS NOT NULL OR expires_at <= clock_timestamp())",
             (published_ref.manifest_sha256, sorted(names)),
         ).fetchone():
-            raise PublicationVerificationError("Selected diagnostic payloads have expired")
+            raise PublicationPayloadExpired("Selected diagnostic payloads have expired")
 
     def _validated_published_manifest(
         self,

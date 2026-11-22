@@ -34,6 +34,7 @@ from thesistrace.research_run.result import (
     common_input_observation_payload,
     enforce_result_bundle_budget,
     read_common_input_observation_partition,
+    result_bundle_byte_budget,
     result_publication_payloads_from_staged,
     validate_common_chunk_observations,
 )
@@ -160,10 +161,20 @@ class AssembledResultEvidence:
 
     def enforce_budget(self, exact_bytes: int) -> None:
         sample_index = self.payloads.get("factor_samples")
-        sample_budget = (sum(8192 + 256 * p["count"] for p in sample_index.value)
-                         if sample_index else 0)
+        diagnostic_bytes = 0
+        if sample_index:
+            for part in sample_index.value:
+                byte_size = self.payloads[part["part"]].byte_size
+                if byte_size > 8192 + 256 * part["count"]:
+                    raise ResearchResultError("Factor sample partition exceeds its row budget")
+                diagnostic_bytes += byte_size + 2048  # Includes the manifest/index descriptor.
+        factor = self.payloads.get("factor_summary")
+        if factor:
+            # The original session budget includes three label horizons.
+            groups = (len(factor.value["horizons"]) + 2) // 3
+            diagnostic_bytes += (groups - 1) * result_bundle_byte_budget(len(self.sessions))
         enforce_result_bundle_budget(
-            max(0, exact_bytes - sample_budget),
+            max(0, exact_bytes - diagnostic_bytes),
             len(self.sessions),
             strategy_event_count=strategy_event_record_count(self.payloads),
             strategy_target_count=strategy_event_record_count(

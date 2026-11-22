@@ -11,6 +11,7 @@ from typing import TypeVar
 
 from thesistrace.publication.service import (
     Publication,
+    PublicationPayloadExpired,
     PublicationVerificationError,
     PublishedRef,
     lock_publication_mutation,
@@ -67,7 +68,12 @@ class PayloadRetention:
                         "SET expires_at = %s + interval '7 days' "
                         "WHERE manifest_sha256 = %s", (now, reference.manifest_sha256),
                     )
-                value = read(tx)
+                try:
+                    value = read(tx)
+                except PublicationPayloadExpired:
+                    if row is None:
+                        raise
+                    return {**row, "status": "expired"}, None
                 if row is not None and renew:
                     row = tx.execute(
                         "UPDATE publication.payload_retention SET last_read_at = t.now, "
