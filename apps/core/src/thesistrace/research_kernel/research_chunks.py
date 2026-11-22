@@ -5,7 +5,7 @@ import math
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from fractions import Fraction
 from time import monotonic
 
@@ -13,6 +13,7 @@ from thesistrace.research_kernel.alpha import (
     advance_alpha_checksum,
     evaluate_columnar_alpha_sessions,
 )
+from thesistrace.research_kernel.builtin_risk import BuiltinRiskModule
 from thesistrace.research_kernel.common_observations import (
     merge_common_input_sessions,
     record_common_input,
@@ -24,8 +25,13 @@ from thesistrace.research_kernel.factor import (
     prepared_forward_factor_days_by_horizon,
 )
 from thesistrace.research_kernel.factor_evidence import validate_factor_observations
-from thesistrace.research_kernel.kernel_run import RunInput, calculation_definition
+from thesistrace.research_kernel.kernel_run import (
+    RunInput,
+    StrategyRunInput,
+    calculation_definition,
+)
 from thesistrace.research_kernel.numeric import (
+    ACCOUNTING_CONTEXT,
     canonical_decimal,
     require_current_numeric_contract,
 )
@@ -1669,11 +1675,42 @@ def _is_sha256(value: object) -> bool:
     )
 
 
-def rebind_forward_continuation(continuation, run_input, binding):
+def _rebase_forward_positions(state, strategy, changes):
+    cycles = {}
+    if isinstance(strategy, StrategyRunInput):
+        risk = strategy.modules_snapshot().risk_management
+        if isinstance(risk, BuiltinRiskModule) and risk.take_profit_tiers:
+            modules = state["decision_state"].get("module_states", {})
+            cycles = modules.get("risk_management", {}).get("take_profit_cycles", {})
+    with localcontext(ACCOUNTING_CONTEXT):
+        for position in state["positions"]:
+            asset = position["instrument_id"]
+            if asset not in changes:
+                continue
+            old, new = changes[asset]
+            position["adjusted_units"] = canonical_decimal(
+                Decimal(position["adjusted_units"]) * old / new
+            )
+            for key in ("last_adjusted_price", "last_close_adjusted_price"):
+                if position[key] is not None:
+                    position[key] = canonical_decimal(Decimal(position[key]) * new / old)
+            if asset in cycles:
+                cycle = cycles[asset]
+                for key in (
+                    "baseline_adjusted_units",
+                    "executed_reduction_units",
+                    "last_adjusted_units",
+                ):
+                    cycle[key] = canonical_decimal(Decimal(cycle[key]) * old / new)
+
+
+def rebind_forward_continuation(continuation, run_input, binding, scale_changes):
     if "forward_plan_ref" not in run_input.strategy_contract_snapshot():
         raise ValueError("A forward continuation requires a registered strategy")
     prior = validated_research_continuation(continuation, research_kind="strategy_backtest")
     run_input.validate_strategy_continuation(prior["strategy_state"])
+    if scale_changes:
+        _rebase_forward_positions(prior["strategy_state"], run_input.strategy, scale_changes)
     prior.update(
         binding_checksum=binding.checksum,
         alpha_factor_binding_checksum=binding.checksum,

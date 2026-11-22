@@ -79,6 +79,7 @@ def archive_track(tx, pub, track, apply, verification, settings):
     failure = None
     previous = None
     previous_checkpoint = None
+    previous_generation = None
     previous_date = None
     previous_nav = initial["net_nav"]
     anchored_at = (
@@ -194,10 +195,12 @@ def archive_track(tx, pub, track, apply, verification, settings):
                     terminal,
                     {r["session"]: r for r in observations},
                     replay,
+                    previous_generation,
                 )
             except (ValueError, ResearchExecutionError, ResearchOperationError) as error:
                 failure = str(error)
         previous, previous_nav = ref.manifest_sha256, terminal["net_nav"]
+        previous_generation = item["data_generation_id"]
         previous_checkpoint, previous_date = checkpoint, last
     coordinate = tx.execute(
         "SELECT current_checkpoint_manifest_sha256 AS ref FROM "

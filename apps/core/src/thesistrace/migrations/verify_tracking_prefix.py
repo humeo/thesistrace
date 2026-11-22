@@ -50,7 +50,9 @@ class PrefixVerification:
             db, experiments, runs, publication, settings.data_mount, self.capacity
         )
 
-    def interval(self, track_id, owner, public, target, terminal, expected, previous):
+    def interval(
+        self, track_id, owner, public, target, terminal, expected, previous, previous_generation
+    ):
         self.rules = public["resolved_rules"]
         plan = deepcopy(public["plan"])
         for name, parent, key, _ in signal_locations(plan["task"]):
@@ -90,7 +92,12 @@ class PrefixVerification:
                 job["id"],
                 generation,
                 immutable,
-                forward_continuation=previous["continuation"] if previous else None,
+                forward_continuation={
+                    "state": previous["continuation"],
+                    "data_generation_id": previous_generation,
+                }
+                if previous
+                else None,
             ),
             cancel_requested=lambda: False,
             emit=lambda _: None,

@@ -111,10 +111,11 @@ class ForwardWorker:
                     predecessor = None
                     if track["result_ref"]:
                         predecessor = tx.execute(
-                            "SELECT terminal_strategy_state FROM daily_tracks.session_checkpoints "
+                            "SELECT terminal_strategy_state,data_generation_id "
+                            "FROM daily_tracks.session_checkpoints "
                             "WHERE track_id=%s AND manifest_sha256=%s",
                             (track["id"], track["result_ref"]),
-                        ).fetchone()["terminal_strategy_state"]
+                        ).fetchone()
                 if on_claim:
                     on_claim(track["id"], row["id"])
                 try:
@@ -226,7 +227,10 @@ class ForwardWorker:
                 raise TrackingCapacity(cause.required_bytes) from error
             raise ResearchExecutionError(error.issues[0].message) from error
 
-    def _execute(self, track, job, previous, capacity, emit):
+    def _execute(self, track, job, checkpoint, capacity, emit):
+        previous = checkpoint["terminal_strategy_state"] if checkpoint else None
+        if track["result_ref"] and (not previous or not previous.get("continuation")):
+            raise ResearchExecutionError("Published tracking checkpoint is unavailable")
         immutable = self.prepare_interval(track, job, capacity)
         if immutable.execution_plan.estimated_peak_bytes > capacity:
             raise TrackingCapacity(immutable.execution_plan.estimated_peak_bytes)
@@ -252,7 +256,12 @@ class ForwardWorker:
                 job["id"],
                 job["planning_data_generation_id"],
                 immutable,
-                forward_continuation=previous["continuation"] if previous else None,
+                forward_continuation={
+                    "state": previous["continuation"],
+                    "data_generation_id": checkpoint["data_generation_id"],
+                }
+                if previous
+                else None,
             ),
             cancel_requested=cancelled,
             emit=emit,

@@ -1,3 +1,4 @@
+import json
 from decimal import Decimal
 
 import pytest
@@ -12,10 +13,14 @@ from test_manual_strategy_ledger import (
     _set_alpha_closes,
 )
 
+from thesistrace.research_kernel.kernel_run import StrategyRunInput
+from thesistrace.research_kernel.research_chunks import _rebase_forward_positions
 from thesistrace.research_kernel.strategy import transition_strategy
+from thesistrace.research_series import slice_research_sessions
 
 
-def test_take_profit_uses_first_trigger_baseline_for_cumulative_reductions():
+@pytest.mark.parametrize("revised_scale", [False, True])
+def test_take_profit_uses_first_trigger_baseline_for_cumulative_reductions(revised_scale):
     canonical = _canonical(opens={session: {A: "10", B: "10"} for session in SESSIONS})
     _set_alpha_closes(canonical, {SESSIONS[1]: {A: "11"}, SESSIONS[2]: {A: "12"}})
     definition = _definition(selection_interval=4)
@@ -30,7 +35,31 @@ def test_take_profit_uses_first_trigger_baseline_for_cumulative_reductions():
     }
     data = aligned_market_data(canonical, universe="manual")
     matrix = _alpha_matrix({session: ((A, 2), (B, 1)) for session in SESSIONS})
-    result = transition_strategy(data, matrix, definition, origin_session=SESSIONS[0])
+    prior = None
+    if revised_scale:
+        # The first sell has settled. The outstanding second target still refers to actual shares.
+        prior = transition_strategy(
+            slice_research_sessions(data, SESSIONS[:3]),
+            matrix,
+            definition,
+            origin_session=SESSIONS[0],
+        ).resumable
+        strategy = StrategyRunInput(
+            holdings_count=1,
+            selection_interval=4,
+            initial_cash_cny="10000",
+            modules_json=json.dumps(definition["strategy"]["modules"]).encode(),
+            **definition["costs"],
+        )
+        _rebase_forward_positions(prior, strategy, {A: (Decimal(1), Decimal(2))})
+        for row in canonical["prices"]:
+            if row["instrument_id"] == A:
+                for key in ("close_adj", "open_adj"):
+                    row[key] = str(Decimal(row[key]) * 2)
+        data = aligned_market_data(canonical, universe="manual")
+    result = transition_strategy(
+        data, matrix, definition, origin_session=SESSIONS[0], continuation=prior
+    )
     assert [(fill["side"], fill["quantity"]) for fill in result.finalized["fills"]] == [
         ("buy", 1000),
         ("sell", 300),

@@ -504,13 +504,20 @@ def _calculate_chunks(
         if resume_from is None
         else dict(resume_from.continuation)
     )
+    scale_changes = {}
     if forward_continuation is not None:
         if resume_from or "forward_plan_ref" not in immutable_input.execution_terms:
             raise ResearchExecutionInputInvalid("Unexpected forward strategy boundary")
-        continuation = dict(forward_continuation)
+        continuation = dict(forward_continuation["state"])
         prior_day = continuation["strategy_state"]["daily"][-1]["session"]
         if start_index < 1 or calendar[start_index - 1] != prior_day:
             raise ResearchExecutionInputInvalid("Forward decision boundary is not consecutive")
+        scale_changes = store.position_scale_changes(
+            forward_continuation["data_generation_id"],
+            generation_id,
+            prior_day,
+            {p["instrument_id"] for p in continuation["strategy_state"]["positions"]},
+        )
     completed_ordinal = 0 if resume_from is None else resume_from.completed_chunk_ordinal
     alpha_factor_binding: AlphaFactorExecutionBinding | None = None
     if completed_ordinal == len(plan.chunks):
@@ -618,7 +625,7 @@ def _calculate_chunks(
                 )
                 if forward_continuation is not None:
                     continuation = rebind_forward_continuation(
-                        continuation, run_input, alpha_factor_binding
+                        continuation, run_input, alpha_factor_binding, scale_changes
                     )
             input_seconds = monotonic() - input_started
             calculation = execute_research_chunk(
