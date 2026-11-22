@@ -290,5 +290,10 @@ def test_gains_on_settled_assets_can_exceed_the_new_cash_contribution_limit(tmp_
             report = rest.get("/api/results/" + detail["result_ref"]).json()
             assert report["return_baseline"]["net_asset_value"] == "1000000100.00"
             assert report["account_snapshot"]["cash"] == account["cash"]
+            service = rest.app.state.core_runtime.research_runs
+            from core_runtime import TEST_RESEARCHER
+            polling = service.get_polling_detail(TEST_RESEARCHER.researcher_id, detail["experiment_id"])
+            assert polling.input.initial_cash_cny == "1000000100"
+
     finally:
         drop_product_schemas(settings)

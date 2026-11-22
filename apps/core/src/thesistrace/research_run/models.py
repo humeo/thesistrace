@@ -13,7 +13,6 @@ from pydantic import (
     StrictInt,
     Tag,
     TypeAdapter,
-    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -70,6 +69,7 @@ from thesistrace.research_definition import (
 from thesistrace.research_definition import (
     PolicyStrategySpec,
     SimulationCosts,
+    StartingEquity,
     authorable_research_input,
     kernel_strategy_from_frozen,
     spec_discriminator,
@@ -873,7 +873,7 @@ class ResearchRunAuthorableInput(BaseModel):
         default=None,
         exclude_if=lambda value: value is None,
     )
-    initial_cash_cny: InitialCash | None = Field(
+    initial_cash_cny: StartingEquity | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
     )
@@ -900,11 +900,11 @@ class ResearchRunAuthorableInput(BaseModel):
     modules: FrameworkModules | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
-    def validate_research_kind_contract(self, info: ValidationInfo) -> ResearchRunAuthorableInput:
+    def validate_research_kind_contract(self) -> ResearchRunAuthorableInput:
         if self.research_kind == "strategy_backtest" and self.costs is None:
             raise ValueError("Strategy authorable input requires frozen Simulation Costs")
         TypeAdapter(ResearchSpec | PolicyStrategySpec).validate_python(
-            self.model_dump(exclude_none=True), context=info.context
+            self.model_dump(exclude_none=True), context={"settled_assets": True}
         )
         return self
 

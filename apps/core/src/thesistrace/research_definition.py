@@ -40,25 +40,29 @@ MIN_HOLDINGS_COUNT = 1
 MAX_HOLDINGS_COUNT = 100
 MIN_SELECTION_INTERVAL = 1
 MAX_SELECTION_INTERVAL = 20
-def _normalize_initial_cash(value: str, info: ValidationInfo) -> str:
+
+
+def _normalize_equity(value: str) -> str:
     amount = Decimal(value)
-    funded = not (info.context or {}).get("settled_assets")
-    if amount <= 0 or (funded and amount > MAX_INITIAL_CASH_CNY):
-        raise ValueError("Initial Cash must be positive and at most 1000000000 CNY")
+    if amount <= 0:
+        raise ValueError("Starting equity must be positive")
     whole, separator, fraction = format(amount, "f").partition(".")
     fraction = fraction.rstrip("0")
     return whole + ("." + fraction if separator and fraction else "")
 
 
+def _check_funding_limit(value: str, info: ValidationInfo) -> str:
+    if not (info.context or {}).get("settled_assets") and Decimal(value) > MAX_INITIAL_CASH_CNY:
+        raise ValueError("Initial Cash must be positive and at most 1000000000 CNY")
+    return value
+
+
+StartingEquity = Annotated[
+    str, Field(strict=True, pattern=r"^[0-9]+(?:\.[0-9]{1,2})?$"), AfterValidator(_normalize_equity),
+]
 InitialCash = Annotated[
-    str,
-    Field(
-        strict=True, pattern=r"^[0-9]+(?:\.[0-9]{1,2})?$",
-        description=(
-            "CNY decimal string, greater than 0 and at most 1000000000, up to 2 decimal places."
-        ),
-    ),
-    AfterValidator(_normalize_initial_cash),
+    StartingEquity, AfterValidator(_check_funding_limit),
+    Field(description="Cash contribution in CNY, greater than 0 and at most 1000000000."),
 ]
 
 
