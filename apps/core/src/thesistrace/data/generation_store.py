@@ -109,6 +109,10 @@ class GenerationStoreError(RuntimeError):
     pass
 
 
+class SettlementBasisUnavailable(GenerationStoreError):
+    """The two frozen datasets cannot establish a common price unit for a holding."""
+
+
 @dataclass(frozen=True)
 class ColumnarDependencyFailure:
     """An optional input that a shared reader could not prepare."""
@@ -1321,18 +1325,86 @@ class MountedGenerationStore:
                                             columns={"instrument_id", "session", "first_trade_at"})
         return {r["instrument_id"]: r["first_trade_at"] for r in rows if r["session"] == session}
 
-    def position_marks(self, manifest_sha256, session, instruments):
-        """Closing prices and adjustment scales for assets on a frozen trading session."""
+    def position_closes(self, manifest_sha256, session, instruments):
+        """Closing marks for settled assets on this exact generation and session."""
         if not instruments:
             return {}
         root = self._read_family_generation_root(manifest_sha256)
         spec, ref = self._family_table_reference(root, "equity.eod_price", "eod_prices")
         rows = self._open_table_sessions(
             spec, ref, selected_sessions={session}, instrument_ids=frozenset(instruments),
-            columns={"session_date", "instrument_id", "close_adj", "adjustment_scale"},
+            columns={"session_date", "instrument_id", "close_adj"},
         )
-        return {row["instrument_id"]: row for row in rows
-                if row["close_adj"] is not None and row["close_adj"] > 0}
+        return {
+            row["instrument_id"]: row["close_adj"]
+            for row in rows
+            if row["close_adj"] is not None and row["close_adj"] > 0
+        }
+
+    def position_scale_changes(self, previous, current, session, instruments):
+        """Compare holdings on their last mutually verified mark at settlement."""
+        if not instruments or previous == current:
+            return {}
+        roots = [self._read_family_generation_root(ref) for ref in (previous, current)]
+        family = "equity.adjustment_factor"
+        if _family_reference(roots[0], family) == _family_reference(roots[1], family):
+            return {}
+        changes = {}
+        remaining = set(instruments)
+        calendars = [root["research_sessions"] for root in roots]
+        if any(session not in calendar for calendar in calendars):
+            raise SettlementBasisUnavailable(f"Missing settlement session {session}")
+        indices = [calendar.index(session) for calendar in calendars]
+        factors = [
+            self._family_table_reference(root, family, "adjustment_factors") for root in roots
+        ]
+        states = [
+            self._family_table_reference(root, "equity.trading_state", "trading_states")
+            for root in roots
+        ]
+        while remaining:
+            day = calendars[0][indices[0]]
+            scales = []
+            for spec, ref in factors:
+                rows = self._open_table_sessions(
+                    spec,
+                    ref,
+                    selected_sessions={day},
+                    instrument_ids=frozenset(remaining),
+                    columns={"instrument_id", "session_date", "source_adjustment_factor"},
+                )
+                scales.append({r["instrument_id"]: r["source_adjustment_factor"] for r in rows})
+            if scales[0].keys() != scales[1].keys():
+                asset = min(scales[0].keys() ^ scales[1].keys())
+                raise SettlementBasisUnavailable(
+                    f"Missing settlement price basis for {asset} on {day}"
+                )
+            for asset, old in scales[0].items():
+                new = scales[1][asset]
+                if old != new:
+                    changes[asset] = (old, new)
+            remaining.difference_update(scales[0])
+            if not remaining:
+                break
+            for spec, ref in states:
+                rows = self._open_table_sessions(
+                    spec,
+                    ref,
+                    selected_sessions={day},
+                    instrument_ids=frozenset(remaining),
+                    columns={"instrument_id", "session", "state"},
+                )
+                suspended = {
+                    r["instrument_id"] for r in rows if r["state"] == "full_session_suspension"
+                }
+                if missing := remaining - suspended:
+                    raise SettlementBasisUnavailable(
+                        f"Unverified suspension for {min(missing)} on {day}"
+                    )
+            if min(indices) == 0 or calendars[0][indices[0] - 1] != calendars[1][indices[1] - 1]:
+                raise SettlementBasisUnavailable(f"No common prior settlement for {min(remaining)}")
+            indices = [index - 1 for index in indices]
+        return changes
 
     def read_market_slice(
         self,

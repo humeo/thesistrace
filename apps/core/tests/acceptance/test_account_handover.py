@@ -256,21 +256,29 @@ async def _account_permissions(rest, settings, target):
 
 
 @pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
-def test_switching_adjustment_units_preserves_the_settled_account(tmp_path):
+@pytest.mark.parametrize("suspended_at_settlement", [False, True])
+def test_switching_adjustment_units_preserves_the_settled_account(
+    tmp_path, suspended_at_settlement
+):
     settings = isolated_core_settings(tmp_path / "data")
     settings.data_mount.mkdir(parents=True)
     drop_product_schemas(settings)
     initialize_core(settings.database_url)
     try:
         market = momentum_market()
-        for day, price in [(22, 11), (23, 12)]:
+        settlement_index = 22 if suspended_at_settlement else 21
+        for day, price in [(settlement_index + 1, 11), (settlement_index + 2, 12)]:
+            quote = market["prices"][day * 30]
             for field in ("open", "high", "low", "close"):
-                market["prices"][day * 30][field + "_raw"] = f"{price:.4f}"
-                market["prices"][day * 30][field + "_adj"] = f"{price:.8f}"
+                quote[field + "_raw"] = f"{price:.4f}"
+                quote[field + "_adj"] = f"{price:.8f}"
+        if suspended_at_settlement:
+            _suspend_first_stock(market, market["prices"][22 * 30]["session"])
         days = publish_current_data(settings, market=market)
         with TestClient(create_initialized_test_app(settings)) as rest:
             cat = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
             source = monthly_cash(cat, days)
+            source["run"]["period"]["decision_to"] = days[settlement_index]
             source["run"]["initial_state"]["amount"] = "1000.00"
             source["plan"]["task"]["strategy"]["execution"]["cost_model_ref"] = "zero_costs_v1"
             submitted = rest.post("/api/experiments", json=source)
@@ -291,7 +299,10 @@ def test_switching_adjustment_units_preserves_the_settled_account(tmp_path):
             target = monthly_cash(revised, days)
             target["request_id"] = "same-assets-different-price-units"
             target["run"].update(
-                period={"decision_from": days[23], "decision_to": days[23]},
+                period={
+                    "decision_from": days[settlement_index + 2],
+                    "decision_to": days[settlement_index + 2],
+                },
                 initial_state={"kind": "snapshot", "account_ref": account["account_ref"]},
             )
             anyio.run(_check_rebased_account, rest, settings, target, tmp_path)

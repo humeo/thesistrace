@@ -26,7 +26,7 @@ from thesistrace.data.admission import (
     DatasetWarmupUnavailable,
 )
 from thesistrace.data.dependencies import resolve_data_dependencies
-from thesistrace.data.generation_store import GenerationStoreError
+from thesistrace.data.generation_store import GenerationStoreError, SettlementBasisUnavailable
 from thesistrace.data.head_store import DatasetHeadError
 from thesistrace.data.lifecycle import DataLifecycleError
 from thesistrace.publication import PublicationNotFoundError, PublicationVerificationError
@@ -599,35 +599,29 @@ def _handover(account, holdings, snapshot, run, source_ref, snapshots):
     if account["currency"] != "CNY" or settled > close:
         raise PlanProblem("INVALID_PLAN", path, "Account currency or settlement time is unsuitable")
     assets = {row["instrument_id"] for row in holdings}
-    marks = snapshot.position_marks(base.isoformat(), assets)
-    units_by_asset = {row["instrument_id"]: Decimal(row["adjusted_units"]) for row in holdings}
+    prices = snapshot.position_closes(base.isoformat(), assets)
+    scale_changes = {}
     if assets and source_ref != run["data_ref"]:
         source = snapshots.resolve(source_ref)
         if source is None:
             raise PlanProblem("INVALID_PLAN", path, "The source account price basis is unavailable")
-        if source.adjustment_factor_manifest != snapshot.adjustment_factor_manifest:
-            # Compare the two price scales at the same settlement date. Later price movement
-            # belongs to the destination market and must not enter the unit conversion.
-            session = settled.date().isoformat()
-            original = source.position_marks(session, assets)
-            revised = marks if settled.date() == base else snapshot.position_marks(session, assets)
-            for asset in sorted(assets):
-                if asset not in original or asset not in revised:
-                    raise PlanProblem(
-                        "INVALID_PLAN", path, f"Missing settlement price basis for {asset}"
-                    )
-                old_scale = original[asset]["adjustment_scale"]
-                new_scale = revised[asset]["adjustment_scale"]
-                if old_scale != new_scale:
-                    units_by_asset[asset] = units_by_asset[asset] * old_scale / new_scale
+        try:
+            scale_changes = snapshot.position_scale_changes(
+                source.generation_manifest_sha256, settled.date().isoformat(), assets
+            )
+        except SettlementBasisUnavailable as error:
+            raise PlanProblem("INVALID_PLAN", path, str(error)) from error
     equity = Decimal(account["cash"])
     positions = {}
     for row in holdings:
         asset = row["instrument_id"]
-        if asset not in marks:
+        if asset not in prices:
             raise PlanProblem("INVALID_PLAN", path, f"Missing baseline close for {asset}")
-        units = units_by_asset[asset]
-        price = marks[asset]["close_adj"]
+        units = Decimal(row["adjusted_units"])
+        if asset in scale_changes:
+            old, new = scale_changes[asset]
+            units = units * old / new
+        price = prices[asset]
         value = units * price
         equity += value
         # Carry the settled units across adjustments. New cost and age belong to B.
