@@ -3186,7 +3186,7 @@ describe.sequential("durable Research Agent runtime", () => {
           expectation: { kind: "batch-results", result_refs: ["result.first", "result.second"] } };
         expect(await readResearchEvalMemoryFacts(agentStore, request)).toEqual({
           formula_corrected: false, admission_corrected: false, unresolved_admission_rejection: false, batch_results_inspected: true,
-          ranked_results_inspected: false, ranked_results_presented: false,
+          ranked_results_inspected: false, requested_sequence_verified: false, ranked_results_presented: false,
         });
         expect(await readResearchEvalMemoryFacts(agentStore, { ...request,
           expectation: { kind: "batch-results", result_refs: ["result.first", "result.other"] },
@@ -3361,7 +3361,7 @@ describe.sequential("durable Research Agent runtime", () => {
       };
       expect(await readResearchEvalMemoryFacts(agentStore, input)).toEqual({
         formula_corrected: kind === "formula", admission_corrected: kind === "admission", unresolved_admission_rejection: false,
-        batch_results_inspected: false, ranked_results_inspected: false, ranked_results_presented: false,
+        batch_results_inspected: false, ranked_results_inspected: false, requested_sequence_verified: false, ranked_results_presented: false,
       });
       await expect(readResearchEvalMemoryFacts(agentStore, { ...input, researcher_id: foreignResearcher.researcher_id }))
         .rejects.toThrow("RESEARCH_EVAL_REPORT_INVALID");

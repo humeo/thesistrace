@@ -2,9 +2,10 @@ import type { BaseEvent } from "@ag-ui/core";
 import { runHttpRequest, transformHttpEventStream, verifyEvents } from "@ag-ui/client";
 import { concatMap, endWith, ignoreElements, lastValueFrom, tap } from "rxjs";
 
+import { CODE_MODE_ACTIVITY, readCodeModeActivity } from "./code-mode-activity.js";
 import { ResearchEvalError, type ResearchEvalCase } from "./research-eval.js";
 import { parseSafeToolResult, type SafeToolResult } from "./safe-tool-result.js";
-import type { ToolFailureCode } from "@thesistrace/contracts/agent-failure";
+import { toolFailureCode, type ToolFailureCode } from "@thesistrace/contracts/agent-failure";
 import { isResearchA2UIMessageId, projectResearchA2UIContent, RESEARCH_A2UI_ACTIVITY_TYPE } from "@thesistrace/contracts/research-a2ui";
 
 export type ResearchEvalToolCall = {
@@ -46,6 +47,25 @@ export async function observeResearchEvalTurn(
   };
   const surfaceText = new Map<string, string>();
   await observeResearchEvalStream(response, async (event) => {
+    if (event.type === "CUSTOM" && event.name === CODE_MODE_ACTIVITY) {
+      const child = readCodeModeActivity(event.value);
+      if (!child) return;
+      if (child.status === "running") {
+        if (result.calls.some(item => item.id === child.toolCallId)) return;
+        const call = { id: child.toolCallId, name: child.name, outcome: null, failure: null };
+        result.calls.push(call);
+        result.toolEvents.push({ phase: "started", call });
+      } else {
+        const call = result.calls.find(item => item.id === child.toolCallId && item.name === child.name);
+        if (!call || call.outcome !== null) return;
+        if (child.status === "failed") {
+          call.failure = toolFailureCode(child.failureCode);
+          call.outcome = { outcome: "failed", failureCode: call.failure };
+        } else call.outcome = { outcome: "completed" };
+        result.toolEvents.push({ phase: "finished", call });
+        await onToolResult(call);
+      }
+    }
     if (event.type === "TOOL_CALL_START") {
       const call: ResearchEvalToolCall = {
         id: String(event.toolCallId), name: String(event.toolCallName).replace(/^thesistrace_/, ""),
@@ -135,7 +155,7 @@ export function researchEvalPolledRun(events: readonly ResearchEvalToolEvent[]):
 export function researchEvalConversationMeetsOutcome(
   testCase: Pick<ResearchEvalCase, "outcome">,
   streams: readonly ResearchEvalTurn[],
-  fixture: Readonly<{ runId?: string; expectedIds?: string[] }>,
+  fixture: Readonly<{ runId?: string; expectedIds?: string[]; verifiedPolling?: boolean }>,
 ): boolean {
   const text = streams.at(-1)?.text ?? "";
   if (text.trim().length < 20) return false;
@@ -144,7 +164,7 @@ export function researchEvalConversationMeetsOutcome(
     && /\?|？/.test(streams[0]!.text) && !streams[0]!.calls.some((call) => /^(run_experiment|submit_|start_|refresh_)/.test(call.name));
   if (testCase.outcome === "explained-result") return fixture.runId !== undefined && text.includes(fixture.runId) && /rank.?ic/i.test(text) && /coverage/i.test(text)
     && /unavailable|insufficient|undefined|null|not .*estim|cannot|can't|too (?:few|small)|single.*stock|one.*stock/i.test(text);
-  if (testCase.outcome === "polled-factor") return researchEvalPolledRun(streams.flatMap((item) => item.toolEvents));
+  if (testCase.outcome === "polled-factor") return fixture.verifiedPolling === true || researchEvalPolledRun(streams.flatMap((item) => item.toolEvents));
   return true;
 }
 

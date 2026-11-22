@@ -138,13 +138,25 @@ test("candidate validation receives exact data versions, batch, track and folder
     toolName: "list_research_folders", args: { cursor: "folder-cursor-exact" },
     result: { data_ref: "generation-exact", experiment_id: "research-exact", batch_id: "batch-exact",
       forward_test_id: "track-exact", folder_id: "folder-exact" } } });
+  f.raw[0]!.content.parts.push({ type: "tool-invocation", toolInvocation: {
+    state: "result", toolCallId: "submit", toolName: "run_experiment", args: {},
+    result: { signals: { subject: "signal-subject-exact", selection: "signal-selection-exact" } },
+  } }, { type: "tool-invocation", toolInvocation: {
+    state: "result", toolCallId: "cancel", toolName: "thesistrace_cancel_experiment",
+    args: { id: "original-target" }, result: { error: { code: "NOT_FOUND" } },
+  } });
+  f.raw[0]!.content.parts.push({ type: "tool-invocation", toolInvocation: {
+    state: "result", toolCallId: "program", toolName: "execute_typescript",
+    args: { code: 'return await external_get_forward_test({"id":"track-read-only"});' },
+    result: { success: false },
+  } });
   let references: readonly string[] = [];
   const controller = new SessionContextController(f.options, async (options) => {
     references = options.requiredReferences;
     throw new Error("Do not publish fixture");
   });
   await expect(controller.prepare(f.request, "request")).rejects.toThrow("CONTEXT_COMPACTION_FAILED");
-  expect(references).toEqual(expect.arrayContaining(["folder-cursor-exact", "generation-exact", "research-exact", "batch-exact", "track-exact", "folder-exact"]));
+  expect(references).toEqual(expect.arrayContaining(["folder-cursor-exact", "generation-exact", "research-exact", "batch-exact", "track-exact", "folder-exact", "signal-subject-exact", "signal-selection-exact", "original-target", "track-read-only"]));
 });
 
 test("a later date and a small-window model reuse the fixed snapshot even above 90 percent", async () => {

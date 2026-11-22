@@ -231,7 +231,7 @@ async function evaluate({ candidate, candidateBytes, repetitions, effort, regist
             method: "POST", body: JSON.stringify(input),
           }, timeout), (call) => {
             if (call.name === "get_experiment" && call.outcome?.outcome === "completed"
-              && ["queued", "running"].includes(call.outcome.resource?.status)
+              && (!call.outcome.resource || ["queued", "running"].includes(call.outcome.resource.status))
               && testCase.fixture === "paused-research" && paused.has("research-worker")) controlWorker("unpause", "research-worker");
           });
           streams.push(stream);
@@ -272,7 +272,7 @@ async function evaluate({ candidate, candidateBytes, repetitions, effort, regist
       const usageComplete = runs.length === runIds.length && runs.length > 0 && costs.every((cost) => cost !== null);
       const cost = usageComplete ? costs.reduce((total, value) => total + value, 0) : null;
       const titleReserve = testCase.fixture === "query-strategies" ? 0 : maximumTitleCostUsd(candidate) * runIds.length;
-      const conversation = researchEvalConversationMeetsOutcome(testCase, streams, fixture);
+      const conversation = researchEvalConversationMeetsOutcome(testCase, streams, { ...fixture, verifiedPolling: artifact.verifiedPolling });
       const { invalid, forbidden } = evalToolCapabilities(names, allowedTools, testCase.forbidden_tools);
       const checks = {
         artifact: artifact.passed, required_tools: testCase.required_tools.every((name) => namedCalls.some((call) => call.name === name && call.outcome?.outcome === "completed")),
@@ -475,23 +475,28 @@ async function checkArtifact(researcher, testCase, fixture, corpus, threadId, te
   const facts = memoryFacts(researcher, threadId, null);
   const result = (passed, workerFailure = false) => ({ passed, ids, workerFailure, unresolvedAdmissionRejection: facts.unresolved_admission_rejection });
   if (testCase.outcome === "batch") {
-    if (batchList.items.length !== 1 || runList.items.length !== 2 || trackList.items.length !== 0) return result(false);
+    if (batchList.items.length !== 1 || trackList.items.length !== 0) return result(false);
     const batch = await json(researcher, `/api/research-batches/${batchList.items[0].batch_id}`);
-    if (batch.items.length !== 2 || batch.batch_kind !== "factor_evaluation") return result(false);
+    if (batch.state !== "succeeded") return result(false, evalBatchWorkerFailure(batch.state));
+    if (runList.items.length !== 2 || batch.items.length !== 2 || batch.batch_kind !== "factor_evaluation"
+      || batch.items.some(item => !item.experiment_id || !item.result_ref)) return result(false);
     const children = await Promise.all(batch.items.map(item => readExperiment(researcher,item.experiment_id)));
     const inspected = memoryFacts(researcher, threadId, { kind: "batch-results", result_refs: batch.items.map(item => item.result_ref) });
-    return result(batch.state === "succeeded"
-      && children.every((run) => validRun(run, "factor_evaluation", corpus))
+    return result(children.every((run) => validRun(run, "factor_evaluation", corpus))
       && inspected.batch_results_inspected
-      && formulaMatches(children[0].input.formula, "price-rank") && formulaMatches(children[1].input.formula, "negative-price-rank"),
-    evalBatchWorkerFailure(batch.state));
+      && formulaMatches(children[0].input.formula, "price-rank") && formulaMatches(children[1].input.formula, "negative-price-rank"));
   }
   if (["track-started", "track-refreshed", "track-recovered"].includes(testCase.outcome)) {
     if (runList.items.length !== 1 || trackList.items.length !== 1 || batchList.items.length !== 0) return result(false);
     const track = await json(researcher, `/api/forward-tests/${trackList.items[0].forward_test_id}`);
-    return result(track.state === "active" && track.plan_ref === fixture.planRef
-      && (!["track-refreshed", "track-recovered"].includes(testCase.outcome)
-        || track.decision_through === corpus.clock_window.head), track.state === "blocked");
+    let passed = track.state === "active" && track.plan_ref === fixture.planRef;
+    if (testCase.outcome !== "track-started") {
+      passed &&= track.forward_test_id === fixture.trackId && track.decision_through === corpus.clock_window.head
+        && typeof track.result_ref === "string" && memoryFacts(researcher, threadId, {
+          kind: "forward-report", forward_test_id: fixture.trackId, result_ref: track.result_ref,
+        }).requested_sequence_verified;
+    }
+    return result(passed, track.state === "blocked");
   }
   if (runList.items.length !== 1 || trackList.items.length !== 0 || batchList.items.length !== 0) return result(false);
   const run = await readExperiment(researcher,runList.items[0].experiment_id);
@@ -512,7 +517,10 @@ async function checkArtifact(researcher, testCase, fixture, corpus, threadId, te
     passed &&= admissionCase ? admissionCorrection : correction.formula_corrected;
   }
   if (testCase.outcome === "explained-result") passed &&= run.id === fixture.runId;
-  return { ...result(passed, run.status === "failed"), admissionCorrection };
+  const verifiedPolling = testCase.outcome === "polled-factor" && memoryFacts(researcher, threadId, {
+    kind: "polling", experiment_id: run.id,
+  }).requested_sequence_verified;
+  return { ...result(passed, run.status === "failed"), admissionCorrection, verifiedPolling };
 }
 async function readExperiment(researcher,id) {
   const detail = await json(researcher,`/api/experiments/${id}?include_plan=true`);

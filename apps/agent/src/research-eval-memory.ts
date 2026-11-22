@@ -11,13 +11,15 @@ const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const runId = z.string().regex(/^run_[a-f0-9]{20}$/);
 const runSchema = z.object({
   id: runId,
-  formula: z.string().min(1).max(4096), start_date: date, end_date: date,
+  formula: z.string().min(1).max(8192), start_date: date, end_date: date,
   universe: z.string().min(1).max(64), neutralization: z.string().min(1).max(64),
   research_kind: z.literal("factor_evaluation"),
 }).strict();
 const expectationSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("polling"), experiment_id: runId }).strict(),
+  z.object({ kind: z.literal("forward-report"), forward_test_id: z.string().min(1), result_ref: z.string().min(1) }).strict(),
   z.object({ kind: z.literal("query-ranking"), run_ids: z.array(runId).length(10) }).strict(),
-  z.object({ kind: z.literal("formula"), original_formula: z.string().min(1).max(4096), run: runSchema }).strict(),
+  z.object({ kind: z.literal("formula"), original_formula: z.string().min(1).max(8192), run: runSchema }).strict(),
   z.object({ kind: z.literal("admission"), requested_start: date, run: runSchema }).strict(),
   z.object({ kind: z.literal("batch-results"), result_refs: z.tuple([z.string().min(1), z.string().min(1)])
     .refine(([first, second]) => first !== second) }).strict(),
@@ -29,7 +31,7 @@ export type ResearchEvalMemoryExpectation = z.infer<typeof expectationSchema>;
 export const researchEvalMemoryFactsSchema = z.object({
   formula_corrected: z.boolean(), admission_corrected: z.boolean(), unresolved_admission_rejection: z.boolean(),
   batch_results_inspected: z.boolean(), ranked_results_inspected: z.boolean(),
-  ranked_results_presented: z.boolean(),
+  ranked_results_presented: z.boolean(), requested_sequence_verified: z.boolean(),
 }).strict();
 export type ResearchEvalMemoryFacts = z.infer<typeof researchEvalMemoryFactsSchema>;
 type ModelStep = Readonly<{ message: number; step: number }>;
@@ -43,12 +45,15 @@ export function researchEvalMemoryFacts(
     let invalidDiagnosis: ModelStep | undefined, validCorrection: ModelStep | undefined;
     let rejectedRequest: { id: string; observed: ModelStep } | undefined;
     let acceptedTarget = false;
+    let pendingPoll: ModelStep | undefined;
+    let refresh: ModelStep | undefined, published: ModelStep | undefined;
+    let refreshCount = 0;
     const starts = new Map<string, ModelStep>();
     const rejectedTools = new Map<string, ModelStep>();
     const inspectedResults = new Set<string>();
     let rankingIds: string[] = [], rankingCursor: string | null = null;
     let rankingOverread = false;
-    const facts = { formula_corrected: false, admission_corrected: false, unresolved_admission_rejection: false, batch_results_inspected: false, ranked_results_inspected: false, ranked_results_presented: false };
+    const facts = { formula_corrected: false, admission_corrected: false, unresolved_admission_rejection: false, batch_results_inspected: false, ranked_results_inspected: false, ranked_results_presented: false, requested_sequence_verified: false };
     // Keep native pending calls: the display format drops them and can make an
     // already-started parallel call look like a decision made after an error.
     for (const [messageIndex, message] of convertMessages([...messages]).to("Mastra.V2").entries()) {
@@ -73,6 +78,27 @@ export function researchEvalMemoryFacts(
         if (("isError" in call && call.isError === true) || call.result.isError === true) continue;
         const name = call.toolName.replace(/^thesistrace_/, "");
         const input = call.args, output = call.result;
+        if (expected?.kind === "polling") {
+          if (name === "get_experiment" && input.id === expected.experiment_id
+            && output.experiment_id === expected.experiment_id) {
+            if (output.state === "queued" || output.state === "running") pendingPoll ??= observed;
+            if (output.state === "succeeded" && startsAfter(started, pendingPoll)) facts.requested_sequence_verified = true;
+          }
+          continue;
+        }
+        if (expected?.kind === "forward-report") {
+          if (name === "refresh_forward_test") {
+            refreshCount++;
+            if (input.id === expected.forward_test_id && output.forward_test_id === expected.forward_test_id
+              && output.outcome === "queued" && output.replayed === false) refresh = observed;
+          }
+          if (name === "get_forward_test" && input.id === expected.forward_test_id
+            && output.forward_test_id === expected.forward_test_id && output.result_ref === expected.result_ref
+            && startsAfter(started, refresh)) published = observed;
+          if (name === "read_result" && input.result_ref === expected.result_ref
+            && output.result_ref === expected.result_ref && startsAfter(started, published)) facts.requested_sequence_verified = true;
+          continue;
+        }
         if (expected?.kind === "query-ranking") {
           const equalIds = (values: unknown) => Array.isArray(values)
             && values.length === expected.run_ids.length
@@ -143,6 +169,7 @@ export function researchEvalMemoryFacts(
         }
       }
     }
+    if (expected?.kind === "forward-report" && refreshCount !== 1) facts.requested_sequence_verified = false;
     facts.unresolved_admission_rejection = rejectedTools.size > 0;
     facts.batch_results_inspected = expected?.kind === "batch-results" && expected.result_refs.every((id) => inspectedResults.has(id));
     return facts;

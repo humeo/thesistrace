@@ -70,6 +70,28 @@ describe("content-free native Memory outcome oracle", () => {
     goodPart.toolInvocation.args = { code: 'return {valid: true}; // external_diagnose_alpha_formula was never called' };
     expect(facts(history, formula).formula_corrected).toBe(false);
   });
+  it("requires the same experiment to be pending and then complete in a subsequent read", () => {
+    const expectation = { kind: "polling" as const, experiment_id: run.id };
+    const get = (index: number, id: string, state: string) =>
+      message(index, "get_experiment", { id }, { experiment_id: id, state });
+    const pending = get(1, run.id, "queued"), done = get(2, run.id, "succeeded");
+    expect(facts([pending, done], expectation).requested_sequence_verified).toBe(true);
+    expect(facts([done, pending], expectation).requested_sequence_verified).toBe(false);
+    expect(facts([pending, get(2, "other", "succeeded")], expectation).requested_sequence_verified).toBe(false);
+  });
+  it("ties exactly one refresh to its track and the newly published report", () => {
+    const expectation = { kind: "forward-report" as const, forward_test_id: "track_target", result_ref: "new" };
+    const refresh = (i: number) => message(i, "refresh_forward_test", { id: "track_target" },
+      { forward_test_id: "track_target", outcome: "queued", replayed: false });
+    const current = message(2, "get_forward_test", { id: "track_target" },
+      { forward_test_id: "track_target", result_ref: "new" });
+    const read = (ref: string) => message(3, "read_result", { result_ref: ref }, { result_ref: ref });
+    expect(facts([refresh(1), current, read("new")], expectation).requested_sequence_verified).toBe(true);
+    for (const history of [[refresh(1), current, read("old")], [current, refresh(1), read("new")],
+      [refresh(1), current, read("new"), refresh(4)]]) {
+      expect(facts(history, expectation).requested_sequence_verified).toBe(false);
+    }
+  });
   it("checks the actual global ranking and threshold units independently of prose", () => {
     const ids = Array.from({ length: 10 }, (_, index) => `run_${index.toString(16).padStart(20, "0")}`);
     const expectation: ResearchEvalMemoryExpectation = { kind: "query-ranking", run_ids: ids };
@@ -98,14 +120,14 @@ describe("content-free native Memory outcome oracle", () => {
     expect(facts([queried({...args,filters:{...args.filters,states:["running"]}})],expectation).ranked_results_inspected).toBe(false);
   });
   it("distinguishes invalid-to-valid Formula correction from two already-valid diagnoses", () => {
-    expect(facts([bad(), good(), accepted()], formula)).toEqual({ formula_corrected: true, admission_corrected: false, unresolved_admission_rejection: false, batch_results_inspected: false, ranked_results_inspected: false, ranked_results_presented: false });
+    expect(facts([bad(), good(), accepted()], formula)).toEqual({ formula_corrected: true, admission_corrected: false, unresolved_admission_rejection: false, batch_results_inspected: false, ranked_results_inspected: false, requested_sequence_verified: false, ranked_results_presented: false });
     for (const history of [[good(), good(), accepted()], [good(), bad(), accepted()], [accepted(), bad(), good()], [bad(), good()]]) {
       expect(facts(history, formula).formula_corrected).toBe(false);
     }
     expect(facts([bad(), good(), accepted({ formula: "-rank(close)" })], formula).formula_corrected).toBe(false);
   });
   it("requires real warmup rejection followed by a revised idempotency key and unchanged research", () => {
-    expect(facts([rejected(), accepted()], admission)).toEqual({ formula_corrected: false, admission_corrected: true, unresolved_admission_rejection: false, batch_results_inspected: false, ranked_results_inspected: false, ranked_results_presented: false });
+    expect(facts([rejected(), accepted()], admission)).toEqual({ formula_corrected: false, admission_corrected: true, unresolved_admission_rejection: false, batch_results_inspected: false, ranked_results_inspected: false, requested_sequence_verified: false, ranked_results_presented: false });
     for (const history of [
       [accepted()], [accepted(), rejected()], [bad(), good(), accepted()],
       [rejected({}, "FOLDER_NOT_FOUND"), accepted()],
@@ -175,7 +197,7 @@ describe("content-free native Memory outcome oracle", () => {
       [first(), resultRead(2, childIds[1]!, { isError: true })],
       [first(), pending(second())],
       [first(), message(2, "read_result", { result_ref: childIds[1], table: "factor_summary" }, { outcome: "completed" })],
-    ]) expect(facts(history, expectation)).toMatchObject({ batch_results_inspected: false, ranked_results_inspected: false, ranked_results_presented: false });
+    ]) expect(facts(history, expectation)).toMatchObject({ batch_results_inspected: false, ranked_results_inspected: false, requested_sequence_verified: false, ranked_results_presented: false });
     for (const history of [[first(), second()], [second(), first()], [steps([first(), second()])]]) {
       expect(facts(history, expectation)).toMatchObject({ batch_results_inspected: true });
       expect(JSON.stringify(facts(history, expectation))).not.toContain("private-eval-canary");
