@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import datetime
 from hashlib import sha256
 from typing import Literal
@@ -23,7 +22,6 @@ from thesistrace.research_authoring.plans import (
 from thesistrace.research_contract import canonical_json_numbers, validate_tool_input
 from thesistrace.research_errors import BusinessError, Issue, ResearchOperationError, ResourceId
 from thesistrace.research_folder.service import DEFAULT_FOLDER_ID
-from thesistrace.research_kernel.factor_evidence import FactorLabels
 from thesistrace.research_run.models import (
     FactorEvaluationAdmissionCommand,
     FrozenResearchPlan,
@@ -282,17 +280,8 @@ class ResearchExperiments:
                 ):
                     raise ResearchOperationError("NOT_FOUND", "The research origin was not found")
                 actor.require(ResearchScope.RESEARCH_READ)
-            prepared = self._runs.prepare_child_admission(
-                owner, executable, dataset=compilation.snapshot
-            )
-            return replace(
-                prepared,
-                immutable_input=prepared.immutable_input.model_copy(
-                    update={"research_plan": frozen, "factor_labels": FactorLabels(
-                        holding_sessions=task["label"]["holding_sessions"],
-                        entry_offset_sessions=task["label"]["entry_offset_sessions"],
-                    )},
-                ),
+            return self._runs.prepare_child_admission(
+                owner, executable, dataset=compilation.snapshot, research_plan=frozen,
             )
 
         try:

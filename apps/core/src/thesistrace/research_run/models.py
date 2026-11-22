@@ -479,6 +479,15 @@ class FrozenResearchPlan(BaseModel):
     evidence_policy: dict
 
     @property
+    def factor_labels(self) -> FactorLabels:
+        task = self.definition["task"]
+        if task["kind"] != "factor_evaluation":
+            return DEFAULT_FACTOR_LABELS
+        label = task["label"]
+        return FactorLabels(holding_sessions=label["holding_sessions"],
+                            entry_offset_sessions=label["entry_offset_sessions"])
+
+    @property
     def signals(self) -> dict[str, str]:
         return {name: signal["signal_ref"] for name, signal in self.resolved_signals.items()}
 
@@ -488,7 +497,6 @@ class ImmutableRunInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    factor_labels: FactorLabels = DEFAULT_FACTOR_LABELS
     research_plan: FrozenResearchPlan | None = Field(default=None, exclude_if=lambda v: v is None)
     rerun_origin: CurrentDataRerunOrigin | None = None
     formula_source: str | None
@@ -508,6 +516,10 @@ class ImmutableRunInput(BaseModel):
     expression_admission: ExpressionAdmissionFacts
     data_admission: DataAdmissionFacts
     execution_plan: ResearchExecutionPlan
+
+    @property
+    def factor_labels(self) -> FactorLabels:
+        return self.research_plan.factor_labels if self.research_plan else DEFAULT_FACTOR_LABELS
 
     @model_validator(mode="after")
     def validate_research_kind_contract(self) -> ImmutableRunInput:
@@ -848,6 +860,10 @@ class ResearchRunAuthorableInput(BaseModel):
 
     program: PythonProgram | None = Field(default=None, exclude_if=lambda value: value is None)
     modules: FrameworkModules | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @property
+    def factor_labels(self) -> FactorLabels:
+        return self.research_plan.factor_labels if self.research_plan else DEFAULT_FACTOR_LABELS
 
     @model_validator(mode="after")
     def validate_research_kind_contract(self) -> ResearchRunAuthorableInput:

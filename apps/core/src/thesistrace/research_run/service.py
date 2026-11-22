@@ -67,6 +67,7 @@ from thesistrace.research_kernel.common_inputs import (
     common_input_references,
     requires_common_industry,
 )
+from thesistrace.research_kernel.factor_evidence import DEFAULT_FACTOR_LABELS
 from thesistrace.research_kernel.numeric import (
     MAX_INITIAL_CASH_CNY,
     NUMERIC_CONTRACT_ID,
@@ -125,6 +126,7 @@ from thesistrace.research_run.models import (
     FactorPeriodsResultSectionInput,
     FactorResultSection,
     FactorResultSectionInput,
+    FrozenResearchPlan,
     ImmutableRunInput,
     OrganizeResearchRunCommand,
     ProvenanceResultSection,
@@ -1007,6 +1009,7 @@ class ResearchRunService:
 
     def _prepare_research_input(
         self, command: ResearchSpec, *, dataset: DatasetAdmissionSnapshot | None,
+        research_plan: FrozenResearchPlan | None = None,
     ) -> ImmutableRunInput:
         if self._compile_formula is None and command.has_alpha:
             raise RuntimeError("ResearchRun admission compiler is not configured")
@@ -1032,6 +1035,7 @@ class ResearchRunService:
             dataset,
             execution_memory_bytes=self._execution_memory_bytes,
             max_chunk_sessions=self._max_chunk_sessions,
+            research_plan=research_plan,
         )
 
     def program_validation_scope(self, commands: Sequence[ResearchSpec]):
@@ -1045,8 +1049,11 @@ class ResearchRunService:
         command: ResearchRunAdmissionCommand,
         *,
         dataset: DatasetAdmissionSnapshot | None,
+        research_plan: FrozenResearchPlan | None = None,
     ) -> PreparedResearchRunAdmission:
-        immutable_input = self._prepare_research_input(command, dataset=dataset)
+        immutable_input = self._prepare_research_input(
+            command, dataset=dataset, research_plan=research_plan,
+        )
         run_id = f"run_{uuid4().hex[:20]}"
         return PreparedResearchRunAdmission(
             researcher_id=researcher_id,
@@ -4148,6 +4155,7 @@ def _admitted_input(
     *,
     execution_memory_bytes: int,
     max_chunk_sessions: int = DEFAULT_MAX_CHUNK_SESSIONS,
+    research_plan: FrozenResearchPlan | None = None,
 ) -> ImmutableRunInput:
     exposure = None
     if isinstance(command, StrategyBacktestSpec) and command.has_builtin_portfolio:
@@ -4341,6 +4349,7 @@ def _admitted_input(
     try:
         execution_plan = plan_research_chunks(
             calculation_sessions=calculation_sessions,
+            factor_labels=research_plan.factor_labels if research_plan else DEFAULT_FACTOR_LABELS,
             research_session_offset=requirements.effective_lookback,
             formula_work=requirements.estimated_work,
             node_count=requirements.node_count,
@@ -4394,6 +4403,7 @@ def _admitted_input(
             "risk_free_rate": "0",
         }
     return ImmutableRunInput(
+        research_plan=research_plan,
         formula_source=command.formula if command.has_alpha else None,
         alpha_expression=compiled.expression if compiled is not None else None,
         hypothesis=command.hypothesis,

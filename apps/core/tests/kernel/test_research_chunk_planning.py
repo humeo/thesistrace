@@ -185,3 +185,25 @@ def test_planner_rejects_unknown_decision_mode() -> None:
             execution_memory_bytes=1536 * 1024**2,
             decision_mode="unknown",  # type: ignore[arg-type]
         )
+
+
+def test_factor_chunk_accounts_for_each_label_matrix_and_frozen_window():
+    from thesistrace.research_kernel.factor_evidence import FactorLabels
+
+    common = dict(
+        calculation_sessions=_sessions(350), research_session_offset=20,
+        formula_work=1, node_count=2, field_count=1, maximum_universe_cardinality=3000,
+        effective_lookback=20, execution_memory_bytes=1536 * 1024**2,
+    )
+    few = plan_research_chunks(**common, factor_labels=FactorLabels(holding_sessions=(200,)))
+    many = plan_research_chunks(
+        **common, factor_labels=FactorLabels(holding_sessions=tuple(range(1, 201))),
+    )
+    assert 0 < many.chunk_session_count < few.chunk_session_count
+    assert many.estimated_peak_bytes >= 9 * 200 * 3000 * (201 + many.chunk_session_count)
+    assert many.estimated_peak_bytes <= common["execution_memory_bytes"]
+    with pytest.raises(ResearchChunkCapacityError, match="one complete full-Universe"):
+        too_many = FactorLabels(holding_sessions=tuple(range(1, 301)))
+        plan_research_chunks(**common, factor_labels=too_many)
+    short = dict(common, calculation_sessions=_sessions(25))
+    assert plan_research_chunks(**short, factor_labels=FactorLabels(holding_sessions=(1_000_000,)))

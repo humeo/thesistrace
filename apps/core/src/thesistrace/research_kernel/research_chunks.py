@@ -101,7 +101,8 @@ class AlphaFactorExecutionBinding:
                 if run_input.research_kind == "factor_evaluation"
                 else []
             ),
-            "label_entry_offset": run_input.factor_labels.entry_offset_sessions,
+            **({"label_entry_offset": run_input.factor_labels.entry_offset_sessions}
+               if run_input.factor_labels.entry_offset_sessions != 1 else {}),
             "numeric_execution_contract": numeric_execution_contract,
             "semantic_versions": dict(semantic_versions),
         }
@@ -125,6 +126,7 @@ class AlphaFactorExecutionBinding:
         value: Mapping[str, object],
     ) -> AlphaFactorExecutionBinding:
         direct = value.get("alpha") is None
+        offset = value.get("label_entry_offset", 1)
         if set(value) != {
             "data_generation_id",
             "alpha",
@@ -133,7 +135,7 @@ class AlphaFactorExecutionBinding:
             "universe",
             "neutralization",
             "label_horizons",
-            "label_entry_offset",
+            *({"label_entry_offset"} if offset != 1 else set()),
             "numeric_execution_contract",
             "semantic_versions",
         }:
@@ -148,7 +150,7 @@ class AlphaFactorExecutionBinding:
             or not isinstance(semantic_versions, Mapping)
             or not semantic_versions
             or value.get("research_kind") not in {"factor_evaluation", "strategy_backtest"}
-            or type(value.get("label_entry_offset")) is not int or value["label_entry_offset"] < 1
+            or type(offset) is not int or offset < 1
             or not isinstance(value["label_horizons"], list)
             or any(type(h) is not int or h < 1 for h in value["label_horizons"])
             or value["label_horizons"] != sorted(set(value["label_horizons"]))
@@ -173,10 +175,11 @@ class AlphaFactorExecutionBinding:
 
     def require_run_input(self, run_input: RunInput) -> None:
         value = self.value_snapshot()
+        labels = run_input.factor_labels
         if (run_input.alpha_factor_contract_snapshot() != self._run_contract
-                or run_input.factor_labels.entry_offset_sessions != value["label_entry_offset"]
+                or labels.entry_offset_sessions != value.get("label_entry_offset", 1)
                 or (run_input.research_kind == "factor_evaluation" and
-                    list(run_input.factor_labels.holding_sessions) != value["label_horizons"])):
+                    list(labels.holding_sessions) != value["label_horizons"])):
             raise ValueError("Alpha-and-Factor binding does not match Research input")
 
 

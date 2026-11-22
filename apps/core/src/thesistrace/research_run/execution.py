@@ -563,7 +563,7 @@ def _calculate_chunks(
                 2,
             )
             context_start = max(
-                0,
+                warmup_start if immutable_input.research_kind == "factor_evaluation" else 0,
                 first_research_index - context_session_count,
             )
             context_sessions = calendar[context_start : calendar.index(research_sessions[-1]) + 1]

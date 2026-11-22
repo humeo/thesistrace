@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from thesistrace.research_kernel.factor_evidence import DEFAULT_FACTOR_LABELS, FactorLabels
 from thesistrace.research_kernel.strategy_event_limits import (
     MAX_EVENT_RECORD_BYTES,
     MAX_FRAMEWORK_RECORD_BYTES,
@@ -29,7 +30,7 @@ _BINARY64_BYTES = 8
 _LIVE_CALCULATION_COLUMNS = 32
 _CONTINUATION_COLUMNS = 16
 _LIVE_BUFFER_MULTIPLIER = 3
-_MAX_LABEL_HORIZON = 20
+_LABEL_VALUE_AND_STATE_BYTES = 9
 _WORK_PER_SECOND = CHUNK_TIME_TARGET_WORK // CHUNK_TIME_TARGET_SECONDS
 _OTHER_STRATEGY_RECORDS_PER_SESSION = 8
 type DecisionMode = Literal["factor_evaluation", "framework", "direct"]
@@ -56,6 +57,8 @@ def plan_session_capacity(
     effective_lookback: int,
     execution_memory_bytes: int,
     additional_live_columns: int = 0,
+    factor_labels: FactorLabels = DEFAULT_FACTOR_LABELS,
+    available_sessions: int | None = None,
     decision_mode: DecisionMode = "factor_evaluation",
     python_program_count: int = 0,
     max_chunk_sessions: int = DEFAULT_MAX_CHUNK_SESSIONS,
@@ -71,6 +74,8 @@ def plan_session_capacity(
         execution_memory_bytes=execution_memory_bytes,
         formula_work=formula_work,
         additional_live_columns=additional_live_columns,
+        labels=factor_labels if decision_mode == "factor_evaluation" else None,
+        available_sessions=available_sessions,
     )
     fixed_bytes = (_FIXED_EXECUTION_OVERHEAD_BYTES + HISTORY_PROJECTION_CACHE_BYTES
                    + continuation_bytes
@@ -108,6 +113,8 @@ def estimate_session_peak_bytes(
     effective_lookback: int,
     execution_memory_bytes: int,
     additional_live_columns: int = 0,
+    factor_labels: FactorLabels = DEFAULT_FACTOR_LABELS,
+    available_sessions: int | None = None,
     decision_mode: DecisionMode = "factor_evaluation",
     python_program_count: int = 0,
 ) -> int:
@@ -124,6 +131,8 @@ def estimate_session_peak_bytes(
         execution_memory_bytes=execution_memory_bytes,
         formula_work=formula_work,
         additional_live_columns=additional_live_columns,
+        labels=factor_labels if decision_mode == "factor_evaluation" else None,
+        available_sessions=available_sessions,
     )
     return (
         _FIXED_EXECUTION_OVERHEAD_BYTES + HISTORY_PROJECTION_CACHE_BYTES + continuation_bytes
@@ -205,6 +214,8 @@ def _capacity_memory_components(
     effective_lookback: int,
     execution_memory_bytes: int,
     additional_live_columns: int,
+    labels: FactorLabels | None,
+    available_sessions: int | None,
 ) -> tuple[int, int]:
     positive_values = (maximum_universe_cardinality, execution_memory_bytes)
     nonnegative_values = (formula_work, node_count, field_count)
@@ -215,7 +226,11 @@ def _capacity_memory_components(
         or additional_live_columns < 0
     ):
         raise ValueError("Research capacity facts are invalid")
-    continuation_sessions = max(effective_lookback, _MAX_LABEL_HORIZON)
+    continuation_sessions = max(effective_lookback, labels.lookahead if labels else 2)
+    if available_sessions is not None:
+        continuation_sessions = min(continuation_sessions, available_sessions)
+    label_bytes = (maximum_universe_cardinality * _LABEL_VALUE_AND_STATE_BYTES
+                   * len(labels.holding_sessions)) if labels else 0
     continuation_bytes = (
         maximum_universe_cardinality
         * _BINARY64_BYTES
@@ -228,4 +243,4 @@ def _capacity_memory_components(
         * (field_count + node_count + _LIVE_CALCULATION_COLUMNS + additional_live_columns)
         * _LIVE_BUFFER_MULTIPLIER
     )
-    return continuation_bytes, per_session_bytes
+    return continuation_bytes + label_bytes * continuation_sessions, per_session_bytes + label_bytes
