@@ -23,6 +23,12 @@ from thesistrace.research_authoring.plans import (
 from thesistrace.research_contract import canonical_json_numbers, validate_tool_input
 from thesistrace.research_errors import BusinessError, Issue, ResearchOperationError, ResourceId
 from thesistrace.research_folder.service import DEFAULT_FOLDER_ID
+from thesistrace.research_run.lists import (
+    ExperimentListQuery,
+    ExperimentPage,
+    ListSnapshots,
+    list_experiments,
+)
 from thesistrace.research_run.models import (
     DirectStrategyAdmissionCommand,
     FactorEvaluationAdmissionCommand,
@@ -137,34 +143,6 @@ def evidence_policy(task: dict, run: dict) -> dict:
     }
 
 
-def _factor_metrics(frozen: FrozenResearchPlan, keys: dict) -> list[dict]:
-    task = frozen.definition["task"]
-    if task["kind"] != "factor_evaluation" or "mean_daily_rank_ic" not in task["metrics"]:
-        return []
-    period = frozen.run["period"]
-    report_period = {"from": period["decision_from"], "to": period["decision_to"]}
-    values = keys.get("rank_ic_by_horizon", {})
-    metrics = []
-    for horizon in task["label"]["holding_sessions"]:
-        if str(horizon) not in values:
-            continue
-        value = values[str(horizon)]
-        metrics.append(
-            {
-                "key": {
-                    "id": "mean_daily_rank_ic",
-                    "version": "1",
-                    "horizon_sessions": horizon,
-                    "period": report_period,
-                },
-                "unit": "ratio",
-                "value": value,
-                "reason": "no_valid_sessions" if value is None else None,
-            }
-        )
-    return metrics[:64]
-
-
 def _request_fingerprint(command: ExperimentCommand) -> str:
     # Normalize the caller's intent without consulting a live snapshot or source experiment.
     intent = canonical_json_numbers(command.model_dump(mode="json", exclude={"request_id"}))
@@ -195,9 +173,13 @@ def _refuse_admission(outcome: ResearchRunAdmissionRejectedOutcome):
 
 
 class ResearchExperiments:
-    def __init__(self, runs: ResearchRunService, plans: ResearchPlans):
+    def __init__(self, runs: ResearchRunService, plans: ResearchPlans, pages: ListSnapshots):
         self._runs = runs
         self._plans = plans
+        self._pages = pages
+
+    def list(self, actor: ResearchActor, query: ExperimentListQuery) -> ExperimentPage:
+        return list_experiments(actor, query, self._pages)
 
     def submit(self, actor: ResearchActor, command: ExperimentCommand) -> ExperimentReceipt:
         actor.require(ResearchScope.RESEARCH_EXECUTE)
@@ -386,7 +368,7 @@ class ResearchExperiments:
             )
             if state == "failed"
             else None,
-            metrics=_factor_metrics(frozen, row["key_metrics"] or {}),
+            metrics=row["report_metrics"][:64],
             run=frozen.run,
             progress={
                 "stage": "published" if state == "succeeded" else row["progress_phase"],

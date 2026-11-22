@@ -26,6 +26,7 @@ def install_public_research_schemas(app: FastAPI) -> None:
         document = original()
         components = document["components"]["schemas"]
         for tool, path, method, status in (
+            ("list_experiments", "/api/experiments", "get", "200"),
             ("run_experiment", "/api/experiments", "post", "202"),
             ("read_evidence", "/api/evidence/{ref}", "get", "200"),
             ("read_result", "/api/results/{ref}", "get", "200"),
@@ -51,6 +52,16 @@ def install_public_research_schemas(app: FastAPI) -> None:
                 operation["requestBody"]["content"]["application/json"]["schema"] = _component_refs(
                     arguments
                 )
+            if tool == "list_experiments":
+                fields = arguments["$defs"]["ListExperimentsInput"]["properties"]
+                for param in operation["parameters"]:
+                    field = param["name"]
+                    schema = _component_refs(fields[field])
+                    if field in {"filters", "metric", "order_by"}:
+                        param.pop("schema", None)
+                        param["content"] = {"application/json": {"schema": schema}}
+                    else:
+                        param["schema"] = schema
             if tool == "lookup_catalog":
                 fields = arguments["$defs"]["LookupCatalogInput"]["properties"]
                 for parameter in operation["parameters"]:

@@ -18,6 +18,24 @@ def report_tables() -> dict[str, dict]:
     return json.loads(files(__package__).joinpath("report-tables.json").read_bytes())
 
 
+def published_metric_values(report):
+    """The query index and the report use the same published scalar observations."""
+    values = []
+    for row in report["summary"]:
+        if row["reason"] == "grouped_result":
+            continue
+        key = {
+            "id": row["metric_id"], "version": row["metric_version"],
+            "period": {"from": row["period_from"], "to": row["period_to"]},
+        }
+        if "horizon_sessions" in row:
+            key["horizon_sessions"] = row["horizon_sessions"]
+        values.append(
+            {"key": key, "unit": row["unit"], "value": row["value"], "reason": row["reason"]}
+        )
+    return values
+
+
 def factor_report(frozen: FrozenResearchPlan, periods: list[dict]) -> JsonPayload:
     task = frozen.definition["task"]
     horizons = task["label"]["holding_sessions"]

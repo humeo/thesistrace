@@ -162,6 +162,7 @@ from thesistrace.research_run import (
     ResearchRunTrackingUnavailable,
     StartTrackingCommand,
 )
+from thesistrace.research_run.lists import ExperimentListQuery, ExperimentPage
 from thesistrace.research_run.models import (
     CommonInputObservationsResultSection,
     CommonInputObservationsResultSectionInput,
@@ -561,7 +562,7 @@ def create_app(
         research_tools = {
             "/api/catalog/entries": "lookup_catalog",
             "/api/research-plans/validate": "validate_plan",
-            "/api/experiments": "run_experiment",
+            "/api/experiments": "list_experiments" if request.method == "GET" else "run_experiment",
         }
         tool = research_tools.get(request.url.path)
         if request.url.path.startswith("/api/experiments/"):
@@ -621,6 +622,41 @@ def create_app(
               responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 429, 503)})
     def run_experiment(request: Request, command: ExperimentCommand, actor: SessionActor):
         return _runtime(request).experiments.submit(actor, command)
+
+    @app.get("/api/experiments", response_model=ExperimentPage,
+             responses={code: {"model": ErrorResponse} for code in (403, 410, 413, 422, 503)})
+    def list_experiments(request: Request, actor: SessionActor, filters: str | None = None,
+                         metric: str | None = None, order_by: str | None = None,
+                         select: Annotated[list[str] | None, Query()] = None,
+                         limit: int = 20, cursor: str | None = None):
+        args = list_query_arguments(request, select, limit, cursor,
+                                    filters=filters, metric=metric, order_by=order_by)
+        try:
+            query = ExperimentListQuery.model_validate(args)
+        except ValidationError as error:
+            path = json_pointer(error.errors()[0]["loc"])
+            raise ResearchOperationError(
+                "INVALID_INPUT", "Invalid experiment query", path=path
+            ) from error
+        return _runtime(request).experiments.list(actor, query)
+
+    def list_query_arguments(request, select, limit, cursor, **objects):
+        if set(request.query_params) - {"select", "limit", "cursor", *objects}:
+            raise ResearchOperationError("INVALID_INPUT", "Unknown list query parameter")
+        args = {"limit": limit}
+        if cursor is not None:
+            args["cursor"] = cursor
+        if select is not None:
+            args["select"] = select
+        for name, raw in objects.items():
+            if raw is not None:
+                try:
+                    args[name] = json.loads(raw)
+                except ValueError as error:
+                    raise ResearchOperationError(
+                        "INVALID_INPUT", "Expected JSON", path="/" + name
+                    ) from error
+        return args
 
     @app.get("/api/experiments/{id}", response_model=ExperimentDetail,
              responses={code: {"model": ErrorResponse} for code in (403, 404, 422, 503)})

@@ -143,3 +143,92 @@ def test_metric_horizon_upgrade_preserves_values_rolls_back_and_replays(prior_da
             **metrics,
             "rank_ic_by_horizon": {"1": None, "5": 0.125, "20": 0},
         }
+
+
+def test_result_pages_backfill_reads_verified_reports_and_rolls_back(
+    prior_database, rustfs_admin, tmp_path
+):
+    from psycopg.types.json import Jsonb
+
+    from thesistrace.migrations import experiment_pages_0014 as pages
+    from thesistrace.migrations import factor_metrics_0013
+    from thesistrace.publication import JsonPayload, Publication, PublicationVerificationError
+    from thesistrace.researcher import ResearcherIdentity, ResearcherService
+
+    db = prior_database
+    migrate(db, tmp_path, apply=True)
+    factor_metrics_0013.migrate(db, apply=True)
+    owner = ResearcherIdentity(
+        researcher_id=uuid4(), email="reader@example.test", display_label="Reader"
+    )
+    ResearcherService(db).bootstrap(owner)
+    bucket = "index-backfill-" + uuid4().hex
+    rustfs_admin.create_bucket(Bucket=bucket)
+    publication = Publication(db, rustfs_admin, bucket=bucket)
+    row = dict(
+        metric_id="mean_daily_rank_ic",
+        metric_version="1",
+        horizon_sessions=65,
+        period_from="2025-01-02",
+        period_to="2025-12-31",
+        unit="ratio",
+        value=0,
+        reason=None,
+    )
+    prepared = publication.prepare(
+        kind="research.result",
+        payloads={"research_report": JsonPayload({"summary": [row]})},
+        provenance={"id": "E1"},
+    )
+    immutable = {"research_kind": "factor_evaluation", "research_plan": {}}
+    with db.transaction() as tx:
+        published = publication.record(tx, prepared)
+        tx.execute(
+            "INSERT INTO research_runs.run_ownership(researcher_id,run_id) VALUES (%s,'E1')",
+            (owner.researcher_id,),
+        )
+        tx.execute(
+            "INSERT INTO research_runs.runs(researcher_id,id,name,folder_id,"
+            "requested_start_date,requested_end_date,status,immutable_input,"
+            "result_manifest_sha256,result_provenance) VALUES "
+            "(%s,'E1','existing','folder_default','2025-01-02','2025-12-31',"
+            "'succeeded',%s,%s,%s)",
+            (owner.researcher_id, Jsonb(immutable), published.manifest_sha256, Jsonb({})),
+        )
+    with pytest.raises(PublicationVerificationError):
+        pages.migrate(db, publication, apply=True)
+    with db.transaction() as tx:
+        assert (
+            tx.execute("SELECT to_regclass('research_runs.list_snapshots') name").fetchone()["name"]
+            is None
+        )
+        assert (
+            tx.execute("SELECT fingerprint FROM thesistrace_meta.schema_contract").fetchone()[
+                "fingerprint"
+            ]
+            == pages.SOURCE
+        )
+        tx.execute("UPDATE research_runs.runs SET result_provenance=%s", (Jsonb({"id": "E1"}),))
+    assert pages.migrate(db, publication)["status"] == "validated"
+    assert pages.migrate(db, publication, apply=True)["reports"] == 1
+    assert pages.migrate(db, publication, apply=True)["status"] == "already_current"
+    verify_schemas(db, pages.target_schemas())
+    with db.transaction() as tx:
+        stored = tx.execute(
+            "SELECT immutable_input,result_manifest_sha256,report_metrics FROM research_runs.runs"
+        ).fetchone()
+        assert stored["immutable_input"] == immutable
+        assert stored["result_manifest_sha256"] == published.manifest_sha256
+        assert stored["report_metrics"] == [
+            {
+                "key": {
+                    "id": "mean_daily_rank_ic",
+                    "version": "1",
+                    "horizon_sessions": 65,
+                    "period": {"from": "2025-01-02", "to": "2025-12-31"},
+                },
+                "value": 0,
+                "unit": "ratio",
+                "reason": None,
+            }
+        ]

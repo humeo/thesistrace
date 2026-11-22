@@ -196,6 +196,7 @@ from thesistrace.research_run.queries import (
     sort_expression,
 )
 from thesistrace.research_run.quota import daily_run_count
+from thesistrace.research_run.reporting import published_metric_values
 from thesistrace.research_run.result import (
     ResearchResultError,
     SemanticResultSectionRead,
@@ -1601,7 +1602,7 @@ class ResearchRunService:
                         self._progress("checkpoint", claim.run_id)
                     if chunk["final"] is True:
                         with self._publication.staging():
-                            prepared, provenance, key_metrics, holding_prepared = (
+                            prepared, provenance, key_metrics, holding_prepared, metrics = (
                                 self._prepare_execution_result(claim, chunk)
                             )
                             self._progress("prepared", claim.run_id)
@@ -1614,7 +1615,7 @@ class ResearchRunService:
                                 prepared,
                                 provenance,
                                 key_metrics,
-                                holding_prepared,
+                                holding_prepared, metrics,
                             )
                         emit(
                             _research_event(
@@ -2462,7 +2463,7 @@ class ResearchRunService:
                        run.requested_start_date, run.requested_end_date,
                        run.created_at, run.immutable_input,
                        run.result_manifest_sha256, run.result_provenance,
-                       run.key_metrics, run.failure_reason, run.execution_owner,
+                       run.key_metrics, run.report_metrics, run.failure_reason, run.execution_owner,
                        progress.phase AS progress_phase,
                        progress.completed_warmup_sessions,
                        progress.total_warmup_sessions,
@@ -3459,7 +3460,7 @@ class ResearchRunService:
         claim: ResearchRunExecutionClaim,
         chunk: Mapping[str, object],
     ) -> tuple[PreparedPublication, dict[str, object], ResearchRunKeyMetrics,
-               PreparedPublication | None]:
+               PreparedPublication | None, list[dict]]:
         assert self._publication is not None
         final_values = chunk.get("final_values")
         if not isinstance(final_values, Mapping):
@@ -3506,7 +3507,9 @@ class ResearchRunService:
                 provenance={**provenance, "holding_unit_id": claim.run_id},
                 staging_authority=lambda: self._authorize_result_staging(claim),
             )
-        return prepared, provenance, key_metrics, holding_prepared
+        report = assembled.payloads.get("research_report")
+        metrics = published_metric_values(report.value) if report else []
+        return prepared, provenance, key_metrics, holding_prepared, metrics
 
     def _commit_execution_chunk(
         self,
@@ -3840,6 +3843,7 @@ class ResearchRunService:
         provenance: dict[str, object],
         key_metrics: ResearchRunKeyMetrics,
         holding_prepared: PreparedPublication | None,
+        metrics: list[dict],
     ) -> None:
         assert self._publication is not None
         assert self._dataset_lifecycle is not None
@@ -3877,7 +3881,8 @@ class ResearchRunService:
                 """
                 UPDATE research_runs.runs
                 SET status = 'succeeded', result_manifest_sha256 = %s,
-                    result_provenance = %s, key_metrics = %s, failure_reason = NULL,
+                    result_provenance = %s, key_metrics = %s, report_metrics = %s,
+                    failure_reason = NULL,
                     updated_at = now()
                 WHERE researcher_id = %s AND id = %s
                   AND status = 'running' AND execution_fence = %s
@@ -3885,7 +3890,7 @@ class ResearchRunService:
                 (
                     published.manifest_sha256,
                     Jsonb(provenance),
-                    Jsonb(key_metrics.model_dump(mode="json")),
+                    Jsonb(key_metrics.model_dump(mode="json")), Jsonb(metrics),
                     claim.researcher_id,
                     claim.run_id,
                     claim.fence,

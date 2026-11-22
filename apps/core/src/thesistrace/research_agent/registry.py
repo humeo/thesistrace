@@ -155,6 +155,7 @@ from thesistrace.research_run import (
     ResearchRunTrackingUnavailable,
     StartTrackingCommand,
 )
+from thesistrace.research_run.lists import ExperimentListQuery, ExperimentPage
 from thesistrace.research_run.models import ResearchKind, ResearchSpec, ResearchSpecDiagnostics
 from thesistrace.research_run.reports import EvidenceQuery, ResearchResults, ResultQuery, ResultRead
 
@@ -412,7 +413,8 @@ DESTRUCTIVE_TOOL_ANNOTATIONS = ToolAnnotations(
 )
 
 PUBLIC_RESEARCH_TOOLS = {
-    "run_experiment", "get_experiment", "cancel_experiment", "lookup_catalog", "validate_plan",
+    "run_experiment", "get_experiment", "list_experiments", "cancel_experiment",
+    "lookup_catalog", "validate_plan",
     "read_result",
     "read_evidence",
 }
@@ -532,6 +534,13 @@ class ResearchAgentCapabilityRegistry:
                 required_scope=ResearchAgentScope.RESEARCH_EXECUTE,
                 input_model=ExperimentCommand, output_model=ExperimentReceipt,
                 annotations=EFFECTFUL_TOOL_ANNOTATIONS, handler=self.run_experiment,
+            ),
+            ResearchAgentCapability(
+                name="list_experiments",
+                description="Filter or rank owned experiments by published metrics.",
+                required_scope=ResearchAgentScope.RESEARCH_READ,
+                input_model=ExperimentListQuery, output_model=ExperimentPage,
+                annotations=READ_ONLY_TOOL_ANNOTATIONS, handler=self.list_experiments,
             ),
             ResearchAgentCapability(
                 name="get_experiment",
@@ -1083,6 +1092,9 @@ class ResearchAgentCapabilityRegistry:
         return self._modules.experiments.submit(
             self._authority, ExperimentCommand.model_validate(arguments),
         )
+
+    def list_experiments(self, **arguments) -> ExperimentPage:
+        return self._modules.experiments.list(self._authority, ExperimentListQuery(**arguments))
 
     def get_experiment(self, id: str, include_plan: bool = False) -> ExperimentDetail:
         return self._modules.experiments.get(

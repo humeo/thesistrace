@@ -19,8 +19,8 @@ from thesistrace.entrypoints.runtime import core_environment_is_configured
 from thesistrace.entrypoints.schema import initialize_core
 
 
-def momentum_market(asset_count=30):
-    sessions = _weekday_sessions(date(2025, 8, 4), 45)
+def momentum_market(asset_count=30, session_count=45):
+    sessions = _weekday_sessions(date(2025, 8, 4), session_count)
     market = canonical_market(sessions, asset_count)
     signals = [*range(1, 13), *range(-18, 0)]
     returns = [-5, -6, -3, -4, -1, -2, 1, 0, 3, 2, 5, 4, *range(-24, -6)]

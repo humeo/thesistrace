@@ -431,3 +431,15 @@ upgrade only by stopping writers and restoring the verified backup with its matc
 release; never reset data or rewrite a fingerprint to bypass verification.
 
 Product and merchant configuration: [Creem billing](creem-billing.md).
+
+
+## Core 0014 · 实验指标与分页
+
+源版本为 0013（`b10b6368c51d51f66197cb26c4be94b98ab723a99b858e2ed6f5f4b3436f6cd4`），目标指纹为 `cd8f3a81190f03e7685aab6e46e1066911210df38b7406d1dd66f77ed4943f4a`。停止写入并备份 PostgreSQL，使用所有者数据库连接和这套部署的对象存储运行预检。
+
+```sh
+uv run --project apps/core python -m thesistrace.migrations.experiment_pages_0014
+uv run --project apps/core python -m thesistrace.migrations.experiment_pages_0014 --apply --database-backup <verified-dump>
+```
+
+预检逐份校验当前契约下已发布实验的原始报告。写入阶段将报告里的标量值、周期、统计区间和缺值原因回填到实验记录，保留原报告引用。任一原始报告缺失或校验失败会回滚整次变更。验收时核对迁移收据里的报告数、升级前后实验 ID 和结果引用，以及重复执行返回的 `already_current`。

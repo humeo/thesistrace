@@ -55,6 +55,7 @@ from thesistrace.research_run import (
     research_result_manifest_is_referenced,
 )
 from thesistrace.research_run.execution import SupervisedResearchExecutor
+from thesistrace.research_run.lists import ListSnapshots
 from thesistrace.research_run.planning import DEFAULT_RESEARCH_EXECUTION_MEMORY_BYTES
 from thesistrace.research_run.reports import ResearchResults
 from thesistrace.research_run.result import read_semantic_result_section
@@ -325,7 +326,10 @@ def _open_runtime(
         yield CoreRuntime(
             pagination=pagination,
             catalog=ResearchCatalog(dataset_admission, pagination),
-            plans=plans, experiments=ResearchExperiments(research_runs, plans),
+            plans=plans,
+            experiments=ResearchExperiments(
+                research_runs, plans, ListSnapshots(database, pagination)
+            ),
             results=results,
             database=database,
             data_overview=data_overview,

@@ -22,6 +22,12 @@ def query_fingerprint(query: ResearchRunQuery) -> str:
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
+def text_search(text):
+    pattern = "%" + text.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+    return ("(lower(name) LIKE lower(%s) ESCAPE '!' OR search_notes LIKE lower(%s) ESCAPE '!' "
+            "OR search_formula LIKE lower(%s) ESCAPE '!')", [pattern] * 3)
+
+
 def query_predicates(researcher_id: UUID, query: ResearchRunQuery) -> tuple[str, list[object]]:
     clauses = ["researcher_id = %s"]
     values: list[object] = [researcher_id]
@@ -38,11 +44,9 @@ def query_predicates(researcher_id: UUID, query: ResearchRunQuery) -> tuple[str,
         clauses.extend(["requested_start_date = %s", "requested_end_date = %s"])
         values.extend([query.research_period.start_date, query.research_period.end_date])
     if query.search is not None:
-        pattern = "%" + query.search.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
-        clauses.append("(lower(name) LIKE lower(%s) ESCAPE '!' "
-                       "OR search_notes LIKE lower(%s) ESCAPE '!' "
-                       "OR search_formula LIKE lower(%s) ESCAPE '!')")
-        values.extend([pattern] * 3)
+        clause, search_values = text_search(query.search)
+        clauses.append(clause)
+        values.extend(search_values)
     operators = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
     for condition in query.metric_filters:
         clauses.append(f"(key_metrics->>'{condition.metric}')::double precision "
