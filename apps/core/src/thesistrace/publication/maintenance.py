@@ -129,6 +129,12 @@ class PublicationMaintenance:
                     expired = PayloadRetention(
                         self._database, self._publication,
                     ).expire_one_in_transaction(connection)
+                if not expired:
+                    expired = connection.execute(
+                        "DELETE FROM research_runs.list_snapshots WHERE id=(SELECT id FROM "
+                        "research_runs.list_snapshots WHERE expires_at<=now() ORDER BY expires_at "
+                        "LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id"
+                    ).fetchone() is not None
             if not expired:
                 break
             processed += 1

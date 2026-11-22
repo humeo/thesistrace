@@ -171,7 +171,7 @@ async def _ranking_pages(rest, settings, tmp_path):
             "year",
             "half",
         ]
-        metric = {"key": key}
+        metric = {"key": key, "min": 0}
         base = {"metric": metric, "filters": {"q": "动量-%", "kinds": ["factor_evaluation"]}}
         full = read(base).json()
         assert full == await call(base)
@@ -199,6 +199,18 @@ async def _ranking_pages(rest, settings, tmp_path):
         }
         page = read({**base, "limit": 1}).json()
         assert page["items"] == full["items"][:1]
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            requests = [pool.submit(read, {**base, "limit": 1}) for _ in range(2)]
+            assert all(job.result().status_code == 200 for job in requests)
+        with db.transaction() as tx:
+            assert (
+                tx.execute("SELECT count(*) n FROM research_runs.list_snapshot_rows").fetchone()[
+                    "n"
+                ]
+                == 4
+            )
         fixture("better", 0.9, year, 7)
         with db.transaction() as tx:
             tx.execute("DELETE FROM research_runs.runs WHERE id='year'")
@@ -207,6 +219,7 @@ async def _ranking_pages(rest, settings, tmp_path):
                 **base,
                 "limit": 20,
                 "cursor": page["next_cursor"],
+                "metric": {**metric, "min": 0.0},
                 "order_by": {"field": "metric", "direction": "desc"},
             }
         )
@@ -218,3 +231,37 @@ async def _ranking_pages(rest, settings, tmp_path):
         expired = read({**base, "cursor": page["next_cursor"]})
         assert expired.status_code == 410 and expired.json()["error"]["code"] == "CURSOR_EXPIRED"
         assert read({"limit": 101}).status_code == 422
+        for filters, path in (
+            ({"q": "a\x00b"}, "/filters/q"),
+            (
+                {"decision_period": {"from": year["to"], "to": year["from"]}},
+                "/filters/decision_period",
+            ),
+        ):
+            http = read({"filters": filters})
+            assert http.status_code == 422 and http.json()["error"]["path"] == path
+            refused = await mcp.call_tool("list_experiments", {"filters": filters})
+            assert refused.is_error and refused.structured_content["error"]["path"] == path
+        index = rest.get("/api/catalog/entries", params={"ids": "benchmark_return"}).json()
+        assert index["items"][0]["detail"]["metric_key"] == {
+            "id": "benchmark_return",
+            "version": "close-1",
+        }
+        from thesistrace.publication import PublicationMaintenance
+
+        with db.transaction() as tx:
+            tx.execute(
+                "UPDATE publication.maintenance_state SET next_due_at=now()+interval '1 day'"
+            )
+            tx.execute(
+                "UPDATE publication.maintenance_state SET next_due_at=now() "
+                "WHERE job='holding_expiry'"
+            )
+        # This job only expires database references; object reads belong to other maintenance jobs.
+        assert (
+            PublicationMaintenance(db, None, bucket=settings.s3_bucket).run_once()["processed"] >= 1
+        )
+        with db.transaction() as tx:
+            assert not tx.execute(
+                "SELECT 1 FROM research_runs.list_snapshot_rows LIMIT 1"
+            ).fetchone()

@@ -117,13 +117,16 @@ def _rule(kind: CatalogKind, identifier: str, name: str, semantics: str) -> Cata
         "parameters_schema": {"type": "object", "additionalProperties": False},
     }
     if kind == "metric":
-        detail["parameters_schema"] = {
-            "type": "object",
-            "properties": {"horizon_sessions": {"type": "integer", "minimum": 1}},
-            "required": ["horizon_sessions"],
-            "additionalProperties": False,
+        if identifier in {"mean_daily_rank_ic", "quintile_returns"}:
+            detail["parameters_schema"] = {
+                "type": "object",
+                "properties": {"horizon_sessions": {"type": "integer", "minimum": 1}},
+                "required": ["horizon_sessions"],
+                "additionalProperties": False,
+            }
+        detail["metric_key"] = {
+            "id": identifier, "version": "close-1" if identifier == "benchmark_return" else "1",
         }
-        detail["metric_key"] = {"id": identifier, "version": "1"}
     return CatalogEntry(id=identifier, kind=kind, name=name, summary=semantics, detail=detail)
 
 
@@ -218,6 +221,14 @@ def definitions() -> tuple[str, tuple[CatalogEntry, ...], dict[str, str]]:
             ),
         )
     )
+    for key, title, method in (
+        ("total_return", "策略收益", "Closing net assets relative to starting equity."),
+        ("max_drawdown", "最大回撤", "Maximum decline from a previous closing equity peak."),
+        ("turnover", "换手率", "Mean one-way turnover per rebalance."),
+        ("total_fees", "总费用", "Total settled transaction fees in CNY."),
+        ("benchmark_return", "基准收益", "Return from the fixed CSI 300 closing index level."),
+    ):
+        entries.append(_rule("metric", key, title, method))
     for ref, (slot, _, semantics, properties) in MODULES.items():
         name = ref.rsplit(".", 1)[0]
         entries.append(CatalogEntry(id=name, name=name, kind="module", summary=semantics,

@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-from uuid import uuid4
+import json
+from uuid import NAMESPACE_URL, uuid5
 
 from psycopg import OperationalError
+from psycopg.errors import SerializationFailure
 from psycopg.types.json import Jsonb
 from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from thesistrace._paging import InvalidPageCursor, PageCapacityError
 from thesistrace.research_access import ResearchScope
-from thesistrace.research_contract import validate_tool_input
+from thesistrace.research_contract import canonical_json_numbers, validate_tool_input
 from thesistrace.research_errors import ResearchOperationError
 from thesistrace.research_run.queries import text_search
 
@@ -44,72 +46,105 @@ class ListSnapshots:
         self.database, self.pagination = database, pagination
 
     def read(self, *, identity, query, limit, cursor, statement, params, page_type):
-        try:
-            with self.database.transaction() as tx:
-                tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                if cursor:
-                    version = self.pagination.version(cursor, identity=identity, query=query)
-                    live = tx.execute(
-                        "SELECT 1 FROM research_runs.list_snapshots WHERE id=%s "
-                        "AND expires_at>now()",
-                        (version,),
-                    ).fetchone()
-                    if not live:
-                        raise ResearchOperationError("CURSOR_EXPIRED", "Run the list query again")
-                else:
-                    version = str(uuid4())
-
-                def rows(after, count):
-                    if cursor:
-                        records = tx.execute(
-                            "SELECT ordinal,value FROM research_runs.list_snapshot_rows "
-                            "WHERE snapshot_id=%s AND ordinal>%s ORDER BY ordinal LIMIT %s",
-                            (version, after[0] if after else 0, count),
-                        ).fetchall()
-                    else:
-                        records = tx.execute(statement + " LIMIT %s", [*params, count]).fetchall()
-                    return [([r["ordinal"]], r["value"]) for r in records]
-
-                page = self.pagination.immutable_page(
-                    identity=identity,
-                    query=query,
-                    version=version,
-                    limit=limit,
-                    cursor=cursor,
-                    read=rows,
-                    build=lambda items, next_cursor: page_type(
-                        items=items, next_cursor=next_cursor
-                    ),
-                )
-                if cursor is None and page.next_cursor:
-                    tx.execute("DELETE FROM research_runs.list_snapshots WHERE expires_at<=now()")
-                    tx.execute(
-                        "INSERT INTO research_runs.list_snapshots(id) VALUES(%s)", (version,)
+        for attempt in range(3):
+            try:
+                with self.database.transaction() as tx:
+                    tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                    return self._page(
+                        tx, identity, query, limit, cursor, statement, params, page_type
                     )
-                    tx.execute(
-                        "INSERT INTO research_runs.list_snapshot_rows(snapshot_id,ordinal,value) "
-                        "SELECT %s,ordinal,value FROM (" + statement + ") AS frozen",
-                        [version, *params],
-                    )
-                return page
-        except InvalidPageCursor as error:
-            raise ResearchOperationError(
-                "INVALID_INPUT", "Cursor does not match the query", path="/cursor"
-            ) from error
-        except PageCapacityError as error:
-            raise ResearchOperationError(
-                "ROW_TOO_LARGE", "A list row exceeds the page budget"
-            ) from error
-        except (OperationalError, PoolTimeout) as error:
-            raise ResearchOperationError(
-                "TEMPORARILY_UNAVAILABLE", "List storage is unavailable"
-            ) from error
+            except SerializationFailure as error:
+                if attempt == 2:
+                    raise ResearchOperationError(
+                        "TEMPORARILY_UNAVAILABLE", "List changed concurrently"
+                    ) from error
+            except InvalidPageCursor as error:
+                raise ResearchOperationError(
+                    "INVALID_INPUT", "Cursor does not match the query", path="/cursor"
+                ) from error
+            except PageCapacityError as error:
+                raise ResearchOperationError(
+                    "ROW_TOO_LARGE", "A list row exceeds the page budget"
+                ) from error
+            except (OperationalError, PoolTimeout) as error:
+                raise ResearchOperationError(
+                    "TEMPORARILY_UNAVAILABLE", "List storage is unavailable"
+                ) from error
+
+    def _page(self, tx, identity, query, limit, cursor, statement, params, page_type):
+        def render(version, read):
+            return self.pagination.immutable_page(
+                identity=identity,
+                query=query,
+                version=version,
+                limit=limit,
+                cursor=cursor,
+                read=read,
+                build=lambda items, next_cursor: page_type(items=items, next_cursor=next_cursor),
+            )
+
+        if cursor:
+            version = self.pagination.version(cursor, identity=identity, query=query)
+            if not tx.execute(
+                "SELECT 1 FROM research_runs.list_snapshots WHERE id=%s AND expires_at>now()",
+                (version,),
+            ).fetchone():
+                raise ResearchOperationError("CURSOR_EXPIRED", "Run the list query again")
+
+            def resume(after, count):
+                rows = tx.execute(
+                    "SELECT ordinal,value FROM research_runs.list_snapshot_rows "
+                    "WHERE snapshot_id=%s "
+                    "AND ordinal>%s ORDER BY ordinal LIMIT %s",
+                    (version, after[0], count),
+                ).fetchall()
+                return [([r["ordinal"]], r["value"]) for r in rows]
+
+            return render(version, resume)
+        rows = tx.execute(statement + " LIMIT %s", [*params, limit + 1]).fetchall()
+        first = [([r["ordinal"]], r["value"]) for r in rows]
+
+        def initial(after, count):
+            return first
+
+        page = render("00000000-0000-0000-0000-000000000000", initial)
+        if not page.next_cursor:
+            return page
+        # Hash fixed-width digests in result order. Equal projections within this retention
+        # window share one immutable copy, including simultaneous first-page requests.
+        state = tx.execute(
+            "SELECT encode(sha256(string_agg(sha256(convert_to(value::text, 'UTF8')), "
+            "''::bytea ORDER BY ordinal)), 'hex') AS digest, "
+            "floor(extract(epoch FROM now())/900)::bigint AS window FROM (" + statement + ") f",
+            params,
+        ).fetchone()
+        version = str(uuid5(NAMESPACE_URL, json.dumps([identity, query, state], sort_keys=True)))
+        inserted = tx.execute(
+            "INSERT INTO research_runs.list_snapshots(id) VALUES(%s) "
+            "ON CONFLICT DO NOTHING RETURNING id",
+            (version,),
+        ).fetchone()
+        if inserted:
+            tx.execute(
+                "INSERT INTO research_runs.list_snapshot_rows(snapshot_id,ordinal,value) "
+                "SELECT %s,ordinal,value FROM (" + statement + ") f",
+                [version, *params],
+            )
+        return render(version, initial)
 
 
 def list_experiments(actor, request, pages):
     actor.require(ResearchScope.RESEARCH_READ)
-    metric = request.metric
+    metric = canonical_json_numbers(request.metric)
     filters = dict(request.filters or {})
+    for window, path in (
+        (filters.get("decision_period"), "/filters/decision_period"),
+        ((metric or {}).get("key", {}).get("period"), "/metric/key/period"),
+    ):
+        if window and window["from"] > window["to"]:
+            raise ResearchOperationError("INVALID_INPUT", "Date range is reversed", path=path)
+    if "\x00" in filters.get("q", ""):
+        raise ResearchOperationError("INVALID_INPUT", "Invalid search text", path="/filters/q")
     select = request.select or [
         "kind",
         "name",
