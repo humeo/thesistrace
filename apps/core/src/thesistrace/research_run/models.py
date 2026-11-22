@@ -1009,7 +1009,7 @@ class TerminalStrategyPosition(BaseModel):
     execution_shares: int
     adjusted_units: str
     last_adjusted_price: str
-    last_close_adjusted_price: str
+    last_close_adjusted_price: str | None
     remaining_acquisition_cost_cny: str
     holding_cycle_started_session: str
     holding_age: int

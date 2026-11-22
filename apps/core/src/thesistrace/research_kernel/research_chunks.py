@@ -1498,7 +1498,8 @@ def _validated_bounded_strategy_state(state: dict[str, object]) -> dict[str, obj
                 or position["execution_shares"] < 0
                 or not Decimal(str(position["adjusted_units"])).is_finite()
                 or not Decimal(str(position["last_adjusted_price"])).is_finite()
-                or not Decimal(str(position["last_close_adjusted_price"])).is_finite()
+                or (position["last_close_adjusted_price"] is not None
+                    and not Decimal(str(position["last_close_adjusted_price"])).is_finite())
                 or not Decimal(str(position["remaining_acquisition_cost_cny"])).is_finite()
                 or Decimal(str(position["remaining_acquisition_cost_cny"])) < 0
             ):

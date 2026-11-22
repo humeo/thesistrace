@@ -117,7 +117,7 @@ STRATEGY_DAILY_OBSERVATIONS_CONTRACT = ParquetWriterContract(
 )
 TERMINAL_POSITIONS_CONTRACT = ParquetWriterContract(
     name="research-result-terminal-positions",
-    version=2,
+    version=3,
     schema=pa.schema(
         [
             pa.field("instrument_id", pa.string(), nullable=False),
@@ -127,7 +127,7 @@ TERMINAL_POSITIONS_CONTRACT = ParquetWriterContract(
             pa.field("remaining_acquisition_cost_cny", pa.string(), nullable=False),
             pa.field("holding_cycle_started_session", pa.string(), nullable=False),
             pa.field("holding_age", pa.int64(), nullable=False),
-            pa.field("last_close_adjusted_price", pa.string(), nullable=False),
+            pa.field("last_close_adjusted_price", pa.string(), nullable=True),
         ]
     ),
     sort_keys=("instrument_id",),
@@ -847,6 +847,22 @@ def _daily_observations_descriptor(bundle: VerifiedBundle) -> Mapping[str, objec
             raise ResearchResultError("Strategy Daily Observations partition is invalid")
         prior_session = last
     return descriptor
+
+
+def portfolio_observations(publication, ref, start, end):
+    """Read at most one preceding partition to establish the first daily return."""
+    descriptor = _daily_observations_descriptor(
+        publication.read_selected(ref, frozenset({"strategy_daily_observations"}))
+    )
+    parts = descriptor["partitions"]
+    for index, part in enumerate(parts):
+        if end and part["first_session"] > end:
+            return
+        if start and index + 1 < len(parts) and parts[index + 1]["last_session"] < start:
+            continue
+        names = [part["name"]]
+        bundle = publication.read_selected(ref, frozenset(names))
+        yield from _read_selected_daily_observations(bundle, descriptor, names)
 
 
 def _read_selected_daily_observations(

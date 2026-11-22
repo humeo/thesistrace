@@ -5,6 +5,10 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
+
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from thesistrace.daily_holding_evidence import (
     HoldingEvidencePublication,
@@ -225,6 +229,9 @@ class ResultEvidence:
         self._sample_index = []
         self._factor_chunks = 0
         self._checkpoint_count = 0
+        self._closing_nav = None
+        self._closing_peak = None
+        self._closing_drawdown = Decimal(0)
 
     def stage_checkpoint(
         self, ordinal: int, chunk: Mapping[str, object], publication, *, staging_authority
@@ -469,6 +476,23 @@ class ResultEvidence:
                 or row["observation_last_session"].isoformat() != sessions[-1]
             ):
                 raise ResearchCheckpointIntegrityError("Checkpoint observation scope is invalid")
+            if self.scope.input.research_plan is not None:
+                config = self.scope.input.strategy["config"]
+                partial = config.get("settled_at")
+                if self._closing_peak is None:
+                    self._closing_peak = Decimal(self.scope.input.strategy["initial_cash_cny"])
+                content = bundle.payloads["strategy_daily_observations"].content
+                rows = pq.read_table(
+                    pa.BufferReader(content), columns=["session", "net_nav"]
+                ).to_pylist()
+                for observation in rows:
+                    if partial and observation["session"] == partial[:10]:
+                        continue
+                    self._closing_nav = Decimal(observation["net_nav"]).quantize(Decimal("0.01"))
+                    self._closing_peak = max(self._closing_peak, self._closing_nav)
+                    self._closing_drawdown = max(
+                        self._closing_drawdown, 1 - self._closing_nav / self._closing_peak,
+                    )
             self._observations.append((staged, len(sessions), sessions[0], sessions[-1]))
         if sessions and self.scope.input.research_kind == "strategy_backtest":
             references = {
@@ -533,6 +557,7 @@ class ResultEvidence:
                 payloads["research_report"] = portfolio_report(
                     frozen, final_values, self.scope.sessions,
                     self._strategy.buys_on(last_session),
-                    self.scope.input.strategy["config"].get("benchmark_levels", {}),
+                    self.scope.input.strategy["config"],
+                    self._closing_nav, self._closing_drawdown,
                 )
         return AssembledResultEvidence(payloads, holdings, self.scope.sessions)

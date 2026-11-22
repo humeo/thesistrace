@@ -112,12 +112,17 @@ def factor_report(frozen: FrozenResearchPlan, periods: list[dict]) -> JsonPayloa
     )
 
 
-def portfolio_report(frozen, final_values, sessions, bought_on_last_day, benchmark_levels):
+def portfolio_report(
+    frozen, final_values, sessions, bought_on_last_day, config, closing_nav, drawdown
+):
+    benchmark_levels = config.get("benchmark_levels", {})
+    partial = config.get("settled_at")
     terminal = final_values["terminal_strategy_state"]
     summary = final_values["strategy_summary"]
     metrics = summary["metrics"]
-    end = terminal["session"]
-    at = end + "T15:00:00+08:00"
+    end = sessions[-2] if partial else terminal["session"]
+    last_valued = end + "T15:00:00+08:00"
+    at = partial or last_valued
     start = sessions[0]
     window = {"from": start, "to": end}
     initial = Decimal(summary["initial_cash_cny"])
@@ -128,13 +133,13 @@ def portfolio_report(frozen, final_values, sessions, bought_on_last_day, benchma
         "total_return": (
             "1",
             "ratio",
-            float(Decimal(terminal["net_nav"]) / initial - 1),
+            float(closing_nav / initial - 1),
             "Last closing net assets divided by initial equity, minus one.",
         ),
         "max_drawdown": (
             "1",
             "ratio",
-            metrics["maximum_drawdown"]["value"],
+            float(drawdown),
             "Maximum decline from a previous closing equity peak.",
         ),
         "turnover": (
@@ -161,7 +166,11 @@ def portfolio_report(frozen, final_values, sessions, bought_on_last_day, benchma
             "tables": [
                 {
                     **report_tables()[item["table"]],
-                    "window": window,
+                    "window": (
+                        {"from": at[:10], "to": at[:10]}
+                        if item["table"] == "terminal_holdings"
+                        else window
+                    ),
                     "availability": "available",
                     "expires_at": None,
                     "evidence_ref": None,
@@ -205,7 +214,7 @@ def portfolio_report(frozen, final_values, sessions, bought_on_last_day, benchma
                 "as_of": at,
                 "cash": format(Decimal(terminal["net_cash"]), ".2f"),
             },
-            "last_valued_at": at,
+            "last_valued_at": last_valued,
             "valuation_basis": "session_close",
             "return_baseline": {"as_of": None, "net_asset_value": format(initial, ".2f")},
             "benchmark_baseline": {

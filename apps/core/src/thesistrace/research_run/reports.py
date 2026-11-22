@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from bisect import bisect_left
 from datetime import date
 from decimal import Decimal
 from heapq import merge, nsmallest
@@ -21,7 +22,7 @@ from thesistrace.research_errors import ResearchOperationError, ResourceId
 from thesistrace.research_run.factor_result import read_factor_daily_page
 from thesistrace.research_run.factor_samples import read_partition
 from thesistrace.research_run.models import FrozenResearchPlan
-from thesistrace.research_run.result import read_semantic_result_section
+from thesistrace.research_run.result import portfolio_observations, read_semantic_result_section
 from thesistrace.research_run.service import ResearchRunService
 from thesistrace.strategy_evidence import event_partition_descriptors, read_strategy_event_partition
 
@@ -166,9 +167,14 @@ def _factor_day_rows(observations, table):
                 )
             elif table == "factor_missing_counts":
                 result.extend(
-                    {**coords, "stage": "label",
-                     "reason": "unmatured" if reason == "right_censored_by_research_period_end"
-                     else reason, "count": n}
+                    {
+                        **coords,
+                        "stage": "label",
+                        "reason": "unmatured"
+                        if reason == "right_censored_by_research_period_end"
+                        else reason,
+                        "count": n,
+                    }
                     for reason, n in missing.items()
                 )
             elif table == "factor_quantile_returns":
@@ -245,7 +251,7 @@ class ResearchResults:
         sample_ref = None
         for descriptor in report["tables"]:
             if descriptor["kind"] == "evidence":
-                sample_ref = f'{descriptor["name"]}.{result_ref}'
+                sample_ref = f"{descriptor['name']}.{result_ref}"
                 retention = self._retention.describe(ref)
                 descriptor.update(
                     evidence_ref=sample_ref,
@@ -267,11 +273,19 @@ class ResearchResults:
                     "coverage": report["coverage"],
                     "account_snapshot": (
                         {**report["account_snapshot"], "account_ref": "account." + result_ref}
-                        if "account_snapshot" in report else None
+                        if "account_snapshot" in report
+                        else None
                     ),
-                    **{key: report[key] for key in (
-                        "last_valued_at", "return_baseline", "benchmark_baseline", "valuation_basis"
-                    ) if key in report},
+                    **{
+                        key: report[key]
+                        for key in (
+                            "last_valued_at",
+                            "return_baseline",
+                            "benchmark_baseline",
+                            "valuation_basis",
+                        )
+                        if key in report
+                    },
                 }
             )
         table = next((item for item in report["tables"] if item["name"] == name), None)
@@ -294,7 +308,7 @@ class ResearchResults:
 
         def rows_for(after):
             if name in {"portfolio_daily_account", "terminal_holdings"}:
-                return _portfolio_rows(self._publication, ref, report, name, after)
+                return _portfolio_rows(self._publication, ref, report, name, after, filters)
             if name in {"factor_summary", "portfolio_summary"}:
                 return sorted(report["summary"], key=lambda item: [item[k] for k in primary_key])
             else:
@@ -382,33 +396,70 @@ class ResearchResults:
             if name == "execution_events":
 
                 def events(after):
-                    def source():
-                        for section in (
-                            "strategy_orders",
-                            "strategy_fills",
-                            "strategy_execution_constraints",
-                            "strategy_targets",
-                        ):
-                            desc = self._publication.read_selected_in_transaction(
-                                tx,
-                                ref,
-                                frozenset({section}),
-                            )
-                            for part in event_partition_descriptors(desc, section):
-                                for raw in read_strategy_event_partition(
-                                    section, payload(part["name"])
-                                ):
-                                    yield from _execution_rows(section, raw, report)
-
-                    return nsmallest(
-                        query.limit + 1,
-                        (
-                            row
-                            for row in source()
-                            if (not after or [row["event_id"]] > after) and _matches(row, filters)
-                        ),
-                        key=lambda row: row["event_id"],
+                    sections = {
+                        "strategy_orders",
+                        "strategy_fills",
+                        "strategy_execution_constraints",
+                        "strategy_targets",
+                    }
+                    desc = self._publication.read_selected_in_transaction(
+                        tx, ref, frozenset(sections)
                     )
+                    parts = sorted(
+                        (part["first"], part["last"], section, part["name"])
+                        for section in sections
+                        for part in event_partition_descriptors(desc, section)
+                    )
+                    order_parts = event_partition_descriptors(desc, "strategy_orders")
+                    order_ends = [part["last"] for part in order_parts]
+                    cached_orders = {}
+                    cached_part = None
+
+                    def parent_quantity(raw):
+                        nonlocal cached_part, cached_orders
+                        i = bisect_left(order_ends, [raw["session"], raw["order_id"]])
+                        if i >= len(order_parts):
+                            raise ValueError("Fill has no published parent order")
+                        part = order_parts[i]["name"]
+                        if part != cached_part:
+                            cached_orders = {
+                                row["order_id"]: row["legal_quantity"]
+                                for row in read_strategy_event_partition(
+                                    "strategy_orders", payload(part)
+                                )
+                            }
+                            cached_part = part
+                        return cached_orders[raw["order_id"]]
+
+                    selected = []
+                    size = query.limit + 1
+                    for low, high, section, part in parts:
+                        if len(selected) == size and ".".join(low) > selected[-1]["event_id"]:
+                            break
+                        if after and ".".join(high) + "\uffff" < after[0]:
+                            continue
+                        if "session" in filters and not _overlaps(
+                            low[0], high[0], filters["session"]
+                        ):
+                            continue
+
+                        def candidates(section, part):
+                            for raw in read_strategy_event_partition(section, payload(part)):
+                                for row in _execution_rows(section, raw, report):
+                                    if section == "strategy_fills":
+                                        row["target_shares"] = parent_quantity(raw)
+                                    row["event_id"] = row["session"] + "." + row["event_id"]
+                                    if (not after or [row["event_id"]] > after) and _matches(
+                                        row, filters
+                                    ):
+                                        yield row
+
+                        selected = nsmallest(
+                            size,
+                            chain(selected, candidates(section, part)),
+                            key=lambda row: row["event_id"],
+                        )
+                    return selected
 
                 return page(events, {**metadata, "availability": "available"})
 
@@ -455,35 +506,60 @@ class ResearchResults:
         return value if value is not None else empty("expired")
 
 
-def _portfolio_rows(publication, ref, report, name, after):
-    holdings = name == "terminal_holdings"
-    previous = Decimal(report["return_baseline"]["net_asset_value"])
-    basis = report["benchmark_baseline"]["level"]
-    cursor = "equity:" + after[0] if holdings and after else None
-    while True:
-        page = read_semantic_result_section(
-            publication,
-            ref,
-            research_kind="strategy_backtest",
-            section="terminal_positions" if holdings else "strategy_observations",
-            after=cursor,
-            limit=100,
-        )
-        for row in page.value:
-            if holdings:
+def _portfolio_rows(publication, ref, report, name, after, filters):
+    if name == "terminal_holdings":
+        cursor = "equity:" + after[0] if after else None
+        while True:
+            page = read_semantic_result_section(
+                publication,
+                ref,
+                research_kind="strategy_backtest",
+                section="terminal_positions",
+                after=cursor,
+                limit=100,
+            )
+            snapshot_at = report["account_snapshot"]["as_of"]
+            for row in page.value:
                 stock = row["instrument_id"]
-                value = Decimal(row["adjusted_units"]) * Decimal(row["last_close_adjusted_price"])
+                value = (
+                    Decimal(row["adjusted_units"]) * Decimal(row["last_close_adjusted_price"])
+                    if row["last_close_adjusted_price"] is not None
+                    else None
+                )
                 yield {
                     "asset": stock.removeprefix("equity:"),
                     "shares": row["execution_shares"],
                     "sellable_shares": row["execution_shares"]
                     - report["locked_shares"].get(stock, 0),
-                    "as_of": report["account_snapshot"]["as_of"],
-                    "close_value": f"{value:.2f}",
+                    "as_of": snapshot_at,
+                    "close_value": f"{value:.2f}"
+                    if value is not None and snapshot_at == report["last_valued_at"]
+                    else None,
                 }
-                continue
-            session = row["session"]
-            nav, cash = Decimal(row["net_nav"]), Decimal(row["net_cash"])
+            cursor = page.next_after
+            if cursor is None:
+                return
+    predicate = filters.get("session")
+    low, high = report["coverage"]["window"]["from"], report["last_valued_at"][:10]
+    if isinstance(predicate, str):
+        low, high = max(low, predicate), min(high, predicate)
+    elif isinstance(predicate, dict) and "in" in predicate:
+        low, high = max(low, min(predicate["in"])), min(high, max(predicate["in"]))
+    elif isinstance(predicate, dict):
+        low, high = max(low, predicate.get("gte", low)), min(high, predicate.get("lte", high))
+    if after:
+        low = max(low, after[0])
+    previous = Decimal(report["return_baseline"]["net_asset_value"])
+    basis = report["benchmark_baseline"]["level"]
+    cent = Decimal("0.01")
+    if low > high:
+        return
+    for row in portfolio_observations(publication, ref, low, high):
+        session = row["session"]
+        if session > high:
+            break
+        nav, cash = Decimal(row["net_nav"]).quantize(cent), Decimal(row["net_cash"]).quantize(cent)
+        if session >= low:
             level = report["benchmark_levels"].get(session)
             valid = level is not None and basis is not None
             yield {
@@ -500,10 +576,7 @@ def _portfolio_rows(publication, ref, report, name, after):
                 else None,
                 "benchmark_reason": None if valid else "benchmark_close_unavailable",
             }
-            previous = nav
-        cursor = page.next_after
-        if cursor is None:
-            return
+        previous = nav
 
 
 def _execution_rows(section, raw, report):
@@ -532,10 +605,9 @@ def _execution_rows(section, raw, report):
         identifier, kind, cause = raw["order_id"], "rejected", raw["rejection_reason"]
         requested, filled = raw["legal_quantity"], 0
     elif section == "strategy_execution_constraints":
-        if raw["submitted_quantity"]:
-            return
-        identifier, kind, cause = raw["constraint_id"], "rejected", raw["reason"]
-        requested, filled = raw["legal_quantity"], 0
+        identifier, cause = raw["constraint_id"], raw["reason"]
+        kind = "constrained" if raw["submitted_quantity"] else "rejected"
+        requested, filled = raw["legal_quantity"], None if raw["submitted_quantity"] else 0
     else:
         identifier, kind, cause = raw["fill_id"], "filled", None
         requested = filled = raw["quantity"]

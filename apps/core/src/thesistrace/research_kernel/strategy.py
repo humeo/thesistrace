@@ -207,13 +207,18 @@ def transaction_cost_parts(
             notional * costs["commission_rate_all_in"],
             costs["commission_min_cny"],
         )
-        return {
+        parts = {
             "commission_cny": require_finite_decimal(commission),
             "stamp_duty_cny": require_finite_decimal(
                 notional * costs["stamp_duty_sell_rate"] if side == "sell" else Decimal(0),
             ),
             "transfer_fee_cny": require_finite_decimal(notional * costs["transfer_fee_rate"]),
         }
+        if costs.get("settlement_quantum"):
+            return {
+                key: amount.quantize(costs["settlement_quantum"]) for key, amount in parts.items()
+            }
+        return parts
 
 
 def execution_price_factor(side: str, costs: dict[str, Decimal]) -> Decimal:
@@ -368,6 +373,8 @@ def _execute_strategy(
 
     instruments = research_data.instruments
     policy = strategy.get("policy")
+    if policy:
+        costs["settlement_quantum"] = Decimal("0.01")
     use_close = strategy.get("execution", {}).get("at") == "next_close"
     prices = research_data.close_execution_prices if use_close else research_data.execution_prices
     states = research_data.trading_states
@@ -410,7 +417,11 @@ def _execute_strategy(
                 ),
                 holding_cycle_started_session=str(item["holding_cycle_started_session"]),
                 holding_age=int(item["holding_age"]),
-                last_close_adjusted_price=Decimal(str(item["last_close_adjusted_price"])),
+                last_close_adjusted_price=(
+                    Decimal(str(item["last_close_adjusted_price"]))
+                    if item["last_close_adjusted_price"] is not None
+                    else None
+                ),
             )
             for item in position_rows
         }
@@ -893,7 +904,10 @@ def _execute_strategy(
                 )
                 marks = post_marks
 
-            close_marks = mark_close_positions(session, positions, research_data)
+            # A partial final session can settle verified trades before a close exists.
+            partial = strategy.get("settled_at")
+            close_marks = (marks if partial and partial[:10] == session else
+                           mark_close_positions(session, positions, research_data))
             valuation_marks = close_marks if policy else marks
             gross_nav = money(gross_cash + sum_position_values(positions, valuation_marks))
             net_nav = money(net_cash + sum_position_values(positions, valuation_marks))
@@ -1128,7 +1142,11 @@ def _position_payload(positions: Mapping[str, Position]) -> list[dict[str, objec
             "last_adjusted_price": canonical_decimal(position.last_adjusted_price),
             "holding_cycle_started_session": position.holding_cycle_started_session,
             "holding_age": position.holding_age,
-            "last_close_adjusted_price": canonical_decimal(position.last_close_adjusted_price),
+            "last_close_adjusted_price": (
+                canonical_decimal(position.last_close_adjusted_price)
+                if position.last_close_adjusted_price is not None
+                else None
+            ),
             "remaining_acquisition_cost_cny": canonical_decimal(
                 position.remaining_acquisition_cost_cny,
             ),

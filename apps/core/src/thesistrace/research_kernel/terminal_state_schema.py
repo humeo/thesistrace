@@ -41,7 +41,7 @@ class TerminalPosition(TerminalStateModel):
     adjusted_units: StrictStr
     last_adjusted_price: StrictStr
     remaining_acquisition_cost_cny: StrictStr
-    last_close_adjusted_price: StrictStr
+    last_close_adjusted_price: StrictStr | None
     holding_cycle_started_session: StrictStr
     holding_age: Annotated[StrictInt, Field(ge=1)]
 

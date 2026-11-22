@@ -110,6 +110,7 @@ class CompiledResearch:
     context: dict | None = None
     resolved_signals: dict | None = None
     snapshot: DatasetAdmissionSnapshot | None = None
+    observation: dict | None = None
 
 
 class PlanProblem(ValueError):
@@ -360,8 +361,11 @@ class ResearchPlans:
             self._strategy(task["strategy"], dependencies, universes)
         maturity = None
         estimate = Estimate(sessions=None, max_assets=None, evidence_rows=None)
+        observation = None
         if mode == "historical":
             estimate, maturity = _historical_period(run, task, snapshot, warmup, universes)
+            if not is_factor:
+                observation = _strategy_observation(snapshot, task["strategy"], run["period"])
         fingerprint = sha256(
             canonical_json_bytes(
                 {
@@ -378,7 +382,9 @@ class ResearchPlans:
             last_label_matures_at=maturity,
             estimate=estimate,
         )
-        return CompiledResearch(PlanValidation(preview), plan, context, resolved, snapshot)
+        return CompiledResearch(
+            PlanValidation(preview), plan, context, resolved, snapshot, observation
+        )
 
     @staticmethod
     def _factor(task, run, entries, dependencies):
@@ -507,3 +513,53 @@ def _historical_period(run, task, snapshot, warmup, universes):
         max_assets=assets,
         evidence_rows=rows,
     ), maturity
+
+def _is_month_start(session, calendar, index):
+    if index:
+        previous = calendar[index - 1]
+    else:
+        exchange = exchange_sessions()
+        i = bisect_right(exchange, session) - 1
+        previous = exchange[i - 1] if i > 0 else None
+    return previous is None or (previous.year, previous.month) != (session.year, session.month)
+
+
+def _strategy_observation(snapshot, strategy, period):
+    cutoff = datetime.fromisoformat(period["observe_through"]).astimezone(_MARKET)
+    calendar = snapshot.research_sessions
+    start = date.fromisoformat(period["decision_from"])
+    last = date.fromisoformat(period["decision_to"])
+    begin, stop = calendar.index(start), calendar.index(last)
+    schedule = strategy["schedule"]
+    monthly = schedule.get("rule") == "first_session_of_month"
+    month_starts = ([s.isoformat() for i, s in enumerate(calendar[begin:stop+1], begin)
+                     if _is_month_start(s, calendar, i)] if monthly else [])
+    observed = {"end": cutoff.date().isoformat(), "month_starts": month_starts,
+                "settled_at": None}
+    if cutoff.time() >= time(15):
+        return observed
+    ix = calendar.index(cutoff.date())
+    previous = calendar[ix - 1]
+    observed["end"] = previous.isoformat()
+    due = previous <= last and (
+        previous.isoformat() in month_starts if monthly else
+        (ix - 1 - begin) % schedule.get("every_sessions", 1) == 0
+    )
+    if not due or strategy["execution"]["at"] == "next_close" or cutoff.time() < time(9, 30):
+        return observed
+    policy = strategy["policy"]
+    if policy["kind"] != "buy_notional":
+        observed.update(end=cutoff.date().isoformat(), dynamic_cutoff=cutoff.isoformat())
+        return observed
+    stamp = (
+        snapshot.first_trade("equity:" + policy["asset"], cutoff.date().isoformat())
+        if snapshot.first_trade
+        else None
+    )
+    if stamp is None:
+        raise PlanProblem("OPEN_TIME_UNVERIFIABLE", "/context/run/period/observe_through",
+                          "The dataset does not establish when this asset first traded.")
+    settled = datetime.fromisoformat(stamp).astimezone(_MARKET)
+    if settled <= cutoff:
+        observed.update(end=cutoff.date().isoformat(), settled_at=settled.isoformat())
+    return observed
