@@ -17,7 +17,7 @@ from thesistrace.migrations.billing_0011 import release_schemas
 from thesistrace.migrations.financial_indicator import _shape
 
 SOURCE = "702d259e8393f789b1ac8a04e6192d443ccd56a46647e02a238b1ea0220e762e"
-TARGET = "f7ebbe1a74c9a5837ebdcc1e1fd025ff3b4c36f702259d10bb3ea5cd9810c3a2"
+TARGET = "c65ed0a6ef96bce1e5c68c9cf403734a189199d5b3f72adf09edfc6f0d6cfc55"
 MIGRATION = "0012_published_generations"
 TABLE = "data.published_generations"
 
@@ -90,8 +90,11 @@ def migrate(database: PostgresDatabase, mount: Path, *, apply: bool = False) -> 
             head = MountedDatasetHeadStore(mount).current_pointer()
             if head:
                 tx.execute(
-                    "INSERT INTO data.published_generations(manifest_sha256) VALUES (%s) "
-                    "ON CONFLICT DO NOTHING", (head.generation_manifest_sha256,),
+                     "INSERT INTO data.published_generations"
+                    "(manifest_sha256,benchmark_snapshot_sha256) "
+                    "VALUES (%s,%s) ON CONFLICT (manifest_sha256) DO UPDATE "
+                    "SET benchmark_snapshot_sha256=EXCLUDED.benchmark_snapshot_sha256",
+                    (head.generation_manifest_sha256, head.benchmark_snapshot_sha256),
                 )
         shape = _shape(tx, TABLE)
         identity = tx.execute("SELECT attidentity FROM pg_attribute WHERE attrelid=%s::regclass "

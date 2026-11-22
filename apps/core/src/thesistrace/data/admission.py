@@ -7,6 +7,7 @@ from pathlib import Path
 from re import fullmatch
 
 from thesistrace._postgres import PostgresDatabase
+from thesistrace.data.benchmark_snapshot import PreparedBenchmarkSnapshots
 from thesistrace.data.dependencies import generation_family_coverage
 from thesistrace.data.financial_disclosures import DISCOVERY_COVERAGE_KINDS
 from thesistrace.data.generation_store import (
@@ -46,6 +47,8 @@ class DatasetAdmissionSnapshot:
     family_published_through: Mapping[str, date | None] = field(default_factory=dict)
     family_observation_ranges: Mapping[str, DatasetCoverage] = field(default_factory=dict)
 
+    benchmark_closes: Callable[[str, str], dict[str, str]] | None = None
+
     def research_period(self, start: date, end: date) -> tuple[date, ...]:
         if start > end:
             raise ValueError("Research Period dates are reversed")
@@ -79,7 +82,9 @@ class DatasetAdmissionSnapshot:
 class DatasetAdmissionService:
     """Project current Data into the facts needed by Run admission."""
 
-    def __init__(self, database: PostgresDatabase, mount_root: Path | str) -> None:
+    def __init__(self, database: PostgresDatabase, mount_root: Path | str,
+                 benchmark_root: Path | str | None = None) -> None:
+        self._benchmarks = PreparedBenchmarkSnapshots(benchmark_root) if benchmark_root else None
         self._lifecycle = DatasetLifecycle(database, mount_root)
         self._generations = MountedGenerationStore(mount_root)
 
@@ -128,7 +133,17 @@ class DatasetAdmissionService:
                     end = date.fromisoformat(str(coverage["discovery_attempted_through_session"]))
                     if end > complete:
                         gaps[family.family_id] = (complete + timedelta(days=1), end)
+        generation = admission.generation.manifest_sha256
+
+        def benchmark_closes(start, end):
+            ref = self._lifecycle.benchmark_for_generation(generation)
+            if ref is None or self._benchmarks is None:
+                return {}
+            return {level.session: level.close_level for level in self._benchmarks.read(ref).levels
+                    if start <= level.session <= end and level.close_level is not None}
+
         return DatasetAdmissionSnapshot(
+            benchmark_closes=benchmark_closes,
             family_gap_ranges=gaps,
             family_observation_ranges=observation_ranges,
             family_published_through=published,

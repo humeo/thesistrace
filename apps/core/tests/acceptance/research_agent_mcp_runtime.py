@@ -83,6 +83,7 @@ def canonical_market(sessions: tuple[str, ...], asset_count: int) -> dict:
 def publish_current_data(
     settings: CoreSettings, *, daily_fields: bool = False, indicator_fields: bool = False,
     previous: str | None = None, indicator_pending: bool = False, market: dict | None = None,
+    benchmark_closes: dict[str, str] | None = None,
 ) -> tuple[str, ...]:
     if market is None:
         market = canonical_market(_weekday_sessions(date(2026, 8, 3), 75), 51)
@@ -92,7 +93,7 @@ def publish_current_data(
         (
             BenchmarkLevel("2010-01-04", "3500"),
             *(
-                BenchmarkLevel(session, str(4000 + index))
+                BenchmarkLevel(session, str(4000 + index), (benchmark_closes or {}).get(session))
                 for index, session in enumerate(sessions)
             ),
         ),

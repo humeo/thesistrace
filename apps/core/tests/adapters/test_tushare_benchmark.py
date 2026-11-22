@@ -22,14 +22,14 @@ class RecordingProvider:
         fields: Sequence[str],
     ) -> RawSourceResponse:
         self.requests.append((api_name, dict(params), tuple(fields)))
-        return RawSourceResponse(fields=("ts_code", "trade_date", "open"), items=self.rows)
+        return RawSourceResponse(fields=("ts_code", "trade_date", "open", "close"), items=self.rows)
 
 
 def test_source_uses_fixed_index_daily_open_contract_and_orders_rows() -> None:
     provider = RecordingProvider(
         (
-            ("399300.SZ", "20100105", 3545.1900),
-            ("399300.SZ", "20100104", 3592.4700),
+            ("399300.SZ", "20100105", 3545.1900, 3520),
+            ("399300.SZ", "20100104", 3592.4700, 3600),
         )
     )
 
@@ -42,6 +42,7 @@ def test_source_uses_fixed_index_daily_open_contract_and_orders_rows() -> None:
         ("2010-01-04", "3592.47"),
         ("2010-01-05", "3545.19"),
     ]
+    assert [level.close_level for level in levels] == ["3600", "3520"]
     assert provider.requests == [
         (
             "index_daily",
@@ -52,7 +53,7 @@ def test_source_uses_fixed_index_daily_open_contract_and_orders_rows() -> None:
                 "limit": 5000,
                 "offset": 0,
             },
-            ("ts_code", "trade_date", "open"),
+            ("ts_code", "trade_date", "open", "close"),
         )
     ]
 
@@ -62,12 +63,12 @@ def test_source_uses_fixed_index_daily_open_contract_and_orders_rows() -> None:
     [
         (
             (
-                ("399300.SZ", "20100104", 3592.47),
-                ("399300.SZ", "20100104", 3592.48),
+                ("399300.SZ", "20100104", 3592.47, 3600),
+                ("399300.SZ", "20100104", 3592.48, 3600),
             ),
             "DUPLICATE_BENCHMARK_LEVEL",
         ),
-        ((("000300.SH", "20100104", 3592.47),), "MALFORMED_BENCHMARK_PROVIDER_PAYLOAD"),
+        ((("000300.SH", "20100104", 3592.47, 3600),), "MALFORMED_BENCHMARK_PROVIDER_PAYLOAD"),
     ],
 )
 def test_source_rejects_duplicate_or_wrong_identity(

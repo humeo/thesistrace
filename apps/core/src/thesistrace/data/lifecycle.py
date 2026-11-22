@@ -32,8 +32,14 @@ def _record_publication(
     for ref in dict.fromkeys((former_ref, published.generation_manifest_sha256)):
         if ref is not None:
             tx.execute(
-                "INSERT INTO data.published_generations(manifest_sha256) VALUES (%s) "
-                "ON CONFLICT (manifest_sha256) DO NOTHING", (ref,),
+                "INSERT INTO data.published_generations(manifest_sha256,benchmark_snapshot_sha256) "
+                "VALUES (%s,%s) ON CONFLICT (manifest_sha256) DO NOTHING",
+                (
+                    ref,
+                    published.benchmark_snapshot_sha256
+                    if ref == published.generation_manifest_sha256
+                    else None,
+                ),
             )
 
 
@@ -127,6 +133,20 @@ class DatasetLifecycle:
                 "SELECT 1 FROM data.published_generations WHERE manifest_sha256 = %s",
                 (generation_ref,),
             ).fetchone() is not None or self._is_current(generation_ref)
+
+    def benchmark_for_generation(self, generation_ref: str) -> str | None:
+        with self._database.transaction() as tx:
+            row = tx.execute(
+                "SELECT benchmark_snapshot_sha256 FROM data.published_generations "
+                "WHERE manifest_sha256=%s",
+                (generation_ref,),
+            ).fetchone()
+            if row is not None:
+                return row["benchmark_snapshot_sha256"]
+            head = self._heads.current_pointer()
+            if head and head.generation_manifest_sha256 == generation_ref:
+                return head.benchmark_snapshot_sha256
+            return None
 
     def published_through(self, generation_ref: str, ids: list[str] | None) -> list[str]:
         with self._database.transaction() as tx:

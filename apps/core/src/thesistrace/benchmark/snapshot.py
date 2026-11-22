@@ -17,8 +17,8 @@ from typing import Protocol
 
 BENCHMARK_SNAPSHOT_FILENAME = "csi300-price-index-open.json"
 BENCHMARK_SNAPSHOT_FORMAT = "thesistrace-benchmark-snapshot"
-BENCHMARK_SNAPSHOT_VERSION = 1
-BENCHMARK_CONTRACT_VERSION = "tushare-csi300-price-index-open-v1"
+BENCHMARK_SNAPSHOT_VERSION = 2
+BENCHMARK_CONTRACT_VERSION = "tushare-csi300-price-index-daily-v2"
 BENCHMARK_ID = "csi300-price-index-open"
 BENCHMARK_DISPLAY_NAME = "沪深300"
 BENCHMARK_TS_CODE = "399300.SZ"
@@ -27,7 +27,7 @@ BENCHMARK_COORDINATE = "open"
 BENCHMARK_SOURCE_PROVIDER = "tushare"
 BENCHMARK_SOURCE_API_NAME = "index_daily"
 BENCHMARK_SOURCE_FIELD = "open"
-BENCHMARK_SOURCE_FIELDS = ("ts_code", "trade_date", BENCHMARK_SOURCE_FIELD)
+BENCHMARK_SOURCE_FIELDS = ("ts_code", "trade_date", BENCHMARK_SOURCE_FIELD, "close")
 BENCHMARK_START_SESSION = "2010-01-04"
 _SNAPSHOT_MAX_BYTES = 8 * 1024 * 1024
 _SNAPSHOT_LOCK_FILENAME = f".{BENCHMARK_SNAPSHOT_FILENAME}.lock"
@@ -43,6 +43,7 @@ class BenchmarkSnapshotError(ValueError):
 class BenchmarkLevel:
     session: str
     open_level: str
+    close_level: str | None = None
 
 
 @dataclass(frozen=True)
@@ -348,7 +349,7 @@ def encode_benchmark_snapshot(levels: Sequence[BenchmarkLevel], *, published_at:
         "source": {
             "provider": BENCHMARK_SOURCE_PROVIDER,
             "api_name": BENCHMARK_SOURCE_API_NAME,
-            "field": BENCHMARK_SOURCE_FIELD,
+            "fields": ["open", "close"],
         },
         "published_at": timestamp,
         "coverage": {
@@ -357,7 +358,11 @@ def encode_benchmark_snapshot(levels: Sequence[BenchmarkLevel], *, published_at:
             "session_count": len(normalized_levels),
         },
         "levels": [
-            {"session": level.session, "open_level": level.open_level}
+            {
+                "session": level.session,
+                "open_level": level.open_level,
+                "close_level": level.close_level,
+            }
             for level in normalized_levels
         ],
     }
@@ -407,7 +412,7 @@ def _decode_snapshot(content: bytes) -> BenchmarkSnapshot:
         {
             "provider": BENCHMARK_SOURCE_PROVIDER,
             "api_name": BENCHMARK_SOURCE_API_NAME,
-            "field": BENCHMARK_SOURCE_FIELD,
+            "fields": ["open", "close"],
         },
         "BENCHMARK_SOURCE_IDENTITY_INVALID",
     )
@@ -417,9 +422,9 @@ def _decode_snapshot(content: bytes) -> BenchmarkSnapshot:
         raise BenchmarkSnapshotError("BENCHMARK_LEVELS_INVALID")
     levels: list[BenchmarkLevel] = []
     for raw in raw_levels:
-        if not isinstance(raw, dict) or set(raw) != {"session", "open_level"}:
+        if not isinstance(raw, dict) or set(raw) != {"session", "open_level", "close_level"}:
             raise BenchmarkSnapshotError("BENCHMARK_LEVEL_INVALID")
-        levels.append(BenchmarkLevel(session=raw["session"], open_level=raw["open_level"]))
+        levels.append(BenchmarkLevel(raw["session"], raw["open_level"], raw["close_level"]))
     normalized = _validate_levels(tuple(levels))
     coverage = value["coverage"]
     if not isinstance(coverage, dict) or set(coverage) != {
@@ -457,6 +462,11 @@ def _validate_levels(levels: tuple[BenchmarkLevel, ...]) -> tuple[BenchmarkLevel
         if not isinstance(level.open_level, str):
             raise BenchmarkSnapshotError("BENCHMARK_LEVEL_INVALID")
         canonical = _decimal_string(level.open_level)
+        if level.close_level is not None and (
+            not isinstance(level.close_level, str)
+            or _decimal_string(level.close_level) != level.close_level
+        ):
+            raise BenchmarkSnapshotError("BENCHMARK_LEVEL_NOT_CANONICAL")
         if canonical != level.open_level:
             raise BenchmarkSnapshotError("BENCHMARK_LEVEL_NOT_CANONICAL")
         normalized.append(level)
@@ -484,7 +494,8 @@ def _validate_collected_levels(
         if prior is not None and level.session <= prior:
             raise BenchmarkSnapshotError("BENCHMARK_SESSIONS_NOT_STRICTLY_ORDERED")
         canonical = _decimal_string(level.open_level)
-        normalized.append(BenchmarkLevel(level.session, canonical))
+        close = None if level.close_level is None else _decimal_string(level.close_level)
+        normalized.append(BenchmarkLevel(level.session, canonical, close))
         prior = level.session
     if start_session == BENCHMARK_START_SESSION and normalized[0].session != start_session:
         raise BenchmarkSnapshotError("BENCHMARK_COVERAGE_START_INVALID")

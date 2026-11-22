@@ -295,6 +295,10 @@ class ResearchExperiments:
                     previous = session
                 config["month_starts"] = month_starts
             common["end_date"] = cutoff.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
+            if compilation.snapshot.benchmark_closes is not None:
+                config["benchmark_levels"] = compilation.snapshot.benchmark_closes(
+                    common["start_date"], common["end_date"],
+                )
             executable = PolicyStrategyAdmissionCommand(
                 research_kind="strategy_backtest", strategy_mode="policy",
                 config=config, universe="top3000", initial_cash_cny=initial["amount"],

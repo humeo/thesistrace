@@ -251,7 +251,9 @@ def _open_runtime(
         )
         s3.list_buckets()
         publication = Publication(database, s3, bucket=settings.s3_bucket)
-        dataset_admission = DatasetAdmissionService(database, settings.data_mount)
+        dataset_admission = DatasetAdmissionService(
+            database, settings.data_mount, settings.benchmark_mount
+        )
         dataset_lifecycle = DatasetLifecycle(database, settings.data_mount)
         dataset_lifecycle.current_pointer()
         data_overview: DatasetOverviewService | None = None
