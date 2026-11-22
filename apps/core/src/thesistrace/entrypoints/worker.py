@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import os
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -379,22 +379,6 @@ def _execution_event(
         )
 
     return enriched
-
-
-def _process_tracking(
-    runtime: CoreRuntime,
-    on_claim: Callable[[str, str], None],
-    emit: WorkerEventSink,
-) -> bool:
-    from thesistrace.daily_track import DailyTrackProgressionFailed
-
-    try:
-        return runtime.daily_tracks.process_next(
-            on_claim=on_claim,
-            on_execution_event=emit,
-        )
-    except DailyTrackProgressionFailed:
-        return True
 
 
 def _emit_event(event: dict[str, object]) -> None:

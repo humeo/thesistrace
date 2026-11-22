@@ -18,8 +18,6 @@ from thesistrace.benchmark import (
     validate_independent_benchmark_mount,
 )
 from thesistrace.daily_track import DailyTrackService, SessionCoordinateRepository
-from thesistrace.daily_track.forward import ForwardTests
-from thesistrace.daily_track.forward_worker import ForwardWorker
 from thesistrace.daily_track.planning import DEFAULT_TRACKING_EXECUTION_MEMORY_BYTES
 from thesistrace.data import (
     DataRefreshService,
@@ -44,6 +42,8 @@ from thesistrace.research_authoring import ResearchAuthoringService
 from thesistrace.research_authoring.batches import ResearchBatches
 from thesistrace.research_authoring.catalog import ResearchCatalog
 from thesistrace.research_authoring.experiments import ResearchExperiments
+from thesistrace.research_authoring.forward import ForwardTests
+from thesistrace.research_authoring.forward_worker import ForwardWorker
 from thesistrace.research_authoring.plans import ResearchPlans
 from thesistrace.research_batch import (
     ResearchBatchService,
@@ -62,6 +62,7 @@ from thesistrace.research_run.lists import ListSnapshots
 from thesistrace.research_run.planning import DEFAULT_RESEARCH_EXECUTION_MEMORY_BYTES
 from thesistrace.research_run.reports import ResearchResults
 from thesistrace.research_run.result import read_semantic_result_section
+from thesistrace.research_run.versions import ResearchReferences
 from thesistrace.researcher import ResearcherService
 
 CORE_ENVIRONMENT_NAMES = (
@@ -326,11 +327,12 @@ def _open_runtime(
             ),
         )
         pagination = ResearchAgentPagination.from_database(database)
-        results = ResearchResults(research_runs, publication, pagination,
+        references = ResearchReferences(database)
+        results = ResearchResults(references, publication, pagination,
                                   PayloadRetention(database, publication))
-        plans = ResearchPlans(dataset_admission, research_runs.find_definition, results.account)
+        plans = ResearchPlans(dataset_admission, references.find_definition, results.account)
         pages = ListSnapshots(database, pagination)
-        experiments = ResearchExperiments(research_runs, plans, pages)
+        experiments = ResearchExperiments(research_runs, plans, pages, references)
         yield CoreRuntime(
             pagination=pagination,
             catalog=ResearchCatalog(dataset_admission, pagination),

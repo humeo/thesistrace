@@ -400,13 +400,13 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
             assert wrong_source.json()["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
 
             runtime = rest.app.state.core_runtime
-            load_documents = runtime.research_runs.result_documents
+            load_documents = runtime.results.references.result_documents
 
             for before, run_id, result_ref in [
                 (True, ids[5], refs[5]),
                 (False, rerun.json()["experiment_id"], latest_week["result_ref"]),
             ]:
-                def delete_during_read(ref):
+                def delete_during_read(ref, *, before=before, run_id=run_id):
                     if not before:
                         captured = load_documents(ref)
                     removed = rest.delete(
@@ -415,10 +415,14 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                     )
                     assert removed.status_code == 204, removed.text
                     # Simulate the transaction boundary once, also for the post-read recheck.
-                    monkeypatch.setattr(runtime.research_runs, "result_documents", load_documents)
+                    monkeypatch.setattr(
+                        runtime.results.references, "result_documents", load_documents
+                    )
                     return load_documents(ref) if before else captured
 
-                monkeypatch.setattr(runtime.research_runs, "result_documents", delete_during_read)
+                monkeypatch.setattr(
+                    runtime.results.references, "result_documents", delete_during_read
+                )
                 missing = rest.get("/api/results/" + result_ref)
                 assert missing.status_code == 404, missing.text
                 assert missing.json()["error"]["code"] == "NOT_FOUND"

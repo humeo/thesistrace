@@ -9,10 +9,10 @@ from test_core_research_agent_mcp_runs import _mcp_client
 from test_momentum_research import momentum_market
 from test_policy_backtest import monthly_cash
 
-from thesistrace.daily_track.forward import first_open_session
 from thesistrace.entrypoints.runtime import core_environment_is_configured
 from thesistrace.entrypoints.schema import initialize_core
 from thesistrace.research_authoring.catalog import DATA_SOURCE
+from thesistrace.research_authoring.forward import first_open_session
 from thesistrace.research_authoring.plans import exchange_sessions
 
 
@@ -118,8 +118,8 @@ def test_only_formula_inputs_require_warmup_history():
     from datetime import date
     from types import SimpleNamespace
 
-    from thesistrace.daily_track.forward_refresh import _ready_sessions
     from thesistrace.data.models import DatasetCoverage
+    from thesistrace.research_authoring.forward_refresh import _ready_sessions
 
     days = tuple(date(2025, 9, day) for day in (16, 17, 18))
     snapshot = SimpleNamespace(

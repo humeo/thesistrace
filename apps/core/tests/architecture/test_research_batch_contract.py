@@ -139,8 +139,8 @@ def test_batch_http_surface_supports_inspection_and_cancellation_without_deletio
     }
     assert ("post", "/api/research-batches") in routes
     assert ("get", "/api/research-batches") in routes
-    assert ("get", "/api/research-batches/{batch_id}") in routes
-    assert ("post", "/api/research-batches/{batch_id}/cancel") in routes
+    assert ("get", "/api/research-batches/{id}") in routes
+    assert ("post", "/api/research-batches/{id}/cancel") in routes
     assert not any(
         method == "delete" and path.startswith("/api/research-batches") for method, path in routes
     )
@@ -172,7 +172,9 @@ def test_batch_schema_keeps_membership_separate_and_claims_structural() -> None:
 
     assert "UNIQUE (research_run_id)" in batch_schema
     assert "REFERENCES research_runs.runs" not in batch_schema
-    assert "research_runs.runs" not in batch_service
+    # The cache checks completed child periods. Only ResearchRun can mutate a child.
+    for verb in ("INSERT INTO", "UPDATE", "DELETE FROM"):
+        assert f"{verb} research_runs.runs" not in batch_service
     assert "execution_owner text DEFAULT 'ordinary' NOT NULL" in run_schema
     assert "run.execution_owner = 'ordinary'" in run_service
     assert 'execution_owner="research_batch"' in batch_service

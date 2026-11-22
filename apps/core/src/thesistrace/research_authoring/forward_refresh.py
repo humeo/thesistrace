@@ -2,16 +2,18 @@
 
 from bisect import bisect_left, bisect_right
 from datetime import time
+from typing import ClassVar
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, model_validator
 
-from thesistrace.daily_track.forward import MARKET, ForwardInput
 from thesistrace.daily_track.quota import TrackingSelectionError, admit_tracking_action
 from thesistrace.data.fields import alpha_field_catalog
 from thesistrace.research_access import ResearchScope
 from thesistrace.research_authoring.plans import exchange_sessions
+from thesistrace.research_contract import validate_tool_input
 from thesistrace.research_errors import (
     BusinessError,
     ErrorResponse,
@@ -20,6 +22,19 @@ from thesistrace.research_errors import (
 )
 from thesistrace.research_management import recorded_write
 from thesistrace.researcher.quota import QuotaPolicyUnavailable
+
+MARKET = ZoneInfo("Asia/Shanghai")
+
+
+class ForwardInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    tool: ClassVar[str]
+
+    @model_validator(mode="before")
+    @classmethod
+    def check_wire(cls, arguments):
+        validate_tool_input(cls.tool, arguments)
+        return arguments
 
 
 class RefreshForward(ForwardInput):

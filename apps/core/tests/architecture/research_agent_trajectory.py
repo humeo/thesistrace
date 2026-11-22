@@ -10,56 +10,37 @@ from uuid import UUID
 from jsonschema import ValidationError, validate
 from mcp.types import CallToolResult, TextContent, Tool
 
-EFFECTFUL_TOOLS = frozenset(
-    {
-        "cancel_research_batch",
-        "cancel_experiment",
-        "refresh_daily_track",
-        "retry_daily_track",
-        "start_daily_track",
-        "stop_daily_track",
-        "submit_research_batch",
-        "submit_research_run",
-    }
-)
+from thesistrace.research_contract import tool_names
 
-POLL_TARGET = {
-    "cancel_research_batch": "get_research_batch",
-    "cancel_experiment": "get_research_run",
-    "get_daily_track": "get_daily_track",
-    "get_research_batch": "get_research_batch",
-    "get_research_run": "get_research_run",
-    "refresh_daily_track": "get_daily_track",
-    "retry_daily_track": "get_daily_track",
-    "start_daily_track": "get_daily_track",
-    "stop_daily_track": "get_daily_track",
-    "submit_research_batch": "get_research_batch",
-    "submit_research_run": "get_research_run",
+EFFECTFUL_TOOLS = {
+    "run_experiment",
+    "cancel_experiment",
+    "submit_research_batch",
+    "cancel_research_batch",
+    "start_forward_test",
+    "refresh_forward_test",
+    "stop_forward_test",
 }
-KNOWN_TOOL_NAMES = frozenset(POLL_TARGET) | frozenset(POLL_TARGET.values()) | frozenset(
-    {
-        "diagnose_alpha_formula",
-        "lookup_catalog",
-        "get_daily_track_result",
-        "get_research_context",
-        "get_research_run_result",
-        "list_daily_tracks",
-        "list_research_batches",
-        "list_research_runs",
-    }
-)
-
-
-PUBLIC_PRODUCT_STATES = frozenset(
-    {
-        "authoring_input_rejected",
-        "batch_cancelled",
-        "batch_succeeded",
-        "daily_track_stopped",
-        "daily_track_up_to_date",
-        "research_results_ready",
-    }
-)
+POLL_TARGET = {
+    **dict.fromkeys(("run_experiment", "cancel_experiment", "get_experiment"), "get_experiment"),
+    **dict.fromkeys(
+        ("submit_research_batch", "cancel_research_batch", "get_research_batch"),
+        "get_research_batch",
+    ),
+    **dict.fromkeys(
+        ("start_forward_test", "refresh_forward_test", "stop_forward_test", "get_forward_test"),
+        "get_forward_test",
+    ),
+}
+KNOWN_TOOL_NAMES = tool_names()
+PUBLIC_PRODUCT_STATES = {
+    "research_results_ready",
+    "batch_succeeded",
+    "batch_cancelled",
+    "forward_current",
+    "forward_stopped",
+    "authoring_input_rejected",
+}
 MAX_FAILURE_DIAGNOSTIC_BYTES = 32 * 1024
 
 
@@ -69,7 +50,7 @@ def public_tools(tools: Iterable[Tool]) -> dict[str, Tool]:
 
 def tool_result(outcome: Mapping[str, object]) -> CallToolResult:
     structured = dict(outcome)
-    is_error = "error" in structured or structured.get("outcome") == "rejected"
+    is_error = set(structured) == {"error"}
     return CallToolResult(
         content=[
             TextContent(
@@ -84,11 +65,7 @@ def tool_result(outcome: Mapping[str, object]) -> CallToolResult:
         ],
         structured_content=structured,
         is_error=is_error,
-        meta={
-            "thesistrace/tool-outcome": (
-                "failed" if is_error else "succeeded"
-            )
-        },
+        meta={"thesistrace/tool-outcome": ("failed" if is_error else "succeeded")},
     )
 
 
@@ -207,8 +184,7 @@ class ScriptedPublicMCP:
             raise AssertionError("scripted exchange did not produce a CallToolResult")
         if result.structured_content is None:
             raise AssertionError("public CallToolResult omitted structuredContent")
-        rejected = result.structured_content.get("outcome") == "rejected"
-        if result.is_error != ("error" in result.structured_content or rejected):
+        if result.is_error != (set(result.structured_content) == {"error"}):
             raise AssertionError("public CallToolResult isError disagrees with structuredContent")
         text_blocks = [block for block in result.content if isinstance(block, TextContent)]
         if len(text_blocks) != 1:
@@ -271,29 +247,18 @@ class DeterministicTrajectoryHarness:
         self._required_wait: tuple[str, int] | None = None
         self._permanent_failures: set[tuple[str, str]] = set()
         self._last_public_observation: dict[str, object] | None = None
-        self._run_statuses: dict[str, str] = {}
-        self._batch_statuses: dict[str, str] = {}
-        self._track_statuses: dict[str, str] = {}
-        self._track_phases: dict[str, str] = {}
-        self._track_refresh_eligibility: dict[str, bool] = {}
-        self._track_retry_eligibility: dict[str, bool] = {}
-        self._available_sections: dict[str, tuple[str, ...]] = {}
-        self._observed_result_sections: set[tuple[str, str]] = set()
-        self._next_cursors: dict[tuple[str, str, str], str | None] = {}
-        self._page_counts: Counter[str] = Counter()
-        self._batch_child_order: dict[str, tuple[str, ...]] = {}
-        self._context_loaded = False
-        self._formula_invalid_seen = False
-        self._formula_valid_seen = False
-        self._research_submitted = False
+        self._resources = {}
+        self._read_reports = set()
+        self._page_cursors = {}
+        self._submitted_items = {}
+        self._last_refresh = {}
+        self._last_validation = None
         self._permanent_error_codes: set[str] = set()
 
     def run(self) -> TrajectoryResult:
         try:
             self._contracts = self.transport.discover()
-            self.trajectory.append(
-                {"action": "discover", "tool_count": len(self._contracts)}
-            )
+            self.trajectory.append({"action": "discover", "tool_count": len(self._contracts)})
             for step in range(1, self.max_steps + 1):
                 action = self.model.next_action(self._last_public_observation)
                 finished = self._apply(action)
@@ -338,8 +303,7 @@ class DeterministicTrajectoryHarness:
             self.virtual_time_seconds += action.seconds
             if self.virtual_time_seconds > self.max_virtual_time_seconds:
                 raise AssertionError(
-                    "trajectory exceeded "
-                    f"max_virtual_time_seconds={self.max_virtual_time_seconds}"
+                    f"trajectory exceeded max_virtual_time_seconds={self.max_virtual_time_seconds}"
                 )
             if self._required_wait is not None:
                 tool_name, remaining = self._required_wait
@@ -359,9 +323,7 @@ class DeterministicTrajectoryHarness:
                 raise AssertionError("Tool rediscovery was selected without a changed grant")
             self._contracts = self.transport.discover()
             self._rediscovery_required = False
-            self.trajectory.append(
-                {"action": "rediscover", "tool_count": len(self._contracts)}
-            )
+            self.trajectory.append({"action": "rediscover", "tool_count": len(self._contracts)})
             return None
         self._call_tool(action)
         return None
@@ -452,10 +414,9 @@ class DeterministicTrajectoryHarness:
         self._last_public_observation = outcome
         if self._required_replay is not None:
             self._required_replay = None
-        error = outcome.get("error", {})
-        retry_after = outcome.get("retry_after_seconds")
-        if "retry_after_ms" in error:
-            retry_after = (error["retry_after_ms"] + 999) // 1000
+        error = outcome["error"] if result.is_error else {}
+        delay = error.get("retry_after_ms", outcome.get("poll_after_ms"))
+        retry_after = (delay + 999) // 1000 if isinstance(delay, int) else None
         if isinstance(retry_after, int):
             wait_target = (
                 action.name
@@ -482,217 +443,80 @@ class DeterministicTrajectoryHarness:
             }
         )
 
-    def _validate_outcome_driven_selection(
-        self,
-        tool_name: str,
-        arguments: Mapping[str, object],
-    ) -> None:
-        if tool_name in {"submit_research_run", "submit_research_batch"}:
-            if self._formula_invalid_seen and not self._formula_valid_seen:
-                raise AssertionError("Agent submitted research before Formula correction")
-        if tool_name == "retry_daily_track":
-            track_id = arguments.get("track_id")
-            if not isinstance(track_id, str):
-                return
-            if self._track_statuses.get(track_id) != "blocked":
-                raise AssertionError("Agent selected DailyTrack Retry outside blocked state")
-            if self._track_retry_eligibility.get(track_id) is not True:
-                raise AssertionError("Agent ignored DailyTrack Retry action eligibility")
-        if tool_name == "refresh_daily_track":
-            track_id = arguments.get("track_id")
-            if not isinstance(track_id, str):
-                return
-            if self._track_statuses.get(track_id) != "active":
-                raise AssertionError("Agent selected DailyTrack Refresh outside active state")
-            if self._track_refresh_eligibility.get(track_id) is not True:
-                raise AssertionError("Agent ignored DailyTrack Refresh action eligibility")
-        if tool_name not in {"get_research_run_result", "get_daily_track_result"}:
-            return
-        resource_key = "run_id" if tool_name == "get_research_run_result" else "track_id"
-        resource_id = arguments.get(resource_key)
-        section = arguments.get("section")
-        if not isinstance(resource_id, str) or not isinstance(section, str):
-            return
-        page_key = (tool_name, resource_id, section)
-        provided_cursor = arguments.get("cursor")
-        if page_key not in self._next_cursors:
-            if provided_cursor is not None:
-                raise AssertionError("Agent started Result paging from an unobserved cursor")
-            return
-        expected_cursor = self._next_cursors[page_key]
-        if expected_cursor is None:
-            raise AssertionError("Agent requested a Result page after the terminal page")
-        if provided_cursor != expected_cursor:
-            raise AssertionError("Agent did not follow the returned Result cursor")
+    def _validate_outcome_driven_selection(self, name, args):
+        if name == "run_experiment" and self._last_validation is False:
+            raise AssertionError("An invalid preview must be corrected before admission")
+        if name == "read_result":
+            query = _canonical({k: v for k, v in args.items() if k not in {"cursor", "limit"}})
+            if args.get("cursor") != self._page_cursors.get(query):
+                raise AssertionError("Report cursor belongs to a different query")
 
-    def _observe_outcome(
-        self,
-        tool_name: str,
-        arguments: Mapping[str, object],
-        outcome: Mapping[str, object],
-    ) -> None:
-        if tool_name == "get_research_context" and "code" not in outcome:
-            self._context_loaded = True
-        if tool_name == "diagnose_alpha_formula" and "valid" in outcome:
-            if outcome["valid"] is True:
-                self._formula_valid_seen = True
-            else:
-                self._formula_invalid_seen = True
-        if (
-            tool_name in {"submit_research_run", "submit_research_batch"}
-            and outcome.get("outcome") == "accepted"
-        ):
-            self._research_submitted = True
-
-        direct_status = outcome.get("status")
-        if isinstance(outcome.get("run_id"), str) and isinstance(direct_status, str):
-            self._run_statuses[str(outcome["run_id"])] = direct_status
-        if isinstance(outcome.get("batch_id"), str) and isinstance(direct_status, str):
-            self._batch_statuses[str(outcome["batch_id"])] = direct_status
-        if isinstance(outcome.get("track_id"), str) and isinstance(direct_status, str):
-            self._track_statuses[str(outcome["track_id"])] = direct_status
-
-        resource_id = outcome.get("id")
-        if tool_name == "get_research_run" and isinstance(resource_id, str):
-            status = outcome.get("status")
-            if isinstance(status, str):
-                self._run_statuses[resource_id] = status
-            sections = outcome.get("available_result_sections")
-            if isinstance(sections, list) and all(isinstance(item, str) for item in sections):
-                self._available_sections[resource_id] = tuple(sections)
-        if tool_name == "get_research_batch" and isinstance(resource_id, str):
-            status = outcome.get("status")
-            if isinstance(status, str):
-                self._batch_statuses[resource_id] = status
-            self._observe_batch_items(resource_id, outcome)
-        if tool_name == "get_daily_track" and isinstance(resource_id, str):
-            status = outcome.get("status")
-            if isinstance(status, str):
-                self._track_statuses[resource_id] = status
-            progress = outcome.get("progress")
-            if isinstance(progress, Mapping) and isinstance(progress.get("phase"), str):
-                self._track_phases[resource_id] = str(progress["phase"])
-            eligibility = outcome.get("action_eligibility")
-            if isinstance(eligibility, Mapping):
-                if isinstance(eligibility.get("refresh"), bool):
-                    self._track_refresh_eligibility[resource_id] = bool(
-                        eligibility["refresh"]
-                    )
-                if isinstance(eligibility.get("retry"), bool):
-                    self._track_retry_eligibility[resource_id] = bool(eligibility["retry"])
-
-        if tool_name not in {"get_research_run_result", "get_daily_track_result"}:
+    def _observe_outcome(self, name, args, outcome):
+        if set(outcome) == {"error"}:
             return
-        resource_key = "run_id" if tool_name == "get_research_run_result" else "track_id"
-        resource_id = outcome.get(resource_key)
-        section = outcome.get("section")
-        if not isinstance(resource_id, str) or not isinstance(section, str):
-            return
-        self._observed_result_sections.add((resource_id, section))
-        if "next_cursor" in outcome:
-            page_key = (tool_name, resource_id, section)
-            next_cursor = outcome["next_cursor"]
-            self._next_cursors[page_key] = next_cursor if isinstance(next_cursor, str) else None
-            self._page_counts[tool_name] += 1
+        if name == "validate_plan":
+            self._last_validation = outcome["valid"]
+        if name == "submit_research_batch":
+            self._submitted_items[outcome["batch_id"]] = outcome["items"]
+        if name == "get_research_batch" and args["id"] in self._submitted_items:
+            identities = [
+                {key: item[key] for key in ("item_key", "experiment_id")}
+                for item in outcome["items"]
+            ]
+            if identities != self._submitted_items[args["id"]]:
+                raise AssertionError("Batch detail changed the admitted child identities or order")
+        for field in ("experiment_id", "batch_id", "forward_test_id"):
+            if field in outcome and "state" in outcome:
+                if "id" in args and args["id"] != outcome[field]:
+                    raise AssertionError("The response identifies a different resource")
+                self._resources[outcome[field]] = outcome
+        if name == "refresh_forward_test":
+            self._last_refresh[args["id"]] = outcome["outcome"]
+        if name == "read_result":
+            if args["result_ref"] != outcome["result_ref"] or args.get("table") != outcome.get(
+                "table"
+            ):
+                raise AssertionError("The response identifies a different report or table")
+            query = _canonical({k: v for k, v in args.items() if k not in {"cursor", "limit"}})
+            self._page_cursors[query] = outcome.get("next_cursor")
+            self._read_reports.add(outcome["result_ref"])
 
-    def _observe_batch_items(
-        self,
-        batch_id: str,
-        outcome: Mapping[str, object],
-    ) -> None:
-        items = outcome.get("items")
-        if not isinstance(items, list):
-            return
-        ordered: list[tuple[int, str]] = []
-        for item in items:
-            if not isinstance(item, Mapping):
-                continue
-            ordinal = item.get("ordinal")
-            run_id = item.get("research_run_id")
-            if isinstance(ordinal, int) and isinstance(run_id, str):
-                ordered.append((ordinal, run_id))
-        if ordered:
-            ordinals = [ordinal for ordinal, _ in ordered]
-            if ordinals != sorted(ordinals):
-                raise AssertionError("Research Batch items were not ordered by ordinal")
-            self._batch_child_order[batch_id] = tuple(run_id for _, run_id in ordered)
-
-    def _validate_finish(self, action: Finish) -> None:
+    def _validate_finish(self, action):
         if action.product_state not in PUBLIC_PRODUCT_STATES:
-            raise AssertionError("Scripted model returned an unknown Product State")
-        allowed_artifacts = {
-            "batch_id",
-            "child_result_sections",
-            "context_loaded",
-            "formula_submitted",
-            "ordered_child_run_ids",
-            "result_pages",
-            "result_sections",
-            "run_ids",
-            "track_id",
-        }
-        if not set(action.artifacts) <= allowed_artifacts:
-            raise AssertionError("Scripted model returned unknown artifact fields")
-        if action.product_state == "research_results_ready":
-            run_ids = tuple(action.artifacts.get("run_ids", ()))
-            runs_are_terminal = all(
-                self._run_statuses.get(str(run_id)) == "succeeded" for run_id in run_ids
-            )
-            if not run_ids or not runs_are_terminal:
-                raise AssertionError("Finish did not match observed succeeded ResearchRuns")
-            sections = tuple(action.artifacts.get("result_sections", ()))
-            if not sections or any(
-                not any(
-                    observed_run == run_id and observed_section == section
-                    for observed_run, observed_section in self._observed_result_sections
-                )
-                for run_id, section in zip(run_ids, sections, strict=True)
-            ):
-                raise AssertionError("Finish did not match observed ResearchRun Result sections")
-            if any(
-                section not in self._available_sections.get(str(run_id), ())
-                for run_id, section in zip(run_ids, sections, strict=True)
-            ):
-                raise AssertionError("Finish claimed a Result section not advertised at terminal")
-            if any(cursor is not None for cursor in self._next_cursors.values()):
-                raise AssertionError("Finish left a ResearchRun Result cursor unread")
-        elif action.product_state == "batch_succeeded":
-            batch_id = str(action.artifacts.get("batch_id", ""))
-            if self._batch_statuses.get(batch_id) != "succeeded":
-                raise AssertionError("Finish did not match observed succeeded Research Batch")
-            expected_order = tuple(action.artifacts.get("ordered_child_run_ids", ()))
-            if self._batch_child_order.get(batch_id) != expected_order:
-                raise AssertionError("Finish did not preserve observed Research Batch item order")
-            child_sections = tuple(action.artifacts.get("child_result_sections", ()))
-            if not all(
-                (run_id, section) in self._observed_result_sections
-                for run_id, section in zip(expected_order, child_sections, strict=False)
-            ):
-                raise AssertionError("Finish claimed an unread child ResearchRun Result")
-        elif action.product_state == "batch_cancelled":
-            batch_id = str(action.artifacts.get("batch_id", ""))
-            if self._batch_statuses.get(batch_id) != "cancelled":
-                raise AssertionError("Finish did not match observed cancelled Research Batch")
-        elif action.product_state == "daily_track_up_to_date":
-            track_id = str(action.artifacts.get("track_id", ""))
-            if self._track_phases.get(track_id) != "up_to_date":
-                raise AssertionError("Finish did not match observed DailyTrack Product State")
-            expected_pages = action.artifacts.get("result_pages")
-            if expected_pages != self._page_counts["get_daily_track_result"]:
-                raise AssertionError("Finish did not match observed DailyTrack Result pages")
-            if any(cursor is not None for cursor in self._next_cursors.values()):
-                raise AssertionError("Finish left a DailyTrack Result cursor unread")
-        elif action.product_state == "daily_track_stopped":
-            track_id = str(action.artifacts.get("track_id", ""))
-            if self._track_statuses.get(track_id) != "stopped":
-                raise AssertionError("Finish did not match observed stopped DailyTrack")
-        elif action.product_state == "authoring_input_rejected":
-            if not self._context_loaded or "INVALID_INPUT" not in self._permanent_error_codes:
-                raise AssertionError("Finish did not match observed permanent authoring rejection")
-            if action.artifacts.get("context_loaded") is not self._context_loaded:
-                raise AssertionError("Finish did not match observed Research Context state")
-            if action.artifacts.get("formula_submitted") is not self._research_submitted:
-                raise AssertionError("Finish did not match observed research submission state")
+            raise AssertionError("Unknown product state")
+        if action.product_state == "authoring_input_rejected":
+            if "INVALID_INPUT" not in self._permanent_error_codes:
+                raise AssertionError("No permanent authoring rejection was observed")
+            return
+        resource = action.artifacts.get("id")
+        observed = self._resources.get(resource, {})
+        expected = {
+            "research_results_ready": "succeeded",
+            "batch_succeeded": "succeeded",
+            "batch_cancelled": "cancelled",
+            "forward_current": "active",
+            "forward_stopped": "stopped",
+        }[action.product_state]
+        if observed.get("state") != expected:
+            raise AssertionError("The resource has not reached the reported state")
+        if (
+            action.product_state == "research_results_ready"
+            and observed.get("result_ref") not in self._read_reports
+        ):
+            raise AssertionError("The experiment report was never read")
+        if action.product_state == "batch_succeeded" and any(
+            item["result_ref"] not in self._read_reports
+            for item in observed["items"]
+            if item["state"] == "succeeded"
+        ):
+            raise AssertionError("A completed batch member's report was never read")
+        if (
+            action.product_state == "forward_current"
+            and self._last_refresh.get(resource) != "up_to_date"
+        ):
+            raise AssertionError("The last refresh did not report up to date")
+        if any(self._page_cursors.values()):
+            raise AssertionError("A report page remains unread")
 
     def _estimated_cost_units(self) -> float:
         return (
@@ -771,8 +595,7 @@ def _validate_public_envelope(
     except ValidationError as error:
         path = ".".join(str(part) for part in error.absolute_path) or "<root>"
         raise AssertionError(
-            f"public Tool {envelope} failed JSON Schema at {path} "
-            f"({error.validator})"
+            f"public Tool {envelope} failed JSON Schema at {path} ({error.validator})"
         ) from None
 
 
@@ -781,21 +604,16 @@ def _sanitize_outcome(outcome: Mapping[str, object]) -> dict[str, object]:
     for key in (
         "outcome",
         "code",
-        "status",
-        "section",
-        "run_id",
-        "batch_id",
-        "track_id",
+        "state",
         "replayed",
-        "retry_after_seconds",
+        "poll_after_ms",
+        "retry_after_ms",
         "trace_id",
     ):
         if key in outcome:
             sanitized[key] = outcome[key]
     if "next_cursor" in outcome:
         sanitized["next_cursor_present"] = outcome["next_cursor"] is not None
-    if "available_result_sections" in outcome:
-        sanitized["available_result_sections"] = outcome["available_result_sections"]
     if "items" in outcome and isinstance(outcome["items"], list):
         sanitized["item_count"] = len(outcome["items"])
     return sanitized

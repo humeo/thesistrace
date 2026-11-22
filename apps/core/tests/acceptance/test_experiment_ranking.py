@@ -250,6 +250,7 @@ async def _ranking_pages(rest, settings, tmp_path):
             "version": "close-1",
         }
         from thesistrace.publication import PublicationMaintenance
+        from thesistrace.research_run.lists import expire_one_list_snapshot
 
         with db.transaction() as tx:
             tx.execute(
@@ -260,9 +261,10 @@ async def _ranking_pages(rest, settings, tmp_path):
                 "WHERE job='holding_expiry'"
             )
         # This job only expires database references; object reads belong to other maintenance jobs.
-        assert (
-            PublicationMaintenance(db, None, bucket=settings.s3_bucket).run_once()["processed"] >= 1
+        maintenance = PublicationMaintenance(
+            db, None, bucket=settings.s3_bucket, expire_related=expire_one_list_snapshot,
         )
+        assert maintenance.run_once()["processed"] >= 1
         with db.transaction() as tx:
             assert not tx.execute(
                 "SELECT 1 FROM research_runs.list_snapshot_rows LIMIT 1"

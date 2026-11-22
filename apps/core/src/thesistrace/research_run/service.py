@@ -62,7 +62,6 @@ from thesistrace.publication import (
 )
 from thesistrace.publication.holding_retention import HOLDING_KIND, HoldingRetention
 from thesistrace.publication.serialization import canonical_json_bytes
-from thesistrace.research_access import ResearchScope
 from thesistrace.research_definition import PolicyStrategySpec
 from thesistrace.research_errors import ResearchOperationError
 from thesistrace.research_kernel.alpha_expression import estimate_alpha_run_work
@@ -205,7 +204,7 @@ from thesistrace.research_run.result import (
     read_semantic_result_section,
     read_strategy_reporting_bundle,
 )
-from thesistrace.research_run.versions import read_documents, record_result, release_result
+from thesistrace.research_run.versions import record_result, release_result
 from thesistrace.research_series import OpenTimeUnverifiable
 from thesistrace.researcher.quota import (
     QuotaPolicyLookup,
@@ -469,100 +468,6 @@ class ResearchRunService:
     @property
     def execution_memory_bytes(self) -> int:
         return self._execution_memory_bytes
-
-    def find_definition(self, actor, kind: str, ref: str, *, tx=None) -> dict | None:
-        if tx is None:
-            with self._database.transaction() as transaction:
-                return self.find_definition(actor, kind, ref, tx=transaction)
-        owner = actor.researcher_id
-        # A content-addressed definition can be owned through either source.
-        # Check grants against every matching source before denying access.
-        if kind not in {"plan", "signal", "cost", "module"}:
-            raise ValueError("Unknown research definition kind")
-        sources = [
-            (
-                ResearchScope.RESEARCH_READ,
-                "research_runs.runs",
-                "immutable_input->'research_plan'",
-                "definition",
-            ),
-            (ResearchScope.TRACKING_READ, "daily_tracks.tracks", "origin", "plan"),
-        ]
-        grants = []
-        definition = None
-        for scope, table, document, plan_key in sources:
-            if kind == "plan":
-                statement = (
-                    f"SELECT ({document})->'{plan_key}' AS definition FROM {table} "
-                    f"WHERE researcher_id=%s AND ({document})->>'plan_ref'=%s LIMIT 1"
-                )
-            elif kind in {"cost", "module"}:
-                statement = (
-                    f"SELECT ({document})->'resolved_rules'->%s AS definition FROM {table} "
-                    f"WHERE researcher_id=%s AND (({document})->'resolved_rules') ? %s LIMIT 1"
-                )
-            else:
-                statement = (
-                    f"SELECT item.value->'definition' AS definition FROM {table} "
-                    f"CROSS JOIN LATERAL jsonb_each(({document})->'resolved_signals') item "
-                    "WHERE researcher_id=%s AND item.value->>'signal_ref'=%s LIMIT 1"
-                )
-            args = (ref, owner, ref) if kind in {"cost", "module"} else (owner, ref)
-            row = tx.execute(statement, args).fetchone()
-            if row is not None:
-                grants.append(scope)
-                definition = row["definition"]
-        if grants:
-            actor.require_source(*grants)
-            return definition
-        if self.visible_reference(actor, ref, tx=tx):
-            raise ResearchOperationError("REF_KIND_MISMATCH", f"Reference is not a {kind}")
-        return None
-
-    @staticmethod
-    def _has_reference(tx, owner, ref):
-        prefix, _, manifest = ref.partition(".")
-        source_kind = {
-            "account": "strategy_backtest", "execution_events": "strategy_backtest",
-            "factor_samples": "factor_evaluation",
-        }.get(prefix)
-        if source_kind and manifest:
-            return tx.execute(
-                "SELECT 1 FROM research_runs.runs WHERE researcher_id=%s AND status='succeeded' "
-                "AND immutable_input ? 'research_plan' AND immutable_input->>'research_kind'=%s "
-                "AND result_manifest_sha256=%s LIMIT 1", (owner, source_kind, manifest),
-            ).fetchone()
-        return tx.execute(
-            "SELECT 1 FROM research_runs.runs WHERE researcher_id=%s AND "
-            "(id=%s OR result_manifest_sha256=%s OR immutable_input #>> "
-            "'{research_plan,plan_ref}'=%s OR jsonb_path_exists(immutable_input, "
-            "'$.research_plan.resolved_signals.* ? (@.signal_ref == $ref)',"
-            " jsonb_build_object('ref',%s::text))) LIMIT 1", (owner,ref,ref,ref,ref),
-        ).fetchone()
-
-    def visible_reference(self, actor, ref, *, tx=None):
-        if tx is None:
-            with self._database.transaction() as transaction:
-                return self.visible_reference(actor, ref, tx=transaction)
-        owner = actor.researcher_id
-        scopes = []
-        if self._has_reference(tx, owner, ref):
-            scopes.append(ResearchScope.RESEARCH_READ)
-        prefix, _, digest = ref.partition(".")
-        manifest = digest if prefix in {"execution_events", "account"} else ref
-        tracked = tx.execute(
-            "SELECT 1 FROM daily_tracks.tracks t WHERE t.researcher_id=%s AND "
-            "(t.id=%s OR t.origin->>'plan_ref'=%s OR jsonb_path_exists(t.origin,"
-            "'$.resolved_signals.* ? (@.signal_ref == $ref)', jsonb_build_object('ref',%s::text)) "
-            "OR EXISTS (SELECT 1 FROM daily_tracks.session_checkpoints c "
-            "WHERE c.track_id=t.id AND c.manifest_sha256=%s)) LIMIT 1",
-            (owner, ref, ref, ref, manifest),
-        ).fetchone()
-        if tracked:
-            scopes.append(ResearchScope.TRACKING_READ)
-        if scopes:
-            actor.require_source(*scopes)
-        return bool(scopes)
 
     def current_admission_dataset(self) -> DatasetAdmissionSnapshot | None:
         if self._current_dataset is None:
@@ -2519,89 +2424,6 @@ class ResearchRunService:
             execution_timing=_research_execution_timing(row, summary.status),
             result=result,
         )
-
-    def result_documents(self, result_ref):
-        with self._database.transaction() as tx:
-            return read_documents(tx, result_ref)
-
-    def published_experiment(self, owner: UUID, ref: str):
-        with self._database.transaction() as tx:
-            return tx.execute(
-                "SELECT run.id, run.immutable_input, run.result_provenance, manifest.created_at "
-                "AS published_at FROM research_runs.runs run JOIN publication.manifests manifest "
-                "ON manifest.sha256=run.result_manifest_sha256 "
-                "WHERE run.researcher_id=%s AND run.result_manifest_sha256=%s "
-                "AND run.immutable_input ? 'research_plan' AND run.status='succeeded'",
-                (owner, ref),
-            ).fetchone()
-
-    def published_forward(self, owner, result_ref):
-        with self._database.transaction() as tx:
-            return tx.execute(
-                "SELECT t.id,t.origin,c.boundary_session,c.provenance AS result_provenance,"
-                "c.created_at AS "
-                "published_at "
-                "FROM daily_tracks.session_checkpoints c JOIN daily_tracks.tracks t ON "
-                "t.id=c.track_id "
-                "WHERE t.researcher_id=%s AND c.manifest_sha256=%s AND t.first_session IS NOT NULL "
-                "AND EXISTS(SELECT FROM research_runs.result_versions v WHERE "
-                "v.public_ref=c.manifest_sha256)",
-                (owner, result_ref),
-            ).fetchone()
-
-    def forward_report_segments(self, owner, tid, through, start):
-        after_end = None
-        while True:
-            with self._database.transaction() as tx:
-                rows = tx.execute(
-                    "SELECT c.manifest_sha256,c.provenance,c.boundary_session FROM "
-                    "daily_tracks.session_checkpoints c "
-                    "JOIN daily_tracks.tracks t ON t.id=c.track_id WHERE t.researcher_id=%s "
-                    "AND t.id=%s "
-                    "AND EXISTS(SELECT FROM research_runs.result_versions v WHERE "
-                    "v.public_ref=c.manifest_sha256) AND c.boundary_session<=%s AND "
-                    "c.boundary_session>=%s "
-                    "AND (%s::date IS NULL OR c.boundary_session>%s) ORDER BY "
-                    "c.boundary_session LIMIT 32",
-                    (owner, tid, through, start, after_end, after_end),
-                ).fetchall()
-            for row in rows:
-                yield row["manifest_sha256"]
-            if len(rows) < 32:
-                break
-            after_end = rows[-1]["boundary_session"]
-
-    def forward_input_versions(self, owner, tid, through, start):
-        with self._database.transaction() as tx:
-            with tx.cursor(name="forward_input_versions") as rows:
-                rows.execute(
-                    "SELECT s.day::text AS session, v.data_ref AS "
-                    "data_ref, "
-                    "c.created_at AS recorded_at, c.provenance FROM daily_tracks.tracks t JOIN "
-                    "daily_tracks.session_checkpoints c ON c.track_id=t.id "
-                    "JOIN research_runs.result_versions v ON v.public_ref=c.manifest_sha256 "
-                    "LEFT JOIN daily_tracks.session_progressions j ON c.progression_id=j.id "
-                    "CROSS JOIN LATERAL unnest(COALESCE(j.target_sessions,"
-                    "ARRAY[c.boundary_session])) AS s(day) "
-                    "WHERE t.researcher_id=%s AND t.id=%s AND c.boundary_session<=%s AND "
-                    "s.day>=%s ORDER BY s.day",
-                    (owner, tid, through, start),
-                )
-                for row in rows:
-                    yield {
-                        "session": row["session"],
-                        "stage": "valuation",
-                        "revision": 1,
-                        "data_ref": row["data_ref"],
-                        "observed_at": row["session"]
-                        + (
-                            "T15:00:00+08:00"
-                            if "advance_id" in row["provenance"]
-                            else "T09:30:00+08:00"
-                        ),
-                        "recorded_at": row["recorded_at"].isoformat(),
-                        "observation_kind": "published_snapshot",
-                    }
 
     def experiment_row(self, researcher_id: UUID, run_id: str):
         row = self._run_row(researcher_id, run_id)

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from botocore.client import BaseClient
 from botocore.exceptions import BotoCoreError, ClientError
+from psycopg import Connection
 from psycopg.errors import LockNotAvailable
 
 from thesistrace._postgres import PostgresDatabase
@@ -31,7 +33,11 @@ SWEEP_REST_SECONDS = 3600
 class PublicationMaintenance:
     """One durable, bounded maintenance step, independent of product Worker pools."""
 
-    def __init__(self, database: PostgresDatabase, s3: BaseClient, *, bucket: str) -> None:
+    def __init__(
+        self, database: PostgresDatabase, s3: BaseClient, *,
+        bucket: str, expire_related: Callable[[Connection], bool] | None = None,
+    ) -> None:
+        self._expire_related = expire_related
         self._database = database
         self._s3 = s3
         self._bucket = bucket
@@ -129,12 +135,8 @@ class PublicationMaintenance:
                     expired = PayloadRetention(
                         self._database, self._publication,
                     ).expire_one_in_transaction(connection)
-                if not expired:
-                    expired = connection.execute(
-                        "DELETE FROM research_runs.list_snapshots WHERE id=(SELECT id FROM "
-                        "research_runs.list_snapshots WHERE expires_at<=now() ORDER BY expires_at "
-                        "LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id"
-                    ).fetchone() is not None
+                if not expired and self._expire_related is not None:
+                    expired = self._expire_related(connection)
             if not expired:
                 break
             processed += 1

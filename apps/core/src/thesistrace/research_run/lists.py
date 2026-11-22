@@ -18,6 +18,14 @@ from thesistrace.research_errors import ResearchOperationError
 from thesistrace.research_run.queries import text_search
 
 
+def expire_one_list_snapshot(connection) -> bool:
+    return connection.execute(
+        "DELETE FROM research_runs.list_snapshots WHERE id=(SELECT id FROM "
+        "research_runs.list_snapshots WHERE expires_at<=now() ORDER BY expires_at "
+        "LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id"
+    ).fetchone() is not None
+
+
 class ExperimentListQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     filters: dict | None = None

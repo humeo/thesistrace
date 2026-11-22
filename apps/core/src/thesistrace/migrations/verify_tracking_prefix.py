@@ -4,10 +4,10 @@ from copy import deepcopy
 from decimal import Decimal
 
 from thesistrace.alpha_language import alpha_language
-from thesistrace.daily_track.forward_worker import ForwardWorker
 from thesistrace.data.admission import DatasetAdmissionService
 from thesistrace.research_access import ResearchActor
 from thesistrace.research_authoring.experiments import ResearchExperiments
+from thesistrace.research_authoring.forward_worker import ForwardWorker
 from thesistrace.research_authoring.plans import (
     CompleteValidation,
     PlanRequest,
@@ -16,6 +16,7 @@ from thesistrace.research_authoring.plans import (
 )
 from thesistrace.research_run.execution import ResearchExecutionRequest
 from thesistrace.research_run.service import ResearchRunService
+from thesistrace.research_run.versions import ResearchReferences
 
 
 def without_contract_hashes(value):
@@ -36,14 +37,15 @@ class PrefixVerification:
             max_chunk_sessions=settings.research_max_chunk_sessions,
         )
         self.rules = {}
+        references = ResearchReferences(db)
 
         def find_rule(actor, kind, ref, *, tx=None):
             if kind in {"cost", "module"}:
                 return self.rules.get(ref)
-            return runs.find_definition(actor, kind, ref, tx=tx)
+            return references.find_definition(actor, kind, ref, tx=tx)
 
         self.plans = ResearchPlans(snapshots, find_rule, None)
-        experiments = ResearchExperiments(runs, self.plans, None)
+        experiments = ResearchExperiments(runs, self.plans, None, references)
         self.worker = ForwardWorker(
             db, experiments, runs, publication, settings.data_mount, self.capacity
         )

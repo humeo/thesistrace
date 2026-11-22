@@ -29,7 +29,7 @@ from thesistrace.research_run.factor_result import read_factor_daily_page
 from thesistrace.research_run.factor_samples import read_partition
 from thesistrace.research_run.models import FrozenResearchPlan
 from thesistrace.research_run.result import portfolio_observations, read_semantic_result_section
-from thesistrace.research_run.service import ResearchRunService
+from thesistrace.research_run.versions import ResearchReferences
 from thesistrace.strategy_evidence import event_partition_descriptors, read_strategy_event_partition
 
 
@@ -217,12 +217,12 @@ def _factor_day_rows(observations, table):
 class ResearchResults:
     def __init__(
         self,
-        runs: ResearchRunService,
+        references: ResearchReferences,
         publication: Publication,
         pages: CollectionPagination,
         retention: PayloadRetention,
     ):
-        self._runs = runs
+        self.references = references
         self._publication = publication
         self._pages = pages
         self._retention = retention
@@ -253,7 +253,7 @@ class ResearchResults:
     def _unavailable_or_deleted(self, ref, error):
         # Collection may remove a manifest after the owner and version were observed.
         try:
-            self._runs.result_documents(ref)
+            self.references.result_documents(ref)
         except (PublicationVerificationError, OperationalError, PoolTimeout) as cause:
             raise ResearchOperationError(
                 "TEMPORARILY_UNAVAILABLE", "Result storage is unavailable"
@@ -263,7 +263,7 @@ class ResearchResults:
         ) from error
 
     def _published(self, actor, result_ref, *, evidence_table=None):
-        record = self._runs.published_experiment(actor.researcher_id, result_ref)
+        record = self.references.published_experiment(actor.researcher_id, result_ref)
         if record:
             if evidence_table is not None and evidence_table != (
                 "factor_samples"
@@ -277,7 +277,7 @@ class ResearchResults:
             plan_ref = frozen.plan_ref
             plan = frozen.definition
         else:
-            record = self._runs.published_forward(actor.researcher_id, result_ref)
+            record = self.references.published_forward(actor.researcher_id, result_ref)
             if record is None:
                 raise ResearchOperationError("NOT_FOUND", "Published result was not found")
             if evidence_table is not None and evidence_table != "execution_events":
@@ -285,7 +285,7 @@ class ResearchResults:
             actor.require_source(ResearchScope.TRACKING_READ)
             record["owner"] = {"kind": "forward_test", "forward_test_id": record["id"]}
             plan_ref, plan = record["origin"]["plan_ref"], record["origin"]["plan"]
-        documents = self._runs.result_documents(result_ref)
+        documents = self.references.result_documents(result_ref)
         if documents.source.provenance != record["result_provenance"]:
             raise PublicationVerificationError("Published result does not match the owning record")
         record.update(plan_ref=plan_ref, data_ref=documents.data_ref, source=documents.source)
@@ -296,7 +296,7 @@ class ResearchResults:
     def account(self, actor, account_ref):
         prefix, _, result_ref = account_ref.partition(".")
         if prefix != "account" or not result_ref:
-            if self._runs.visible_reference(actor, account_ref):
+            if self.references.visible_reference(actor, account_ref):
                 raise ResearchOperationError("REF_KIND_MISMATCH", "Expected an account reference")
             raise ResearchOperationError("NOT_FOUND", "Published account was not found")
         try:
@@ -387,13 +387,13 @@ class ResearchResults:
         def forward_daily(after):
             end = record["boundary_session"].isoformat()
             start = after[0] if after else report["coverage"]["window"]["from"]
-            for segment in self._runs.forward_report_segments(
+            for segment in self.references.forward_report_segments(
                 actor.researcher_id, record["id"], end, start
             ):
                 local_report = report
                 segment_ref = ref
                 if segment != result_ref:
-                    documents = self._runs.result_documents(segment)
+                    documents = self.references.result_documents(segment)
                     segment_ref = documents.rows
                     bundle = self._publication.read_selected(
                         documents.header, frozenset({"research_report"})
@@ -406,7 +406,7 @@ class ResearchResults:
 
         def rows_for(after):
             if name == "input_versions":
-                return self._runs.forward_input_versions(
+                return self.references.forward_input_versions(
                     actor.researcher_id,
                     record["id"],
                     record["boundary_session"].isoformat(),

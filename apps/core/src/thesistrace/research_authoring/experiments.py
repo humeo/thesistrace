@@ -47,6 +47,7 @@ from thesistrace.research_run.service import (
     ResearchRunService,
     ResearchRunTemporarilyUnavailable,
 )
+from thesistrace.research_run.versions import ResearchReferences
 
 
 class ExperimentCommand(BaseModel):
@@ -183,9 +184,13 @@ def _refuse_admission(outcome: ResearchRunAdmissionRejectedOutcome):
 
 
 class ResearchExperiments:
-    def __init__(self, runs: ResearchRunService, plans: ResearchPlans, pages: ListSnapshots):
+    def __init__(
+        self, runs: ResearchRunService, plans: ResearchPlans,
+        pages: ListSnapshots, references: ResearchReferences,
+    ):
         self._runs = runs
         self._plans = plans
+        self._references = references
         self._pages = pages
 
     def list(self, actor: ResearchActor, query: ExperimentListQuery) -> ExperimentPage:
@@ -229,9 +234,9 @@ class ResearchExperiments:
         initial = command.run.get("initial_state", {})
         if initial.get("kind") == "snapshot":
             ref = initial["account_ref"].removeprefix("account.")
-            if self._runs.published_experiment(actor.researcher_id, ref):
+            if self._references.published_experiment(actor.researcher_id, ref):
                 actor.require_source(ResearchScope.RESEARCH_READ)
-            elif self._runs.published_forward(actor.researcher_id, ref):
+            elif self._references.published_forward(actor.researcher_id, ref):
                 actor.require_source(ResearchScope.TRACKING_READ)
             else:
                 unresolved = True
@@ -411,7 +416,7 @@ class ResearchExperiments:
                 source = self._runs.experiment_row(owner, origin["experiment_id"])
                 required = ResearchScope.RESEARCH_READ
             else:
-                source = self._runs.published_forward(owner, origin["result_ref"])
+                source = self._references.published_forward(owner, origin["result_ref"])
                 required = ResearchScope.TRACKING_READ
             if source is None:
                 raise ResearchOperationError("NOT_FOUND", "The research origin was not found")
