@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_access import ResearchActor, ResearchScope
+from thesistrace.research_authoring.catalog import cost_models
 from thesistrace.research_authoring.plans import (
     CompleteValidation,
     PlanRequest,
@@ -25,6 +26,7 @@ from thesistrace.research_folder.service import DEFAULT_FOLDER_ID
 from thesistrace.research_run.models import (
     FactorEvaluationAdmissionCommand,
     FrozenResearchPlan,
+    PolicyStrategyAdmissionCommand,
     ResearchRunAdmissionRejectedOutcome,
     ResearchRunStatus,
     research_run_retry_after_seconds,
@@ -114,7 +116,12 @@ def evidence_policy(task: dict, run: dict) -> dict:
             tables.append("factor_samples")
     else:
         level = "standard"
-        tables = ["portfolio_summary", "portfolio_daily", "terminal_holdings", "execution_events"]
+        tables = [
+            "portfolio_summary",
+            "portfolio_daily_account",
+            "terminal_holdings",
+            "execution_events",
+        ]
     return {
         "level": level,
         "tables": [
@@ -247,25 +254,35 @@ class ResearchExperiments:
             derived_from=command.derived_from,
             evidence_policy=evidence_policy(task, run),
         )
-        if task["kind"] != "factor_evaluation":
-            raise ResearchOperationError(
-                "INVALID_PLAN",
-                "This strategy has no executable policy",
-                path="/plan/task/strategy/policy",
-            )
-        signal = frozen.resolved_signals["subject"]["definition"]
-        executable = FactorEvaluationAdmissionCommand(
-            research_kind="factor_evaluation",
-            formula=signal["expression"],
-            universe=signal["universe_ref"],
-            neutralization=signal["neutralization"],
-            start_date=run["period"]["decision_from"],
-            end_date=run["period"]["decision_to"],
+        common = dict(
             request_id=command.request_id,
             name=command.name,
             folder_id=command.folder_id,
             hypothesis=command.hypothesis,
+            start_date=run["period"]["decision_from"],
+            end_date=run["period"]["decision_to"],
         )
+        if task["kind"] == "factor_evaluation":
+            signal = frozen.resolved_signals["subject"]["definition"]
+            executable = FactorEvaluationAdmissionCommand(
+                research_kind="factor_evaluation", formula=signal["expression"],
+                universe=signal["universe_ref"], neutralization=signal["neutralization"], **common,
+            )
+        else:
+            strategy = task["strategy"]
+            initial = run["initial_state"]
+            if initial["kind"] != "cash" or strategy["policy"]["kind"] != "buy_notional":
+                raise ResearchOperationError(
+                    "INVALID_PLAN", "Unsupported strategy or starting account"
+                )
+            config = {**strategy, "period": run["period"]}
+            cutoff = datetime.fromisoformat(run["period"]["observe_through"])
+            common["end_date"] = cutoff.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
+            executable = PolicyStrategyAdmissionCommand(
+                research_kind="strategy_backtest", strategy_mode="policy",
+                config=config, universe="top3000", initial_cash_cny=initial["amount"],
+                costs=cost_models()[strategy["execution"]["cost_model_ref"]], **common,
+            )
 
         def prepare():
             if command.derived_from:

@@ -353,6 +353,13 @@ class ColumnarResearchData:
         )
 
     @cached_property
+    def close_execution_prices(self) -> Mapping[tuple[str, str], ExecutionPrice]:
+        return _CoordinateValues(
+            self._eod_index, value_columns=("close_raw", "close_adj"),
+            convert=lambda raw, adjusted: ExecutionPrice(str(raw), str(adjusted)),
+        )
+
+    @cached_property
     def trading_states(self) -> Mapping[tuple[str, str], str]:
         return _CoordinateValues(
             self._trading_state_index,

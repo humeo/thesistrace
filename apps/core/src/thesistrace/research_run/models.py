@@ -67,6 +67,13 @@ from thesistrace.research_definition import (
     NaturalDate as NaturalDate,
 )
 from thesistrace.research_definition import (
+    PolicyStrategySpec,
+    SimulationCosts,
+    authorable_research_input,
+    kernel_strategy_from_frozen,
+    spec_discriminator,
+)
+from thesistrace.research_definition import (
     ResearchHypothesis as ResearchHypothesis,
 )
 from thesistrace.research_definition import (
@@ -83,12 +90,6 @@ from thesistrace.research_definition import (
 )
 from thesistrace.research_definition import (
     SelectionInterval as SelectionInterval,
-)
-from thesistrace.research_definition import (
-    SimulationCosts,
-    authorable_research_input,
-    kernel_strategy_from_frozen,
-    spec_discriminator,
 )
 from thesistrace.research_definition import (
     StrategyBacktestSpec as StrategyBacktestSpec,
@@ -272,10 +273,15 @@ class DirectStrategyAdmissionCommand(DirectStrategyBacktestSpec, _ResearchRunSub
     pass
 
 
+class PolicyStrategyAdmissionCommand(PolicyStrategySpec, _ResearchRunSubmission):
+    pass
+
+
 type ResearchRunAdmissionCommand = Annotated[
     Annotated[FactorEvaluationAdmissionCommand, Tag("factor_evaluation")]
     | Annotated[StrategyBacktestAdmissionCommand, Tag("strategy_backtest:framework")]
-    | Annotated[DirectStrategyAdmissionCommand, Tag("strategy_backtest:direct")],
+    | Annotated[DirectStrategyAdmissionCommand, Tag("strategy_backtest:direct")]
+    | Annotated[PolicyStrategyAdmissionCommand, Tag("strategy_backtest:policy")],
     Discriminator(spec_discriminator),
 ]
 
@@ -541,6 +547,13 @@ class ImmutableRunInput(BaseModel):
             raise ValueError("Strategy Backtest immutable input requires Strategy values")
         if self.costs is not None:
             SimulationCosts.model_validate(self.costs)
+        if self.strategy and self.strategy.get("kind") == "policy":
+            if self.research_plan is None or self.strategy["config"]["policy"] != (
+                self.research_plan.definition["task"]["strategy"]["policy"]
+            ):
+                raise ValueError("Built-in policy must match its frozen plan")
+            TypeAdapter(InitialCash).validate_python(self.strategy["initial_cash_cny"])
+            return self
         if self.is_direct:
             if any(
                 value is not None
@@ -651,7 +664,7 @@ class ImmutableRunInput(BaseModel):
     def programs(self) -> dict[str, PythonProgram]:
         if self.is_direct:
             return {"program": PythonProgram.model_validate(self.strategy["program"])}
-        if self.strategy is None:
+        if self.strategy is None or self.strategy["kind"] == "policy":
             return {}
         return {
             f"modules.{stage}.program": program
@@ -836,7 +849,8 @@ class ResearchRunAuthorableInput(BaseModel):
         exclude_if=lambda value: value is None,
     )
     research_kind: ResearchKind
-    strategy_mode: Literal["framework", "direct"] | None = Field(
+    config: dict | None = Field(default=None, exclude_if=lambda v: v is None)
+    strategy_mode: Literal["framework", "direct", "policy"] | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
     )

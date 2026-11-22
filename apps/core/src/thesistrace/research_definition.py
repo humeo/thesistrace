@@ -24,7 +24,11 @@ from thesistrace.alpha_language.language import MAX_FORMULA_LENGTH
 from thesistrace.research_kernel.builtin_framework import BUILTIN_FRAMEWORK_MODULES
 from thesistrace.research_kernel.direct_strategy import PythonProgram
 from thesistrace.research_kernel.framework_strategy import FrameworkModules
-from thesistrace.research_kernel.kernel_run import DirectStrategyRunInput, StrategyRunInput
+from thesistrace.research_kernel.kernel_run import (
+    DirectStrategyRunInput,
+    PolicyStrategyRunInput,
+    StrategyRunInput,
+)
 from thesistrace.research_kernel.numeric import MAX_INITIAL_CASH_CNY
 from thesistrace.research_kernel.portfolio_weighting import PortfolioWeighting, VolatilityWindow
 from thesistrace.research_kernel.serialization import canonical_json_bytes
@@ -303,6 +307,20 @@ class DirectStrategyBacktestSpec(_ResearchSpecBase):
         return False
 
 
+class PolicyStrategySpec(_ResearchSpecBase):
+    research_kind: Literal["strategy_backtest"]
+    strategy_mode: Literal["policy"]
+    config: dict
+    initial_cash_cny: InitialCash
+    costs: SimulationCosts
+    formula: Formula | None = None
+    neutralization: ResearchNeutralization | None = None
+
+    @property
+    def has_alpha(self) -> bool:
+        return self.formula is not None
+
+
 def spec_discriminator(value: object) -> str | None:
     read = value.get if isinstance(value, dict) else lambda name, default=None: getattr(
         value, name, default,
@@ -315,20 +333,25 @@ def spec_discriminator(value: object) -> str | None:
 type ResearchSpec = Annotated[
     Annotated[FactorEvaluationSpec, Tag("factor_evaluation")]
     | Annotated[StrategyBacktestSpec, Tag("strategy_backtest:framework")]
-    | Annotated[DirectStrategyBacktestSpec, Tag("strategy_backtest:direct")],
+    | Annotated[DirectStrategyBacktestSpec, Tag("strategy_backtest:direct")]
+    | Annotated[PolicyStrategySpec, Tag("strategy_backtest:policy")],
     Discriminator(spec_discriminator),
 ]
 
 
 def kernel_strategy_from_frozen(
     strategy: Mapping[str, object] | None, costs: Mapping[str, str] | None,
-) -> StrategyRunInput | DirectStrategyRunInput | None:
+) -> StrategyRunInput | DirectStrategyRunInput | PolicyStrategyRunInput | None:
     """Translate the accepted definition into the one shared execution contract."""
     if strategy is None:
         return None
     if costs is None:
         raise ValueError("Frozen Strategy requires costs")
     common = {"initial_cash_cny": strategy["initial_cash_cny"], **costs}
+    if strategy["kind"] == "policy":
+        return PolicyStrategyRunInput(
+            canonical_json_bytes({"mode": "policy", **strategy["config"], **common})
+        )
     if strategy["kind"] == "direct":
         return DirectStrategyRunInput(
             program_json=canonical_json_bytes(strategy["program"]),
@@ -358,6 +381,13 @@ def authorable_research_input(immutable: Mapping[str, object]) -> dict[str, obje
     strategy = immutable.get("strategy")
     if strategy is not None:
         value["costs"] = deepcopy(immutable["costs"])
+    if strategy is not None and strategy["kind"] == "policy":
+        if immutable["alpha_expression"] is not None:
+            value.update(
+                formula=immutable["formula_source"], neutralization=immutable["neutralization"]
+            )
+        return {**value, "strategy_mode": "policy", "config": strategy["config"],
+                "initial_cash_cny": strategy["initial_cash_cny"]}
     if strategy is not None and strategy["kind"] == "direct":
         return {
             **value, "strategy_mode": "direct", "program": deepcopy(strategy["program"]),

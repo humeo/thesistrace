@@ -367,7 +367,9 @@ def _execute_strategy(
         raise StrategyCalculationError("Price slippage must be less than 10000 basis points")
 
     instruments = research_data.instruments
-    prices = research_data.execution_prices
+    policy = strategy.get("policy")
+    use_close = strategy.get("execution", {}).get("at") == "next_close"
+    prices = research_data.close_execution_prices if use_close else research_data.execution_prices
     states = research_data.trading_states
     limits = research_data.price_limits
     contract_checksum = hashlib.sha256(canonical_json_bytes(definition)).hexdigest()
@@ -549,6 +551,14 @@ def _execute_strategy(
                         for item, position in positions.items()
                         if item not in retained_values
                     }
+                if policy and policy["kind"] == "buy_notional":
+                    for asset in candidates:
+                        existing = (
+                            positions[asset].adjusted_units * marks[asset]
+                            if asset in positions
+                            else 0
+                        )
+                        target_values[asset] = money(Decimal(policy["amount"]) + existing)
                 target_values.update(retained_values)
                 if mode in {"local", "increase"}:
                     for item, position in positions.items():
@@ -883,8 +893,10 @@ def _execute_strategy(
                 )
                 marks = post_marks
 
-            gross_nav = money(gross_cash + sum_position_values(positions, marks))
-            net_nav = money(net_cash + sum_position_values(positions, marks))
+            close_marks = mark_close_positions(session, positions, research_data)
+            valuation_marks = close_marks if policy else marks
+            gross_nav = money(gross_cash + sum_position_values(positions, valuation_marks))
+            net_nav = money(net_cash + sum_position_values(positions, valuation_marks))
             if net_cash < 0:
                 raise StrategyCalculationError("Net Cash became negative")
 
@@ -892,7 +904,7 @@ def _execute_strategy(
                 position.holding_age += 1
 
             position_values = {
-                instrument_id: money(position.adjusted_units * marks[instrument_id])
+                instrument_id: money(position.adjusted_units * valuation_marks[instrument_id])
                 for instrument_id, position in positions.items()
             }
             holdings = len(positions)
@@ -905,7 +917,6 @@ def _execute_strategy(
             residual = money((gross_nav - net_nav) - cumulative_cost)
             previous_gross_nav = Decimal(str(daily[-1]["gross_nav"])) if daily else gross_nav
             previous_net_nav = Decimal(str(daily[-1]["net_nav"])) if daily else net_nav
-            close_marks = mark_close_positions(session, positions, research_data)
             close_risk_nav = money(net_cash + sum_position_values(positions, close_marks))
             daily.append(
                 {
@@ -939,7 +950,7 @@ def _execute_strategy(
                             "instrument_id": instrument_id,
                             "execution_shares": position.execution_shares,
                             "adjusted_units": canonical_decimal(position.adjusted_units),
-                            "adjusted_mark": canonical_decimal(marks[instrument_id]),
+                            "adjusted_mark": canonical_decimal(valuation_marks[instrument_id]),
                             "market_value_cny": canonical_decimal(position_values[instrument_id]),
                             "weight": float(position_values[instrument_id] / net_nav)
                             if net_nav != 0 else 0.0,

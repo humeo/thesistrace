@@ -558,6 +558,10 @@ def _calculate_chunks(
         final_values: dict[str, object] | None = None
         if research_sessions:
             fact_instrument_ids = _continuation_instrument_ids(continuation)
+            if immutable_input.strategy and immutable_input.strategy["kind"] == "policy":
+                policy = immutable_input.strategy["config"]["policy"]
+                if policy["kind"] == "buy_notional":
+                    fact_instrument_ids = fact_instrument_ids | {"equity:" + policy["asset"]}
             first_research_index = calendar.index(research_sessions[0])
             context_session_count = max(
                 immutable_input.expression_admission.effective_lookback,

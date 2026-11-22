@@ -1613,6 +1613,7 @@ class MountedGenerationStore:
                                 "instrument_id",
                                 "open_raw",
                                 "open_adj",
+                                "close_raw", "close_adj",
                                 "turnover_amount_cny",
                                 *requested_columns,
                             }

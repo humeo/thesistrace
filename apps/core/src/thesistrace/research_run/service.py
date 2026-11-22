@@ -62,6 +62,7 @@ from thesistrace.publication import (
 )
 from thesistrace.publication.holding_retention import HOLDING_KIND, HoldingRetention
 from thesistrace.publication.serialization import canonical_json_bytes
+from thesistrace.research_definition import PolicyStrategySpec
 from thesistrace.research_kernel.alpha_expression import estimate_alpha_run_work
 from thesistrace.research_kernel.common_inputs import (
     common_input_references,
@@ -3270,7 +3271,8 @@ class ResearchRunService:
             or estimated_work != admission.estimated_run_work
         )
         strategy_contract_mismatch = strategy is not None and (
-            strategy["execution"] != FIXED_EXECUTION
+            strategy["execution"] != (strategy["config"]["execution"]["at"]
+                                      if strategy["kind"] == "policy" else FIXED_EXECUTION)
             or (exposure is not None and strategy["exposure_expression"] != exposure.expression)
             or (immutable_input.programs
                 and strategy["environment"] != get_strategy_runtime().identity())
@@ -4349,13 +4351,17 @@ def _admitted_input(
         execution_plan = plan_research_chunks(
             calculation_sessions=calculation_sessions,
             factor_labels=research_plan.factor_labels if research_plan else DEFAULT_FACTOR_LABELS,
-            collect_samples=(research_plan is not None
-                             and research_plan.run.get("evidence_level") == "detailed"),
+            collect_samples=(
+                research_plan is not None and research_plan.run.get("evidence_level") == "detailed"
+            ),
             union_cardinalities=(
                 lambda windows: snapshot.universe_member_union_cardinalities(
-                    command.universe, windows,
+                    command.universe,
+                    windows,
                 )
-            ) if command.research_kind == "factor_evaluation" else None,
+            )
+            if command.research_kind == "factor_evaluation"
+            else None,
             research_session_offset=requirements.effective_lookback,
             formula_work=requirements.estimated_work,
             node_count=requirements.node_count,
@@ -4364,9 +4370,13 @@ def _admitted_input(
             effective_lookback=requirements.effective_lookback,
             execution_memory_bytes=execution_memory_bytes,
             max_chunk_sessions=max_chunk_sessions,
-            decision_mode=("direct" if direct else "framework" if isinstance(
-                command, StrategyBacktestSpec,
-            ) else "factor_evaluation"),
+            decision_mode=(
+                "direct"
+                if direct
+                else "framework"
+                if command.research_kind == "strategy_backtest"
+                else "factor_evaluation"
+            ),
             python_program_count=len(programs),
         )
     except ResearchChunkCapacityError as error:
@@ -4380,7 +4390,14 @@ def _admitted_input(
             ]
         ) from error
     strategy_values: dict[str, object] = {}
-    if direct:
+    if isinstance(command, PolicyStrategySpec):
+        strategy_values = {
+            "strategy": {"kind": "policy", "config": command.config,
+                         "initial_cash_cny": command.initial_cash_cny,
+                         "execution": command.config["execution"]["at"]},
+            "costs": command.costs.model_dump(), "risk_free_rate": "0",
+        }
+    elif direct:
         strategy_values = {
             "strategy": {
                 "kind": "direct", "program": command.program.model_dump(mode="json"),

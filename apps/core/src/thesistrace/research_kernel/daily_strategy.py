@@ -29,6 +29,7 @@ from thesistrace.research_kernel.strategy_program_runtime import (
     StrategyProgramError,
     get_strategy_runtime,
 )
+from thesistrace.research_kernel.terminal_state_schema import PendingTarget
 
 
 def prepare_daily_strategy(
@@ -43,6 +44,8 @@ def prepare_daily_strategy(
 ):
     checksum = hashlib.sha256(canonical_json_bytes(definition)).hexdigest()
     strategy = definition["strategy"]
+    if strategy["mode"] == "policy":
+        return _ScheduledPolicy(research_data, strategy, checksum, alpha_matrix)
     if strategy["mode"] == "framework" and strategy["modules"] == BUILTIN_FRAMEWORK_MODULES:
         return _BuiltinDailyStrategy(
             research_data,
@@ -74,6 +77,51 @@ def prepare_daily_strategy(
             program.validate_continuation(continuation)
         return program
     raise ValueError("Unsupported Strategy implementation")
+
+
+class _ScheduledPolicy:
+    def __init__(self, data, strategy, checksum, alpha_matrix):
+        self.sessions = tuple(data.sessions)
+        self.config = strategy
+        self.checksum = checksum
+        self.scores = alpha_values_by_session(alpha_matrix) if alpha_matrix else {}
+
+    def close(self):
+        pass
+
+    def decide(self, *, session, report_index, account, fills, rejections, previous):
+        state = {"mode": "policy"}
+        schedule = self.config["schedule"]
+        if session > self.config["period"]["decision_to"]:
+            return DailyDecision(state, None, ())
+        index = self.sessions.index(session)
+        if schedule.get("rule") == "first_session_of_month" and index > 0:
+            if session[:7] == self.sessions[index - 1][:7]:
+                return DailyDecision(state, None, ())
+        if "every_sessions" in schedule and report_index % schedule["every_sessions"]:
+            return DailyDecision(state, None, ())
+        policy = self.config["policy"]
+        if policy["kind"] != "buy_notional":
+            raise ValueError("Unsupported built-in policy")
+        ids = ["equity:" + policy["asset"]]
+        target = PendingTarget(
+            decision_session=session,
+            reason="buy_notional",
+            contract_checksum=self.checksum,
+            execution=(
+                "next_research_session_close"
+                if self.config["execution"]["at"] == "next_close"
+                else "next_research_session_open"
+            ),
+            allocation={
+                "mode": "increase",
+                "instrument_ids": ids,
+                "relative_weights": {ids[0]: "1"},
+                "exposure": 1.0,
+            },
+            position_limits={},
+        )
+        return DailyDecision(state, target, ())
 
 
 class _BuiltinDailyStrategy:

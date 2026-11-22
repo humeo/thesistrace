@@ -18,7 +18,11 @@ from thesistrace.data.fields import alpha_field_catalog
 from thesistrace.data.head_store import DatasetHeadError
 from thesistrace.data.lifecycle import DataLifecycleError
 from thesistrace.publication.serialization import canonical_json_bytes
-from thesistrace.research_definition import RESEARCH_UNIVERSES, default_simulation_costs
+from thesistrace.research_definition import (
+    RESEARCH_UNIVERSES,
+    SimulationCosts,
+    default_simulation_costs,
+)
 from thesistrace.research_errors import ResearchOperationError, ResourceId
 from thesistrace.research_kernel.alpha_builtins import BUILTIN_DEFINITIONS
 
@@ -42,6 +46,14 @@ DATA_SOURCE = "cn_a_daily"
 MARKET_RULES_REF = "cn_a_daily_lots_v1"
 COST_MODEL_REF = "cn_a_standard_costs_v1"
 ZERO_COST_REF = "zero_costs_v1"
+COMMISSION_REF = "cn_a_commission_3bp_v1"
+
+
+def cost_models():
+    standard = default_simulation_costs()
+    zero = SimulationCosts(**dict.fromkeys(SimulationCosts.model_fields, "0"))
+    return {COST_MODEL_REF: standard, ZERO_COST_REF: zero,
+            COMMISSION_REF: zero.model_copy(update={"commission_rate_all_in": "0.0003"})}
 
 
 class CatalogQuery(BaseModel):
@@ -176,6 +188,8 @@ def definitions() -> tuple[str, tuple[CatalogEntry, ...], dict[str, str]]:
                 "A股标准费率",
                 default_simulation_costs().model_dump_json(),
             ),
+            _rule("cost_model", COMMISSION_REF, "双边万分之三佣金",
+                  cost_models()[COMMISSION_REF].model_dump_json()),
             _rule("cost_model", ZERO_COST_REF, "零费用模型", "No fees or slippage."),
         )
     )

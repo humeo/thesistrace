@@ -85,6 +85,10 @@ class FrameworkDecisionState(BuiltinPortfolioState):
         return self.selection.contract_checksum
 
 
+class PolicyDecisionState(TerminalStateModel):
+    mode: Literal["policy"]
+
+
 class DirectDecisionState(TerminalStateModel):
     mode: Literal["direct"]
     program_sha256: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -152,7 +156,7 @@ class PendingTarget(TerminalStateModel):
     """
 
     decision_session: StrictStr
-    execution: Literal["next_research_session_open"]
+    execution: Literal["next_research_session_open", "next_research_session_close"]
     contract_checksum: StrictStr
     reason: Annotated[StrictStr, Field(min_length=1, max_length=512)]
     allocation: TargetAllocation | None
@@ -259,7 +263,8 @@ def _decision_state_discriminator(value: object) -> str | None:
 type DecisionState = Annotated[
     Annotated[FrameworkDecisionState, Tag("framework_builtin")]
     | Annotated[FrameworkModulesDecisionState, Tag("framework_modules")]
-    | Annotated[DirectDecisionState, Tag("direct")],
+    | Annotated[DirectDecisionState, Tag("direct")]
+    | Annotated[PolicyDecisionState, Tag("policy")],
     Discriminator(_decision_state_discriminator),
 ]
 

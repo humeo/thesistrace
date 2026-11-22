@@ -31,10 +31,9 @@ from thesistrace.data.lifecycle import DataLifecycleError
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_access import ResearchActor, ResearchScope
 from thesistrace.research_authoring.catalog import (
-    COST_MODEL_REF,
     DATA_SOURCE,
     MARKET_RULES_REF,
-    ZERO_COST_REF,
+    cost_models,
     definitions,
 )
 from thesistrace.research_contract import (
@@ -396,7 +395,7 @@ class ResearchPlans:
                 "/plan/task/strategy/execution/market_rules_ref",
                 "Unknown market rules",
             )
-        if execution["cost_model_ref"] not in {COST_MODEL_REF, ZERO_COST_REF}:
+        if execution["cost_model_ref"] not in cost_models():
             raise PlanProblem(
                 "UNKNOWN_RULE", "/plan/task/strategy/execution/cost_model_ref", "Unknown cost model"
             )

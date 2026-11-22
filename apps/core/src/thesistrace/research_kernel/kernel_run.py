@@ -175,15 +175,26 @@ class DirectStrategyRunInput:
         }
 
 
+@dataclass(frozen=True)
+class PolicyStrategyRunInput:
+    """An admitted built-in policy with its decision schedule and settlement terms."""
+    config_json: bytes
+
+    def contract_snapshot(self):
+        return json.loads(self.config_json)
+
+
 def strategy_input_from_snapshot(
     value: Mapping[str, object],
-) -> StrategyRunInput | DirectStrategyRunInput:
+) -> StrategyRunInput | DirectStrategyRunInput | PolicyStrategyRunInput:
     """Restore exactly one current strategy definition, without authoring defaults."""
     cost_names = {
         "initial_cash_cny", "commission_rate_all_in", "commission_min_cny",
         "stamp_duty_sell_rate", "transfer_fee_rate", "slippage_bps",
     }
     costs = {name: value[name] for name in cost_names}
+    if value.get("mode") == "policy":
+        return PolicyStrategyRunInput(canonical_json_bytes(value))
     if value.get("mode") == "direct":
         if set(value) != cost_names | {"mode", "program", "environment"}:
             raise KernelRunError("Direct Strategy snapshot fields are invalid")
@@ -221,7 +232,7 @@ class RunInput:
     universe: str
     neutralization: str | None
     research_kind: Literal["factor_evaluation", "strategy_backtest"]
-    strategy: StrategyRunInput | DirectStrategyRunInput | None
+    strategy: StrategyRunInput | DirectStrategyRunInput | PolicyStrategyRunInput | None
     research_start_session: str | None
     research_end_session: str | None
 
@@ -235,12 +246,13 @@ class RunInput:
         universe: str,
         neutralization: str | None,
         research_kind: Literal["factor_evaluation", "strategy_backtest"],
-        strategy: StrategyRunInput | DirectStrategyRunInput | None,
+        strategy: StrategyRunInput | DirectStrategyRunInput | PolicyStrategyRunInput | None,
         factor_labels: FactorLabels = DEFAULT_FACTOR_LABELS,
         research_start_session: str | None = None,
         research_end_session: str | None = None,
     ) -> None:
-        direct = isinstance(strategy, DirectStrategyRunInput)
+        direct = (isinstance(strategy, DirectStrategyRunInput)
+                  or isinstance(strategy, PolicyStrategyRunInput) and alpha_expression is None)
         custom_signal = (isinstance(strategy, StrategyRunInput)
                          and "alpha" in strategy.modules_snapshot().programs())
         if (direct or custom_signal) and (
@@ -318,6 +330,10 @@ class RunInput:
         checksum = hashlib.sha256(canonical_json_bytes(calculation_definition(self))).hexdigest()
         if state["contract_checksum"] != checksum:
             raise KernelRunError("Strategy continuation differs from the frozen contract")
+        if isinstance(self.strategy, PolicyStrategyRunInput):
+            if decision.mode != "policy":
+                raise KernelRunError("Unexpected built-in policy decision state")
+            return
         if isinstance(self.strategy, DirectStrategyRunInput):
             if (not isinstance(decision, DirectDecisionState)
                     or decision.program_sha256 != self.strategy.program_snapshot().source_sha256):
