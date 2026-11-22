@@ -7,6 +7,9 @@ from copy import deepcopy
 from functools import cache
 from importlib.resources import files
 
+from jsonschema import Draft202012Validator, FormatChecker
+from pydantic import ValidationError
+
 
 @cache
 def _contract() -> dict:
@@ -41,3 +44,18 @@ def standalone_schema(root: dict) -> dict:
 
 def tool_schema(name: str, side: str) -> dict:
     return standalone_schema(_contract()["x-tools"][name][side])
+
+
+@cache
+def input_validator(name: str) -> Draft202012Validator:
+    return Draft202012Validator(tool_schema(name, "inputSchema"), format_checker=FormatChecker())
+
+
+def validate_tool_input(name: str, arguments: object) -> None:
+    """Validate the JSON as transmitted, before Python coerces numbers or inserts defaults."""
+    error = next(input_validator(name).iter_errors(arguments), None)
+    if error is not None:
+        raise ValidationError.from_exception_data(name, [{
+            "type": "value_error", "loc": tuple(error.absolute_path), "input": None,
+            "ctx": {"error": ValueError("Input does not satisfy the research contract")},
+        }])

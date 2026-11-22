@@ -5,8 +5,7 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
-from thesistrace._postgres import PostgresDatabase, initialize_schemas
-from thesistrace.entrypoints.schema import verify_core_schema
+from thesistrace._postgres import PostgresDatabase, initialize_schemas, verify_schemas
 from thesistrace.migrations.billing_0011 import SOURCE, migrate, release_schemas
 
 
@@ -39,7 +38,7 @@ def billing_source(core_settings):
 def test_billing_upgrade_preserves_deleted_history_and_repeats(billing_source):
     assert migrate(billing_source)["status"] == "validated"
     assert migrate(billing_source, apply=True)["preserved_runs"] == 1
-    verify_core_schema(billing_source)
+    verify_schemas(billing_source, release_schemas("0011-target.zip"))
     assert migrate(billing_source, apply=True)["status"] == "already_current"
     with billing_source.transaction() as tx:
         assert tx.execute(

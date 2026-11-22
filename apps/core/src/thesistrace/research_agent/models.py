@@ -40,6 +40,7 @@ class ResearchAgentScope(StrEnum):
 
 
 class ResearchAgentErrorCode(StrEnum):
+    CURSOR_EXPIRED = "CURSOR_EXPIRED"
     DATA_REF_UNAVAILABLE = "DATA_REF_UNAVAILABLE"
     INVALID_INPUT = "INVALID_INPUT"
     NOT_FOUND = "NOT_FOUND"

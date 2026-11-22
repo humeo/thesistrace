@@ -1,0 +1,54 @@
+"""Describe REST transport shapes using the same definitions offered to MCP clients."""
+
+from fastapi import FastAPI
+
+from thesistrace.research_contract import tool_schema
+
+
+def _component_refs(value):
+    if isinstance(value, list):
+        return [_component_refs(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: (item.replace("#/$defs/", "#/components/schemas/ResearchAPI_")
+                  if key == "$ref" else _component_refs(item))
+            for key, item in value.items() if key != "$defs"
+        }
+    return value
+
+
+def install_public_research_schemas(app: FastAPI) -> None:
+    original = app.openapi
+
+    def openapi():
+        if app.openapi_schema is not None:
+            return app.openapi_schema
+        document = original()
+        components = document["components"]["schemas"]
+        for tool, path, method, status in (
+            ("lookup_catalog", "/api/catalog/entries", "get", "200"),
+            ("cancel_experiment", "/api/experiments/{id}/cancel", "post", "200"),
+        ):
+            operation = document["paths"][path][method]
+            result = tool_schema(tool, "outputSchema")
+            arguments = tool_schema(tool, "inputSchema")
+            for source in (result, arguments):
+                for name, definition in source["$defs"].items():
+                    components[f"ResearchAPI_{name}"] = _component_refs(definition)
+            success, failure = result["oneOf"]
+            for code, response in operation["responses"].items():
+                if code == status or int(code) >= 400:
+                    response["content"]["application/json"]["schema"] = _component_refs(
+                        success if code == status else failure
+                    )
+            if tool == "lookup_catalog":
+                fields = arguments["$defs"]["LookupCatalogInput"]["properties"]
+                for parameter in operation["parameters"]:
+                    parameter["schema"] = _component_refs(fields[parameter["name"]])
+                operation["description"] = (
+                    "Search by q or expand exact ids. Supply at most one of q and ids. "
+                    "Repeat query parameters for multiple ids or kinds."
+                )
+        return document
+
+    app.openapi = openapi

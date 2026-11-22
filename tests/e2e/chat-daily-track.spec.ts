@@ -45,7 +45,7 @@ test("Chat DailyTrack uses the full grant and explains a real Strategy's current
   await send(page, "List the authenticated capabilities available in this Chat.");
   const capabilities = page.locator(".chat-message-assistant .chat-assistant-markdown").last();
   for (const name of [
-    "get_research_context", "get_alpha_catalog", "diagnose_alpha_formula", "get_research_run", "get_research_run_result", "list_research_runs", "submit_research_run",
+    "get_research_context", "lookup_catalog", "diagnose_alpha_formula", "get_research_run", "get_research_run_result", "list_research_runs", "submit_research_run",
     "get_research_batch", "list_research_batches", "submit_research_batch", "list_daily_tracks", "get_daily_track", "get_daily_track_result", "start_daily_track", "refresh_daily_track", "retry_daily_track",
   ]) await expect(capabilities).toContainText(name);
   await expect(capabilities).not.toContainText(/stop_daily_track|cancel_experiment|cancel_research_batch/);

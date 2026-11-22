@@ -25,6 +25,18 @@ _OWNER_KINDS = {
 }
 
 
+def _record_publication(
+    tx: PostgresTransaction, former_ref: str | None, published: DatasetHeadPointer,
+) -> None:
+    # A successful compare-and-swap certifies both the expected Head and its replacement.
+    for ref in dict.fromkeys((former_ref, published.generation_manifest_sha256)):
+        if ref is not None:
+            tx.execute(
+                "INSERT INTO data.published_generations(manifest_sha256) VALUES (%s) "
+                "ON CONFLICT (manifest_sha256) DO NOTHING", (ref,),
+            )
+
+
 class DataLifecycleError(RuntimeError):
     pass
 
@@ -108,8 +120,26 @@ class DatasetLifecycle:
                     return pointer
         raise DataLifecycleError("Dataset Head changed repeatedly during inspection")
 
-    def published_pointer(self, generation_ref: str) -> DatasetHeadPointer | None:
-        return self._heads.published_pointer(generation_ref)
+    def was_published(self, generation_ref: str) -> bool:
+        with self._database.transaction() as tx:
+            lock_data_lifecycle(tx)
+            return tx.execute(
+                "SELECT 1 FROM data.published_generations WHERE manifest_sha256 = %s",
+                (generation_ref,),
+            ).fetchone() is not None or self._is_current(generation_ref)
+
+    def published_through(self, generation_ref: str) -> list[str]:
+        with self._database.transaction() as tx:
+            rows = tx.execute(
+                "SELECT manifest_sha256 FROM data.published_generations WHERE ordinal <= "
+                "(SELECT ordinal FROM data.published_generations WHERE manifest_sha256 = %s)",
+                (generation_ref,),
+            ).fetchall()
+        return sorted({generation_ref, *(row["manifest_sha256"] for row in rows)})
+
+    def _is_current(self, generation_ref: str) -> bool:
+        head = self._heads.current_pointer()
+        return head is not None and head.generation_manifest_sha256 == generation_ref
 
     def current_admission_in_transaction(
         self,
@@ -335,6 +365,7 @@ class DatasetLifecycle:
                     prepared_at=prepared_at,
                     benchmark_snapshot_sha256=benchmark_snapshot_sha256,
                 )
+                _record_publication(transaction, expected_generation_manifest_sha256, head)
                 transaction.execute(
                     """
                     UPDATE data.generation_candidates
@@ -393,6 +424,7 @@ class DatasetLifecycle:
                         prepared_at=prepared_at,
                         benchmark_snapshot_sha256=benchmark_snapshot_sha256,
                     )
+                    _record_publication(transaction, expected_generation_manifest_sha256, head)
                     if financial_publication_key is not None:
                         receipt = transaction.execute(
                             """

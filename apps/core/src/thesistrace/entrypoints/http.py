@@ -81,6 +81,7 @@ from thesistrace.entrypoints.authentication import (
     OperatorAuthorizer,
     SessionVerifier,
 )
+from thesistrace.entrypoints.research_schema import install_public_research_schemas
 from thesistrace.entrypoints.runtime import CoreRuntime, CoreSettings, open_core_runtime
 from thesistrace.operational_events import (
     OperationalEvent,
@@ -564,12 +565,13 @@ def create_app(
         )
 
     @app.get("/api/catalog/entries", response_model=CatalogPage,
-             responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 503)})
+             responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 410, 422, 503)})
     def lookup_catalog(request: Request, query: Annotated[CatalogQuery, Query()]):
         try:
             return _runtime(request).catalog.lookup(_researcher_id(request), query)
         except CatalogLookupError as error:
             status_code = {"INVALID_INPUT": 422, "NOT_FOUND": 404, "DATA_REF_UNAVAILABLE": 409,
+                           "CURSOR_EXPIRED": 410,
                            "TEMPORARILY_UNAVAILABLE": 503}
             payload = ErrorResponse.from_code(
                 error.code, str(error),
@@ -1652,6 +1654,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="DailyTrack not found")
         return track
 
+    install_public_research_schemas(app)
     return app
 
 

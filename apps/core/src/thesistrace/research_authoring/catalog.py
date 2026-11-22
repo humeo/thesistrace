@@ -14,8 +14,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from thesistrace._paging import CollectionPagination, InvalidPageCursor
 from thesistrace.data.admission import DatasetAdmissionService, DatasetAdmissionSnapshot
 from thesistrace.data.fields import alpha_field_catalog
+from thesistrace.data.head_store import DatasetHeadError
+from thesistrace.data.lifecycle import DataLifecycleError
 from thesistrace.publication.serialization import canonical_json_bytes
-from thesistrace.research_definition import RESEARCH_UNIVERSES
+from thesistrace.research_definition import RESEARCH_UNIVERSES, default_simulation_costs
 from thesistrace.research_errors import ResourceId
 from thesistrace.research_kernel.alpha_builtins import BUILTIN_DEFINITIONS
 
@@ -36,6 +38,10 @@ type CatalogKind = Literal[
 ]
 Symbol = Annotated[str, Field(min_length=1, max_length=200, pattern=r"^\S+$")]
 DATA_SOURCE = "cn_a_daily"
+MARKET_RULES_REF = "cn_a_daily_lots_v1"
+COST_MODEL_REF = "cn_a_standard_costs_v1"
+ZERO_COST_REF = "zero_costs_v1"
+
 
 
 class CatalogQuery(BaseModel):
@@ -49,6 +55,11 @@ class CatalogQuery(BaseModel):
     data_ref: ResourceId | None = None
     limit: int = Field(default=20, ge=1, le=100)
     cursor: str | None = Field(default=None, min_length=1, max_length=4096)
+
+    @field_validator("q")
+    @classmethod
+    def normalized_term(cls, value: str | None) -> str | None:
+        return value.strip().casefold() if value is not None else None
 
     @field_validator("ids", "kinds")
     @classmethod
@@ -147,6 +158,14 @@ def definitions() -> tuple[str, tuple[CatalogEntry, ...], dict[str, str]]:
                 },
             )
         )
+    entries.extend((
+        _rule("calendar", "cn_a_sessions", "A股交易日历", "Published exchange sessions, Asia/Shanghai."),
+        _rule("market_rules", MARKET_RULES_REF, "A股日频成交规则",
+              "Buy in lots of 100 shares with settled available cash; sell settled holdings first."),
+        _rule("cost_model", COST_MODEL_REF, "A股标准费率",
+              default_simulation_costs().model_dump_json()),
+        _rule("cost_model", ZERO_COST_REF, "零费用模型", "No fees or slippage."),
+    ))
     for universe in RESEARCH_UNIVERSES:
         entries.append(
             _rule("universe", universe, universe, "Daily published universe membership.")
@@ -191,18 +210,31 @@ class ResearchCatalog:
         catalog_ref, entries, families = definitions()
         if query.catalog_ref is not None and query.catalog_ref != catalog_ref:
             raise CatalogLookupError("NOT_FOUND", "Catalog version was not found")
+        page_query = {"operation": "lookup_catalog", "catalog_ref": catalog_ref,
+                      **query.model_dump(exclude={"limit", "cursor", "data_ref", "catalog_ref"})}
+        requested_ref = query.data_ref
+        if query.cursor:
+            try:
+                pinned = self._pagination.version(
+                    query.cursor, identity=str(owner), query=page_query,
+                )
+            except InvalidPageCursor as error:
+                raise CatalogLookupError("INVALID_INPUT", "Invalid catalog cursor") from error
+            if requested_ref is not None and requested_ref != pinned:
+                raise CatalogLookupError("INVALID_INPUT", "Snapshot differs from cursor")
+            requested_ref = pinned
         try:
-            snapshot = (
-                self._snapshots.resolve(query.data_ref)
-                if query.data_ref is not None
-                else self._snapshots.current()
-            )
-        except (OperationalError, PoolTimeout) as error:
+            if requested_ref is None:
+                snapshot = None if query.cursor else self._snapshots.current()
+            else:
+                snapshot = self._snapshots.resolve(requested_ref)
+        except (OperationalError, PoolTimeout, DataLifecycleError, DatasetHeadError) as error:
             raise CatalogLookupError(
                 "TEMPORARILY_UNAVAILABLE", "Catalog data is unavailable"
             ) from error
-        if query.data_ref is not None and snapshot is None:
-            raise CatalogLookupError("DATA_REF_UNAVAILABLE", "Requested dataset is unavailable")
+        if requested_ref is not None and snapshot is None:
+            code = "CURSOR_EXPIRED" if query.cursor else "DATA_REF_UNAVAILABLE"
+            raise CatalogLookupError(code, "Requested dataset is unavailable")
         data_ref = None if snapshot is None else snapshot.generation_manifest_sha256
         available = (
             set()
@@ -225,16 +257,21 @@ class ResearchCatalog:
                 detail={"definition_ref": DATA_SOURCE, "coverage": coverage},
             )
         ]
-        if data_ref is not None:
-            additions.append(
-                CatalogEntry(
-                    id=data_ref,
-                    kind="dataset",
-                    name=data_ref,
-                    summary="Published research snapshot.",
-                    detail={"definition_ref": data_ref, "coverage": coverage},
-                )
-            )
+        if data_ref and (query.kinds is None or "dataset" in query.kinds):
+            if query.ids:
+                refs = [ref for ref in query.ids if len(ref) == 64]
+            else:
+                refs = self._snapshots.published_through(data_ref)
+            for ref in refs:
+                selected = snapshot if ref == data_ref else None
+                if query.ids and selected is None:
+                    selected = self._snapshots.resolve(ref)
+                    if selected is None:
+                        continue
+                additions.append(CatalogEntry(
+                    id=ref, kind="dataset", name=ref, summary="Published research snapshot.",
+                    detail={"definition_ref": ref, "coverage": _coverage(selected)},
+                ))
         for entry in sorted((*entries, *additions), key=lambda e: (e.kind, e.id)):
             if query.market is not None and query.market != "CN_A":
                 break
@@ -242,7 +279,7 @@ class ResearchCatalog:
                 continue
             if query.ids is not None and entry.id not in query.ids:
                 continue
-            if query.q and query.q.strip().casefold() not in (
+            if query.q and query.q not in (
                 f"{entry.id} {entry.name} {entry.summary}".casefold()
             ):
                 continue
@@ -258,11 +295,7 @@ class ResearchCatalog:
                 identity=str(owner),
                 cursor=query.cursor,
                 limit=query.limit,
-                query={
-                    **query.model_dump(exclude={"limit", "cursor"}),
-                    "catalog_ref": catalog_ref,
-                    "data_ref": data_ref,
-                },
+                query=page_query, version=data_ref,
                 build=lambda rows, cursor: CatalogPage(
                     view=view,
                     catalog_ref=catalog_ref,

@@ -197,6 +197,7 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
         "fixture": {"data"},
         "adapters": {"benchmark", "data", "fixture", "operational_events"},
         "entrypoints": {
+            "research_contract",
             "research_errors",
             "_http_body",
             "daily_holding_queries",

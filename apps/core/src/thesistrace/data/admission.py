@@ -90,13 +90,16 @@ class DatasetAdmissionService:
         """Read a specifically published generation, including a retained former Head."""
         if not fullmatch(r"[0-9a-f]{64}", data_ref):
             return None
-        if self._lifecycle.published_pointer(data_ref) is None:
+        if not self._lifecycle.was_published(data_ref):
             return None
         try:
             admission = self._generations.open_admission(data_ref)
         except (FileNotFoundError, GenerationStoreError):
             return None
         return self._snapshot(admission)
+
+    def published_through(self, data_ref: str) -> list[str]:
+        return self._lifecycle.published_through(data_ref)
 
     def _snapshot(self, admission: MountedGenerationAdmission) -> DatasetAdmissionSnapshot:
         sessions = tuple(date.fromisoformat(value) for value in admission.research_calendar)

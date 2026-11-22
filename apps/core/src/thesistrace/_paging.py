@@ -41,6 +41,26 @@ class CollectionPagination:
     def __init__(self, secret: bytes) -> None:
         self._cipher = Fernet(urlsafe_b64encode(secret))
 
+    @staticmethod
+    def _query_key(identity: str, query: dict) -> str:
+        return hashlib.sha256(json.dumps(
+            [identity, query], ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode()).hexdigest()
+
+    def _decode(self, token: str, identity: str, query: dict) -> dict:
+        try:
+            payload = json.loads(self._cipher.decrypt(token.encode("ascii")))
+            if (not isinstance(payload, dict)
+                    or set(payload) != {"query", "scope", "after", "version"}
+                    or payload["query"] != self._query_key(identity, query)):
+                raise ValueError
+            return payload
+        except (InvalidToken, ValueError, UnicodeError, TypeError) as error:
+            raise InvalidPageCursor("Page cursor is invalid for this query") from error
+
+    def version(self, token: str, *, identity: str, query: dict) -> str | None:
+        return self._decode(token, identity, query)["version"]
+
     def page[Item: BaseModel, Page: BaseModel](
         self,
         items: list[Item],
@@ -51,17 +71,14 @@ class CollectionPagination:
         limit: int,
         build: Callable[[list[Item], str | None], Page],
         byte_budget: int = BUSINESS_PAGE_BYTES,
+        version: str | None = None,
     ) -> Page:
         if isinstance(limit, bool) or not 1 <= limit <= 100:
             raise ValueError("Page limit must be between 1 and 100")
         # A changed record/order invalidates the cursor instead of silently skipping data.
         scope = hashlib.sha256(
             json.dumps(
-                {
-                    "identity": identity,
-                    "query": query,
-                    "records": [item.model_dump(mode="json") for item in items],
-                },
+                [item.model_dump(mode="json") for item in items],
                 ensure_ascii=False,
                 separators=(",", ":"),
                 sort_keys=True,
@@ -69,28 +86,20 @@ class CollectionPagination:
         ).hexdigest()
         offset = 0
         if cursor is not None:
-            try:
-                payload = json.loads(self._cipher.decrypt(cursor.encode("ascii")))
-                if not isinstance(payload, dict) or set(payload) != {"scope", "after"}:
-                    raise ValueError
-                offset = payload["after"]
-                if (
-                    payload["scope"] != scope
-                    or type(offset) is not int
-                    or not 0 < offset < len(items)
-                ):
-                    raise ValueError
-            except (InvalidToken, ValueError, UnicodeError, TypeError) as error:
-                raise InvalidPageCursor("Page cursor is invalid for this query") from error
+            payload = self._decode(cursor, identity, query)
+            offset = payload["after"]
+            if (payload["scope"] != scope or type(offset) is not int or not 0 < offset < len(items)
+                    or payload["version"] != version):
+                raise InvalidPageCursor("Page cursor is invalid for this query")
+
 
         def render(kept: list[Item]) -> Page:
             after = offset + len(kept)
             next_cursor = None
             if after < len(items):
                 next_cursor = self._cipher.encrypt(
-                    json.dumps({"scope": scope, "after": after}, separators=(",", ":")).encode(
-                        "utf-8"
-                    )
+                    json.dumps({"query": self._query_key(identity, query), "scope": scope,
+                                "after": after, "version": version}, separators=(",", ":")).encode()
                 ).decode("ascii")
             return build(kept, next_cursor)
 

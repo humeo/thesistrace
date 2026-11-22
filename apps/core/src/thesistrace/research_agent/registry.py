@@ -120,7 +120,7 @@ from thesistrace.research_batch import (
 from thesistrace.research_batch import (
     ResearchBatchCancelOutcome as DomainResearchBatchCancelOutcome,
 )
-from thesistrace.research_contract import standalone_schema, tool_schema
+from thesistrace.research_contract import standalone_schema, tool_schema, validate_tool_input
 from thesistrace.research_errors import ErrorResponse
 from thesistrace.research_folder.models import ResearchFolderList
 from thesistrace.research_folder.service import ResearchFolderTemporarilyUnavailable
@@ -855,6 +855,8 @@ class ResearchAgentCapabilityRegistry:
                 )
             )
         try:
+            if capability.name in {"lookup_catalog", "cancel_experiment"}:
+                validate_tool_input(capability.name, arguments)
             validated = TypeAdapter(capability.input_model).validate_python(arguments)
         except ValidationError as error:
             return ResearchAgentInvocation(
@@ -919,6 +921,7 @@ class ResearchAgentCapabilityRegistry:
     ) -> ResearchAgentToolError:
         messages = {
             ResearchAgentErrorCode.INVALID_INPUT: "Tool input is invalid",
+            ResearchAgentErrorCode.CURSOR_EXPIRED: "Page cursor has expired",
             ResearchAgentErrorCode.DATA_REF_UNAVAILABLE: "Requested dataset is unavailable",
             ResearchAgentErrorCode.FORBIDDEN: "Tool authority is insufficient",
             ResearchAgentErrorCode.NOT_FOUND: "Requested resource was not found",
@@ -1294,11 +1297,7 @@ class ResearchAgentCapabilityRegistry:
                 ResearchRunCancelCommand(request_id=request_id),
             )
         except ResearchRunCancelConflict as error:
-            code = ResearchAgentErrorCode(error.code)
-            temporary = code == ResearchAgentErrorCode.TEMPORARILY_UNAVAILABLE
-            raise ResearchAgentExpectedFailure(
-                code, retryable=temporary, retry_after_seconds=2 if temporary else None,
-            ) from error
+            raise ResearchAgentExpectedFailure(ResearchAgentErrorCode(error.code)) from error
         except ResearchRunTemporarilyUnavailable as error:
             raise _temporarily_unavailable() from error
         if outcome is None:

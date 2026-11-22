@@ -7,6 +7,7 @@ from core_runtime import create_initialized_test_app, drop_product_schemas, isol
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from research_agent_mcp_runtime import publish_current_data
+from test_core_current_head_research_run_execution import _publish_composite_head
 from test_core_research_agent_mcp_runs import _mcp_client
 
 from thesistrace.data import DatasetLifecycle, MountedGenerationStore
@@ -67,6 +68,7 @@ async def _query_catalog(settings, rest, sessions, tmp_path):
             "id": "mean_daily_rank_ic", "version": "1",
         }
         assert definitions["ts_mean"]["signature"] == "ts_mean(series, window)"
+        unpinned_page = get(kinds=["operator"], limit=1)[1]
         first = get(**requested, limit=1)[1]
         second = await lookup(**requested, limit=1, cursor=first["next_cursor"])
         third = get(**requested, limit=1, cursor=second["next_cursor"])[1]
@@ -92,5 +94,46 @@ async def _query_catalog(settings, rest, sessions, tmp_path):
             candidate_generation_manifest_sha256=candidate, operation_id="replace-head",
         )
         assert get(ids=["close"])[1]["data_ref"] == candidate
+        versions = await lookup(kinds=["dataset"])
+        assert {row["id"] for row in versions["items"]} == {page["data_ref"], candidate}
+        historic = await lookup(ids=[page["data_ref"]], kinds=["dataset"])
+        assert historic["items"][0]["detail"]["coverage"] == definitions["close"]["coverage"]
+        continued = await lookup(kinds=["operator"], limit=1, cursor=unpinned_page["next_cursor"])
+        assert continued["data_ref"] == page["data_ref"]
+        assert continued["items"] != unpinned_page["items"]
+        for malformed in ({"q": None}, {"limit": True}, {"limit": "1"}):
+            assert (await lookup(**malformed))["error"]["code"] == "INVALID_INPUT"
         assert (await lookup(**requested)) == details
         assert get(**requested)[1] == details
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
+def test_catalog_preserves_the_financial_discovery_gap_of_a_selected_publication(tmp_path):
+    settings = isolated_core_settings(tmp_path / "data")
+    settings.data_mount.mkdir(parents=True)
+    drop_product_schemas(settings)
+    initialize_core(settings.database_url)
+    try:
+        sessions = ("2010-01-04", "2010-04-20", "2010-04-21", "2026-08-03", "2026-08-04",
+                    "2026-08-05", "2026-08-06")
+        first = _publish_composite_head(settings, sessions=sessions,
+                                        financial_through="2026-08-04")
+        partial = _publish_composite_head(
+            settings, sessions=sessions, expected_manifest=first, operation_id="partial",
+            financial_through="2026-08-06", financial_readiness_status="ready_with_gaps",
+        )
+        _publish_composite_head(settings, sessions=sessions, expected_manifest=partial,
+                                operation_id="completed", financial_through="2026-08-06")
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            def coverage(**params):
+                result = rest.get("/api/catalog/entries", params={"ids": "revenue", **params})
+                assert result.status_code == 200, result.text
+                return result.json()["items"][0]["detail"]["coverage"]
+
+            assert coverage()["known_gaps"] == []
+            frozen = coverage(data_ref=partial)
+            assert frozen["published_through"] == "2026-08-04"
+            assert frozen["available_to"] == "2026-08-06"
+            assert frozen["known_gaps"] == [{"from": "2026-08-05", "to": "2026-08-06"}]
+    finally:
+        drop_product_schemas(settings)
