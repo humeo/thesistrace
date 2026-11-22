@@ -670,7 +670,8 @@ def create_app(
             ) from error
         return _runtime(request).forward_tests.refresh(actor, args)
 
-    @app.post("/api/forward-tests/{id}/stop", response_model=StopReceipt)
+    @app.post("/api/forward-tests/{id}/stop", response_model=StopReceipt,
+              responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 503)})
     def stop_forward_test(
         request: Request, id: ResourceId, command: OwnerCommand, actor: SessionActor
     ):

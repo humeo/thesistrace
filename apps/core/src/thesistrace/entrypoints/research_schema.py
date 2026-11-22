@@ -2,7 +2,12 @@
 
 from fastapi import FastAPI
 
-from thesistrace.research_contract import owner_rest_contracts, standalone_schema, tool_schema
+from thesistrace.research_contract import (
+    owner_rest_contracts,
+    shared_rest_contracts,
+    standalone_schema,
+    tool_schema,
+)
 
 
 def _component_refs(value):
@@ -10,9 +15,13 @@ def _component_refs(value):
         return [_component_refs(item) for item in value]
     if isinstance(value, dict):
         return {
-            key: (item.replace("#/$defs/", "#/components/schemas/ResearchAPI_")
-                  if key == "$ref" else _component_refs(item))
-            for key, item in value.items() if key != "$defs"
+            key: (
+                item.replace("#/$defs/", "#/components/schemas/ResearchAPI_")
+                if key == "$ref"
+                else _component_refs(item)
+            )
+            for key, item in value.items()
+            if key != "$defs"
         }
     return value
 
@@ -25,27 +34,11 @@ def install_public_research_schemas(app: FastAPI) -> None:
             return app.openapi_schema
         document = original()
         components = document["components"]["schemas"]
-        for tool, path, method, status in (
-            ("submit_research_batch", "/api/research-batches", "post", "202"),
-            ("get_research_batch", "/api/research-batches/{id}", "get", "200"),
-            ("list_research_batches", "/api/research-batches", "get", "200"),
-            ("cancel_research_batch", "/api/research-batches/{id}/cancel", "post", "200"),
-            ("refresh_forward_test", "/api/forward-tests/{id}/refresh", "post", "200"),
-            ("start_forward_test", "/api/forward-tests", "post", "201"),
-            ("get_forward_test", "/api/forward-tests/{id}", "get", "200"),
-            ("list_forward_tests", "/api/forward-tests", "get", "200"),
-            ("list_research_folders", "/api/research-folders", "get", "200"),
-            ("list_experiments", "/api/experiments", "get", "200"),
-            ("run_experiment", "/api/experiments", "post", "202"),
-            ("read_evidence", "/api/evidence/{ref}", "get", "200"),
-            ("read_result", "/api/results/{ref}", "get", "200"),
-            ("read_result", "/api/results/{ref}/tables/{table}", "get", "200"),
-            ("get_experiment", "/api/experiments/{id}", "get", "200"),
-            ("validate_plan", "/api/research-plans/validate", "post", "200"),
-            ("lookup_catalog", "/api/catalog/entries", "get", "200"),
-            ("cancel_experiment", "/api/experiments/{id}/cancel", "post", "200"),
-        ):
-            operation = document["paths"][path][method]
+        for contract in shared_rest_contracts():
+            method, path = contract["rest"].split(" ", 1)
+            tool = contract["mcp"]
+            status = str(contract["rest_success"])
+            operation = document["paths"][path][method.lower()]
             result = tool_schema(tool, "outputSchema")
             arguments = tool_schema(tool, "inputSchema")
             for source in (result, arguments):

@@ -1,4 +1,5 @@
-from datetime import datetime
+import json
+from datetime import UTC, datetime, timedelta, timezone
 
 import anyio
 import pytest
@@ -149,16 +150,50 @@ async def _advance(rest, settings, days, tmp_path):
             select=["session", "cash"],
         )
         assert [row["values"]["cash"] for row in nav["rows"]] == ["5000.00", "3999.70"]
+        timestamp_columns = ["observed_at", "recorded_at"]
+        selected = ["session", "data_ref", *timestamp_columns]
         versions = await call(
-            "read_result",
-            result_ref=result_ref,
-            table="input_versions",
-            select=["session", "data_ref"],
+            "read_result", result_ref=result_ref, table="input_versions", select=selected
         )
         assert [row["values"]["session"] for row in versions["rows"]] == [
             "2025-09-01",
             "2025-09-02",
         ]
+        path = f"/api/results/{result_ref}/tables/input_versions"
+        for field in timestamp_columns:
+            instant = datetime.fromisoformat(versions["rows"][0]["values"][field])
+            utc = instant.astimezone(UTC).isoformat().replace("+00:00", "Z")
+            local = instant.astimezone(timezone(timedelta(hours=8))).isoformat()
+            expected = [
+                r for r in versions["rows"] if datetime.fromisoformat(r["values"][field]) == instant
+            ]
+            for predicate in (utc, {"in": [utc]}, {"gte": local, "lte": utc}):
+                where = {field: predicate}
+                rows = await call(
+                    "read_result",
+                    result_ref=result_ref,
+                    table="input_versions",
+                    select=selected,
+                    where=where,
+                )
+                http = rest.get(path, params={"select": selected, "where": json.dumps(where)})
+                assert http.status_code == 200, http.text
+                assert http.json() == rows and rows["rows"] == expected
+            earlier = (instant - timedelta(seconds=1)).isoformat()
+            for predicate in (
+                "tomorrow",
+                instant.replace(tzinfo=None).isoformat(),
+                {"gte": utc, "lte": earlier},
+            ):
+                where = {field: predicate}
+                refused = await mcp.call_tool(
+                    "read_result",
+                    {"result_ref": result_ref, "table": "input_versions", "where": where},
+                )
+                http = rest.get(path, params={"where": json.dumps(where)})
+                assert refused.is_error and http.status_code == 422
+                for error in (refused.structured_content["error"], http.json()["error"]):
+                    assert (error["code"], error["path"]) == ("INVALID_INPUT", f"/where/{field}")
         old = runtime.forward_tests.snapshots.current().generation_manifest_sha256
         publish_tracking_data(settings, previous=old, session_count=47)
         runtime.forward_tests.clock = lambda: datetime.fromisoformat("2025-09-03T15:01:00+08:00")

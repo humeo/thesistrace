@@ -35,14 +35,22 @@ def test_owner_management_preserves_frozen_research_and_receipts(tmp_path):
         issuer = _DeterministicOAuthIssuer()
         with TestClient(_app(settings, issuer)) as delegated:
             for token, expected in [(issuer.issue(), 403), ("invalid", 401)]:
-                res = delegated.post(
-                    "/api/research-folders",
-                    json={"request_id": "denied", "name": "private"},
-                    headers={"Authorization": "Bearer " + token},
-                )
-                assert res.status_code == expected, res.text
-                if expected == 403:
-                    assert res.json()["error"]["code"] == "FORBIDDEN"
+                for method, path, fields in [
+                    ("POST", "/api/research-folders", {"name": "private"}),
+                    ("PATCH", "/api/research-folders/folder_default", {"name": "renamed"}),
+                    ("DELETE", "/api/research-folders/folder_default", None),
+                    ("PATCH", "/api/experiments/unknown", {"name": "renamed"}),
+                    ("DELETE", "/api/experiments/unknown", None),
+                    ("DELETE", "/api/forward-tests/unknown", None),
+                ]:
+                    headers = {"Authorization": "Bearer " + token}
+                    if fields is None:
+                        headers["Idempotency-Key"] = "denied"
+                    body = {"json": {"request_id": "denied", **fields}} if fields else {}
+                    res = delegated.request(method, path, headers=headers, **body)
+                    assert res.status_code == expected, (method, path, res.text)
+                    if expected == 403:
+                        assert res.json()["error"]["code"] == "FORBIDDEN"
         with TestClient(create_initialized_test_app(settings)) as rest:
             anyio.run(_exercise, rest, settings, days, tmp_path)
     finally:

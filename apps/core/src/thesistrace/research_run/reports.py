@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from bisect import bisect_left
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from heapq import merge, nsmallest
 from itertools import chain, groupby
@@ -12,9 +12,14 @@ from itertools import chain, groupby
 from psycopg import OperationalError
 from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, ConfigDict, RootModel, model_validator
+from rfc3339_validator import validate_rfc3339
 
 from thesistrace._paging import CollectionPagination, InvalidPageCursor, PageCapacityError
-from thesistrace.publication import Publication, PublicationNotFoundError, PublicationVerificationError
+from thesistrace.publication import (
+    Publication,
+    PublicationNotFoundError,
+    PublicationVerificationError,
+)
 from thesistrace.publication.payload_retention import PayloadRetention
 from thesistrace.research_access import ResearchActor, ResearchScope
 from thesistrace.research_contract import validate_tool_input
@@ -74,20 +79,18 @@ def _validate_filter(column, predicate):
         operator = "in" if "in" in predicate else "range"
     if operator not in column["filter_ops"]:
         raise ResearchOperationError("INVALID_INPUT", "Unsupported column predicate", path=path)
-    values = (
-        [predicate]
-        if operator == "eq"
-        else list(predicate.values())
-        if operator == "range"
-        else predicate["in"]
-    )
-    for value in values:
+
+    def typed(value):
         if value is None:
             valid = column["nullable"] and operator != "range"
         elif column["type"] in {"integer", "number"}:
             valid = type(value) in ((int,) if column["type"] == "integer" else (int, float))
         else:
             valid = isinstance(value, str)
+            if valid and column["type"] == "timestamp":
+                if validate_rfc3339(value):
+                    return datetime.fromisoformat(value)
+                valid = False
             if valid and column["type"] == "date":
                 try:
                     valid = date.fromisoformat(value).isoformat() == value
@@ -97,13 +100,16 @@ def _validate_filter(column, predicate):
             raise ResearchOperationError(
                 "INVALID_INPUT", "Filter value has the wrong type", path=path
             )
-    if (
-        operator == "range"
-        and "gte" in predicate
-        and "lte" in predicate
-        and predicate["gte"] > predicate["lte"]
-    ):
+        return value
+
+    if operator == "eq":
+        return typed(predicate)
+    if operator == "in":
+        return {"in": [typed(value) for value in predicate["in"]]}
+    bounds = {name: typed(value) for name, value in predicate.items()}
+    if "gte" in bounds and "lte" in bounds and bounds["gte"] > bounds["lte"]:
         raise ResearchOperationError("INVALID_INPUT", "Range boundaries are reversed", path=path)
+    return bounds
 
 
 def _overlaps(low, high, predicate):
@@ -114,9 +120,11 @@ def _overlaps(low, high, predicate):
     return not (predicate.get("lte", high) < low or predicate.get("gte", low) > high)
 
 
-def _matches(row, filters):
+def _matches(row, filters, timestamp_fields):
     for key, predicate in filters.items():
         value = row[key]
+        if value is not None and key in timestamp_fields:
+            value = datetime.fromisoformat(value)
         if not isinstance(predicate, dict):
             if value != predicate:
                 return False
@@ -213,7 +221,11 @@ class ResearchResults:
         try:
             return self._read(actor, query)
         except PublicationNotFoundError as error:
-            ref = query.result_ref if isinstance(query, ResultQuery) else query.evidence_ref.partition(".")[2]
+            ref = (
+                query.result_ref
+                if isinstance(query, ResultQuery)
+                else query.evidence_ref.partition(".")[2]
+            )
             self._unavailable_or_deleted(ref, error)
         except (OperationalError, PoolTimeout, PublicationVerificationError) as error:
             raise ResearchOperationError(
@@ -233,8 +245,12 @@ class ResearchResults:
         try:
             self._runs.result_documents(ref)
         except (PublicationVerificationError, OperationalError, PoolTimeout) as cause:
-            raise ResearchOperationError("TEMPORARILY_UNAVAILABLE", "Result storage is unavailable") from cause
-        raise ResearchOperationError("TEMPORARILY_UNAVAILABLE", "Result storage is unavailable") from error
+            raise ResearchOperationError(
+                "TEMPORARILY_UNAVAILABLE", "Result storage is unavailable"
+            ) from cause
+        raise ResearchOperationError(
+            "TEMPORARILY_UNAVAILABLE", "Result storage is unavailable"
+        ) from error
 
     def _published(self, actor, result_ref, *, evidence_table=None):
         record = self._runs.published_experiment(actor.researcher_id, result_ref)
@@ -343,15 +359,19 @@ class ResearchResults:
             )
         columns = {column["name"]: column for column in table["columns"]}
         selection = query.select or table["default_select"]
-        if not all(name in columns for name in selection):
-            raise ResearchOperationError("INVALID_INPUT", "Unknown result column", path="/select")
-        filters = query.where or {}
-        for field, predicate in filters.items():
+        for index, column in enumerate(selection):
+            if column not in columns:
+                raise ResearchOperationError(
+                    "INVALID_INPUT", "Unknown result column", path=f"/select/{index}"
+                )
+        filters = {}
+        for field, predicate in (query.where or {}).items():
             if field not in columns:
                 raise ResearchOperationError(
                     "INVALID_INPUT", "Unknown filter column", path="/where"
                 )
-            _validate_filter(columns[field], predicate)
+            filters[field] = _validate_filter(columns[field], predicate)
+        timestamp_fields = {k for k in filters if columns[k]["type"] == "timestamp"}
         primary_key = table["primary_key"]
 
         def forward_daily(after):
@@ -417,7 +437,7 @@ class ResearchResults:
 
             return self._pages.immutable_page(
                 identity=str(actor.researcher_id),
-                query={"table": name, "select": selection, "where": filters},
+                query={"table": name, "select": selection, "where": query.where or {}},
                 version=result_ref,
                 cursor=query.cursor,
                 limit=query.limit,
@@ -437,7 +457,7 @@ class ResearchResults:
             chosen = []
             for row in rows:
                 key = [row[name] for name in primary_key]
-                if (after is None or key > after) and _matches(row, filters):
+                if (after is None or key > after) and _matches(row, filters, timestamp_fields):
                     projected = DataRow(values={k: row[k] for k in selection})
                     if (
                         name in {"factor_daily_stats", "portfolio_daily_account"}
@@ -546,7 +566,7 @@ class ResearchResults:
                                         row["target_shares"] = parent_quantity(raw)
                                     row["event_id"] = row["session"] + "." + row["event_id"]
                                     if (not after or [row["event_id"]] > after) and _matches(
-                                        row, filters
+                                        row, filters, timestamp_fields
                                     ):
                                         yield row
 
@@ -591,7 +611,8 @@ class ResearchResults:
                     matches = (
                         row
                         for row in rows
-                        if (after is None or sample_key(row) > after) and _matches(row, filters)
+                        if (after is None or sample_key(row) > after)
+                        and _matches(row, filters, timestamp_fields)
                     )
                     selected = nsmallest(size, chain(selected, matches), key=sample_key)
                 return selected

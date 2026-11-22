@@ -51,14 +51,17 @@ def tool_schema(name: str, side: str) -> dict:
     return standalone_schema(_contract()["x-tools"][name][side])
 
 
+def shared_rest_contracts():
+    return [deepcopy(op) for op in _contract()["x-acceptance"]["operations"].values() if "mcp" in op]
+
+
 @cache
 def _shared_rest_routes():
     routes = []
-    for operation in _contract()["x-acceptance"]["operations"].values():
-        if "mcp" in operation:
-            method, path = operation["rest"].split(" ", 1)
-            pattern, _, _ = compile_path(path)
-            routes.append((method, pattern, operation["mcp"]))
+    for operation in shared_rest_contracts():
+        method, path = operation["rest"].split(" ", 1)
+        pattern, _, _ = compile_path(path)
+        routes.append((method, pattern, operation["mcp"]))
     return routes
 
 

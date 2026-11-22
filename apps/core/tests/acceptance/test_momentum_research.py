@@ -308,6 +308,24 @@ def test_group_returns_and_rank_ic_have_separate_valid_days(tmp_path, count):
                 daily = rest.get(tables + "/factor_daily_stats").json()["rows"][0]["values"]
                 if len(names) == 1:
                     assert "rank_ic" not in daily
+                    invalid = rest.get(tables + "/factor_daily_stats", params={"select": "rank_ic"})
+                    assert invalid.status_code == 422
+                    assert invalid.json()["error"]["path"] == "/select/0"
+
+                    async def reject_unpublished_metric():
+                        async with _mcp_client(settings, tmp_path / "metric-projection.log") as mcp:
+                            result = await mcp.call_tool(
+                                "read_result",
+                                {
+                                    "result_ref": ref,
+                                    "table": "factor_daily_stats",
+                                    "select": ["rank_ic"],
+                                },
+                            )
+                            assert result.is_error
+                            assert result.structured_content["error"]["path"] == "/select/0"
+
+                    anyio.run(reject_unpublished_metric)
                 else:
                     assert daily["rank_ic"] is None
                     assert daily["reason"] == (
@@ -327,3 +345,126 @@ def test_group_returns_and_rank_ic_have_separate_valid_days(tmp_path, count):
                 } == {metric: int(metric == "quintile_returns" and count == 30) for metric in names}
     finally:
         drop_product_schemas(settings)
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
+def test_forecast_and_published_factor_losses_on_forty_assets(tmp_path):
+    settings = isolated_core_settings(tmp_path / "data")
+    settings.data_mount.mkdir(parents=True)
+    drop_product_schemas(settings)
+    initialize_core(settings.database_url)
+    days = _weekday_sessions(date(2025, 8, 4), 27)
+    market = canonical_market(days, 40)
+    ids = [row["instrument_id"] for row in market["instruments"]]
+    for record in market["instruments"][:6]:
+        record["listed_from"] = days[1]
+    for pool in [market["base_pool"], *market["liquidity_universes"].values()]:
+        pool[0]["instrument_ids"] = ids[6:]
+    market["trading_states"] = [
+        state for state in market["trading_states"]
+        if state["session"] != days[0] or state["instrument_id"] not in ids[:6]
+    ]
+    missing = {(days[0], asset) for asset in ids[:10]} | {(days[1], asset) for asset in ids[12:]}
+    for table in ("prices", "price_limits"):
+        market[table] = [
+            r for r in market[table] if (r["session"], r["instrument_id"]) not in missing
+        ]
+    for state in market["trading_states"]:
+        if (state["session"], state["instrument_id"]) in missing:
+            state["state"] = "full_session_suspension"
+    # Increasing momentum ranks at the first decision match the five-session forward returns.
+    for quote in market["prices"]:
+        rank = ids.index(quote["instrument_id"]) + 1
+        day = days.index(quote["session"])
+        price = Decimal(10) + (Decimal(rank) / 100 if day in (20, 26) else 0)
+        for field in ("open", "high", "low", "close"):
+            quote[field + "_raw"] = f"{price:.4f}"
+            quote[field + "_adj"] = f"{price:.8f}"
+    try:
+        publish_current_data(settings, market=market)
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            anyio.run(_check_forty_assets, rest, settings, days, tmp_path)
+    finally:
+        drop_product_schemas(settings)
+
+
+async def _check_forty_assets(rest, settings, days, tmp_path):
+    import json
+
+    cat = rest.get("/api/catalog/entries", params={"ids": "mean_daily_rank_ic"}).json()
+    validation = momentum(cat["catalog_ref"], cat["data_ref"], days)
+    validation["plan"]["task"]["label"]["holding_sessions"] = [1, 5]
+    run = validation["context"]["run"]
+    run.update(
+        period={"decision_from": days[20], "decision_to": days[26]}, evidence_level="standard"
+    )
+    async with _mcp_client(settings, tmp_path / "forty-assets.log") as mcp:
+
+        async def call(name, args):
+            response = await mcp.call_tool(name, args)
+            assert not response.is_error, response.structured_content
+            return response.structured_content
+
+        preview = await call("validate_plan", validation)
+        assert rest.post("/api/research-plans/validate", json=validation).json() == preview
+        assert preview["valid"] and preview["estimate"]["max_assets"] == 40
+        assert preview["warmup_sessions"] == 20 and preview["estimate"]["sessions"] == 27
+        assert rest.get("/api/experiments").json()["items"] == []
+        receipt = await call(
+            "run_experiment",
+            {
+                "request_id": "forty",
+                "plan": validation["plan"],
+                "run": run,
+                "expected_compile_hash": preview["compile_hash"],
+            },
+        )
+        assert_worker_succeeded(run_research_worker_once(settings))
+        detail = rest.get("/api/experiments/" + receipt["experiment_id"]).json()
+        assert detail["state"] == "succeeded", detail
+        ref = detail["result_ref"]
+
+        async def table(name, where, selection):
+            args = {"result_ref": ref, "table": name, "where": where, "select": selection}
+            mcp_read = await call("read_result", args)
+            rest_read = rest.get(
+                f"/api/results/{ref}/tables/{name}",
+                params={
+                    "where": json.dumps(where),
+                    "select": selection,
+                },
+            )
+            assert rest_read.json() == mcp_read
+            return [r["values"] for r in mcp_read["rows"]]
+
+        first_two = await table(
+            "factor_daily_stats",
+            {"session": {"gte": days[20], "lte": days[21]}, "horizon_sessions": 5},
+            ["eligible", "scored", "labeled", "paired", "rank_ic"],
+        )
+        assert first_two == [
+            {"eligible": 40, "scored": 30, "labeled": 40, "paired": 30, "rank_ic": 1},
+            {"eligible": 40, "scored": 12, "labeled": 0, "paired": 0, "rank_ic": None},
+        ]
+        for day, expected in [
+            (20, [("insufficient_history", 6), ("missing_price", 4)]),
+            (21, [("missing_price", 28)]),
+        ]:
+            losses = await table(
+                "factor_missing_counts",
+                {"session": days[day], "stage": "score"},
+                ["reason", "count", "horizon_sessions"],
+            )
+            assert [(r["reason"], r["count"], r["horizon_sessions"]) for r in losses] == [
+                (reason, count, None) for reason, count in expected
+            ]
+        labels = await table(
+            "factor_missing_counts",
+            {"session": days[21], "stage": "label", "horizon_sessions": 5},
+            ["reason", "count"],
+        )
+        assert labels == [{"reason": "unmatured", "count": 40}]
+        metric_key = {**cat["items"][0]["detail"]["metric_key"], "horizon_sessions": 5}
+        rank = await call("list_experiments", {"metric": {"key": metric_key}})
+        assert rank["items"][0]["metrics"][0]["value"] == 1
+        assert rank["items"][0]["result_ref"] == ref

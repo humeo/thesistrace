@@ -611,6 +611,13 @@ def test_negotiated_tools_and_rest_operations_match_the_packaged_contract():
         for method in r.methods
     }
     assert endpoints == shared | owner
+    document = create_app().openapi()
+    for endpoint in shared:
+        method, path = endpoint.split(" ")
+        responses = document["paths"][path][method.lower()]["responses"]
+        assert responses["422"]["content"]["application/json"]["schema"] == {
+            "$ref": "#/components/schemas/ResearchAPI_ErrorResponse"
+        }, endpoint
 
     async def exercise():
         registry = _registry(
