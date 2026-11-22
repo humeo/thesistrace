@@ -93,6 +93,7 @@ from thesistrace.research_authoring.batches import (
     BatchQuery,
     BatchReceipt,
     ResearchBatches,
+    invalid_batch_input,
 )
 from thesistrace.research_authoring.catalog import (
     CatalogPage,
@@ -782,9 +783,8 @@ class ResearchAgentCapabilityRegistry:
             ResearchAgentCapability(
                 name="get_research_batch",
                 description=(
-                    "Poll one durable Research Batch with aggregate progress and ordered "
-                    "child run identifiers; requires research:read, embeds no Results, and "
-                    "returns retry_after_seconds while work remains active."
+                    'Read batch progress, counts and the ordered member states and result '
+                    'references. '
                 ),
                 required_scope=ResearchAgentScope.RESEARCH_READ,
                 input_model=BatchQuery, output_model=BatchDetail,
@@ -794,10 +794,8 @@ class ResearchAgentCapabilityRegistry:
             ResearchAgentCapability(
                 name="cancel_research_batch",
                 description=(
-                    "Cancel one queued or running Research Batch; requires research:cancel, "
-                    "irreversibly cancels unfinished child work, is idempotent by request_id, "
-                    "and when status is cancelling requires get_research_batch polling after "
-                    "retry_after_seconds until terminal cancelled."
+                    'Cancel unfinished batch members. Poll get_research_batch for final '
+                    'member states. '
                 ),
                 required_scope=ResearchAgentScope.RESEARCH_CANCEL,
                 input_model=BatchCancel, output_model=BatchCancelReceipt,
@@ -807,16 +805,8 @@ class ResearchAgentCapabilityRegistry:
             ResearchAgentCapability(
                 name="submit_research_batch",
                 description=(
-                    "Atomically submit a Factor Evaluation Batch, single-Alpha Strategy Sweep, "
-                    "or independent_strategies list of complete Strategy Backtests sharing dates "
-                    "and universe. Independent items may mix Formula/Python and Framework/Direct; "
-                    "each owns its applicable neutralization and account configuration. "
-                    "No automatic Alpha-by-configuration combinations. Accepts 1 to 20 "
-                    "caller-keyed items; requires research:execute, is "
-                    "non-destructive, and is idempotent by request_id. Invalid research is a "
-                    "structured rejected outcome with isError=true and actionable issues; "
-                    "after acceptance, poll "
-                    "get_research_batch using retry_after_seconds until terminal."
+                    'Submit 1 to 20 experiments with a shared snapshot, period and universe. '
+                    "Poll get_research_batch using the receipt's poll_after_ms. "
                 ),
                 required_scope=ResearchAgentScope.RESEARCH_EXECUTE,
                 input_model=BatchCommand, output_model=BatchReceipt,
@@ -928,6 +918,17 @@ class ResearchAgentCapabilityRegistry:
                 validate_tool_input(capability.name, arguments)
             validated = TypeAdapter(capability.input_model).validate_python(arguments)
         except ValidationError as error:
+            if name == "submit_research_batch":
+                diagnostic = invalid_batch_input(arguments, error.errors()[0]["loc"]).error
+                failure = self._tool_error(
+                    ResearchAgentErrorCode.INVALID_INPUT,
+                    arguments=arguments,
+                    trace_id=trace_id,
+                    tool_name=name,
+                )
+                return ResearchAgentInvocation(
+                    error=failure.model_copy(update={"diagnostic": diagnostic})
+                )
             return ResearchAgentInvocation(
                 error=self._tool_error(
                     ResearchAgentErrorCode.INVALID_INPUT,

@@ -612,10 +612,15 @@ def execute_research_batch_messages(
             }
             return
         if batch_kind == "independent_strategies":
-            yield from _execute_independent_strategy_messages(
-                items, generation_id=generation_id, store=store, calendar=calendar,
-                research_windows=research_windows, private_artifact_path=private_artifact_path,
-            )
+            windows_by_end = {}
+            for item in items:
+                windows_by_end.setdefault(item.immutable_input.requested_end_date, []).append(item)
+            for group in windows_by_end.values():
+                yield from _execute_independent_strategy_messages(
+                    group, generation_id=generation_id, store=store, calendar=calendar,
+                    research_windows=_shared_research_windows(group[0].immutable_input, calendar),
+                    private_artifact_path=private_artifact_path,
+                )
         else:
             yield from _execute_factor_batch_messages(
                 items,
@@ -681,7 +686,7 @@ def _validate_common_scope(
     common = items[0].immutable_input
     common_identity = (
         common.requested_start_date,
-        common.requested_end_date,
+        common.research_plan.run["period"] if common.research_plan else common.requested_end_date,
         common.universe,
         common.numeric_execution_contract,
         common.semantic_versions,
@@ -692,7 +697,9 @@ def _validate_common_scope(
         immutable_input = item.immutable_input
         identity = (
             immutable_input.requested_start_date,
-            immutable_input.requested_end_date,
+            immutable_input.research_plan.run["period"]
+            if immutable_input.research_plan
+            else immutable_input.requested_end_date,
             immutable_input.universe,
             immutable_input.numeric_execution_contract,
             immutable_input.semantic_versions,
@@ -1434,6 +1441,15 @@ def _execute_strategy_sweep_messages(
 
     assert binding is not None and final_alpha_continuation is not None
     for item in items:
+        # An intraday cutoff can end one account before its peers. A shared score
+        # artifact binds its exact session interval, including its last session.
+        if item.immutable_input.requested_end_date != shared_input.requested_end_date:
+            yield from _execute_independent_strategy_messages(
+                (item,), generation_id=generation_id, store=store, calendar=calendar,
+                research_windows=_shared_research_windows(item.immutable_input, calendar),
+                private_artifact_path=private_artifact_path,
+            )
+            continue
         yield _task_started_message(item, task_role="strategy", phase="strategy")
         yield from _execute_strategy_item_messages(
             item,
@@ -1456,18 +1472,12 @@ def _validate_strategy_shared_contract(
     """Reject any persisted mutation outside the admitted Strategy tuple."""
 
     def shared_contract(value: ImmutableRunInput) -> dict[str, object]:
-        contract = value.canonical_value()
-        # Costs and Exposure belong to each Strategy. The shared artifact binds
-        # Signal identity, not execution costs, dependencies, warmup or budget.
-        for name in (
-            "strategy", "costs", "field_bindings", "expression_admission", "execution_plan",
-            "research_plan", "hypothesis",
-        ):
-            contract.pop(name, None)
-        data = contract["data_admission"]
-        for name in ("coverage_start", "calculation_session_count"):
-            data.pop(name)
-        return contract
+        return {
+            "alpha": value.alpha_expression,
+            "universe": value.universe,
+            "neutralization": value.neutralization,
+            "generation": value.data_admission.generation_manifest_sha256,
+        }
 
     shared = shared_contract(items[0].immutable_input)
     for item in items[1:]:

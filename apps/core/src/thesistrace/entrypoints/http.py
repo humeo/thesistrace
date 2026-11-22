@@ -104,6 +104,7 @@ from thesistrace.research_authoring.batches import (
     BatchDetail,
     BatchListQuery,
     BatchReceipt,
+    invalid_batch_input,
 )
 from thesistrace.research_authoring.catalog import CatalogPage, CatalogQuery
 from thesistrace.research_authoring.experiments import (
@@ -119,7 +120,6 @@ from thesistrace.research_authoring.reference_models import (
 )
 from thesistrace.research_batch import (
     ResearchBatchAdmissionIssue,
-    ResearchBatchCancelCommand,
 )
 from thesistrace.research_contract import input_field_names
 from thesistrace.research_errors import (
@@ -574,6 +574,9 @@ def create_app(
             tool = "read_evidence"
         if request.url.path.startswith("/api/results/"):
             tool = "read_result"
+        if tool == "submit_research_batch":
+            response = invalid_batch_input(error.body, error.errors()[0]["loc"][1:])
+            return JSONResponse(status_code=422, content=response.model_dump(mode="json"))
         if tool:
             known = input_field_names(tool) | {"ref"}
             parts = error.errors()[0]["loc"][1:]
@@ -1142,7 +1145,7 @@ def create_app(
         responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 503)},
     )
     def cancel_batch(
-        request: Request, id: ResourceId, command: ResearchBatchCancelCommand, actor: SessionActor
+        request: Request, id: ResourceId, command: ResearchRunCancelCommand, actor: SessionActor
     ):
         return _runtime(request).batches.cancel(
             actor, BatchCancel(id=id, request_id=command.request_id)

@@ -28,6 +28,14 @@ def published_market(tmp_path):
     initialize_core(settings.database_url)
     try:
         market = momentum_market()
+        market["first_trades"] = [
+            {
+                "session": "2025-09-02",
+                "instrument_id": row["instrument_id"],
+                "first_trade_at": "2025-09-02T09:30:00+08:00",
+            }
+            for row in market["instruments"]
+        ]
         for rows in market["liquidity_universes"].values():
             rows[21]["instrument_ids"] = rows[21]["instrument_ids"][1:]
         days = publish_current_data(settings, market=market)
@@ -76,6 +84,19 @@ async def _batch(rest, settings, days, tmp_path):
         )
         failed = await mcp.call_tool("submit_research_batch", bad)
         assert failed.is_error and failed.structured_content["error"]["issues"] == [issue]
+        missing = deepcopy(bad)
+        del missing["items"][1]["initial_state"]
+        structural = rest.post("/api/research-batches", json=missing)
+        assert structural.status_code == 422
+        invalid_issue = structural.json()["error"]["issues"][0]
+        assert (invalid_issue["item_key"], invalid_issue["path"]) == (
+            "outside",
+            "/items/1/initial_state",
+        )
+        opposite = await mcp.call_tool("submit_research_batch", missing)
+        assert opposite.is_error and opposite.structured_content["error"]["issues"] == [
+            invalid_issue
+        ]
         with rest.app.state.core_runtime.database.transaction() as tx:
             assert (
                 tx.execute("SELECT count(*) n FROM research_batches.batches").fetchone()["n"] == 0
@@ -122,6 +143,11 @@ async def _batch(rest, settings, days, tmp_path):
             ],
         }
         factors["items"][1]["plan"]["task"]["label"]["holding_sessions"] = [2]
+        warmup = deepcopy(factors)
+        warmup["items"][1]["plan"]["task"]["signal"]["expression"] = "pct_change(close,60)"
+        refusal = rest.post("/api/research-batches", json=warmup).json()["error"]["issues"][0]
+        assert refusal["code"] == "WARMUP_UNAVAILABLE"
+        assert refusal["item_key"] == "h2" and refusal["path"] == "/scope/period/decision_from"
         accepted = rest.post("/api/research-batches", json=factors)
         assert accepted.status_code == 202, accepted.text
         process()
@@ -173,8 +199,9 @@ async def _batch(rest, settings, days, tmp_path):
             partial = {**sweep, "request_id": "partial-" + initiator}
             admitted = await call("submit_research_batch", partial)
             identifier = admitted["batch_id"]
-            cancel = {"request_id": "cancel-" + initiator}
+            cancel = {"request_id": partial["request_id"]}
             route = "/api/research-batches/" + identifier + "/cancel"
+            assert rest.post(route, json={"request_id": "x" * 129}).status_code == 422
             started, release = Event(), Event()
 
             def boundary(event, started=started, release=release):
@@ -263,8 +290,9 @@ async def _partial_failure(rest, settings, days, tmp_path):
             "universe_ref": base["universe_ref"],
             "program": {
                 "runtime_ref": runtime,
-                "source": ("def decide(data, account, state):\n"
-                           "    raise ValueError('member failed')\n"),
+                "source": (
+                    "def decide(data, account, state):\n    raise ValueError('member failed')\n"
+                ),
             },
         }
         mixed["items"].append(broken)
@@ -274,3 +302,73 @@ async def _partial_failure(rest, settings, days, tmp_path):
         assert final["state"] == "completed_with_failures", final
         assert final["counts"]["succeeded"] == final["counts"]["failed"] == 1
         assert final["items"][1]["error"]["code"] == "EXECUTION_FAILED"
+
+
+@pytest.mark.parametrize(
+    ("kind", "framework"),
+    [("strategy_sweep", False), ("strategy_sweep", True), ("independent_strategies", False)],
+)
+@pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
+def test_same_cutoff_can_end_two_member_accounts_on_different_sessions(
+    published_market, kind, framework
+):
+    rest, _, days, _ = published_market
+    cat = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+    command = monthly_cash(cat, days)
+    period = {
+        "decision_from": days[20],
+        "decision_to": days[20],
+        "observe_through": days[21] + "T10:00:00+08:00",
+    }
+    if kind == "strategy_sweep":
+        factor = momentum(cat["catalog_ref"], cat["data_ref"], days)
+        command["plan"]["task"]["strategy"]["policy"] = {
+            "kind": "top_k_equal_weight",
+            "score": factor["plan"]["task"]["signal"],
+            "k": 2,
+            "tie_break": "asset_id",
+            "fee_budget": "within_target",
+        }
+    if framework:
+        module_ids = ["universe.all", "alpha.named", "portfolio.top_k", "risk.pass"]
+        catalog = rest.get("/api/catalog/entries", params={"ids": module_ids}).json()
+        definitions = {v["id"]: v["detail"]["definition_ref"] for v in catalog["items"]}
+        modules = {
+            slot: {"kind": "registered", "module_ref": definitions[ref], "params": params}
+            for slot, ref, params in [
+                ("universe_selection", "universe.all", {}),
+                ("alpha", "alpha.named", {"signal": "momentum"}),
+                ("portfolio_construction", "portfolio.top_k", {"k": 2}),
+                ("risk_management", "risk.pass", {}),
+            ]
+        }
+        command["plan"]["task"]["strategy"]["policy"] = {
+            "kind": "framework",
+            "universe_ref": "top300",
+            "signals": {"momentum": factor["plan"]["task"]["signal"]},
+            "modules": modules,
+        }
+    members = []
+    for at in ("next_close", "next_open"):
+        plan = deepcopy(command["plan"])
+        plan["task"]["strategy"]["execution"]["at"] = at
+        members.append(
+            {"item_key": at, "plan": plan, "initial_state": command["run"]["initial_state"]}
+        )
+    payload = {
+        "request_id": "mixed-phases",
+        "batch_kind": kind,
+        "items": members,
+        "scope": {"data_ref": cat["data_ref"], "period": period, "universe_ref": "top300"},
+    }
+    response = rest.post("/api/research-batches", json=payload)
+    assert response.status_code == 202, response.text
+    assert rest.app.state.core_runtime.research_batches.process_next()
+    detail = rest.get("/api/research-batches/" + response.json()["batch_id"]).json()
+    assert detail["state"] == "succeeded", detail
+    accounts = [
+        rest.get("/api/results/" + i["result_ref"]).json()["account_snapshot"]
+        for i in detail["items"]
+    ]
+    assert accounts[0]["as_of"][:10] == days[20] and accounts[0]["cash"] == "5000.00"
+    assert accounts[1]["as_of"][:10] == days[21] and accounts[1]["cash"] != "5000.00"

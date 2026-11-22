@@ -798,8 +798,6 @@ class ResearchBatchService:
         scope = _scope(prepared).model_copy(update={"research_scope": research_scope})
         with self._database.transaction() as transaction:
             _lock_admission(transaction, researcher_id, command.request_id)
-            if _cancel_receipt_exists(transaction, researcher_id, command.request_id):
-                raise ResearchBatchAdmissionConflict("Research Batch request_id conflicts")
             receipt = _receipt(transaction, researcher_id, command.request_id)
             if receipt is not None:
                 return _admission_outcome(
@@ -1078,10 +1076,6 @@ class ResearchBatchService:
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                 (f"research_batches.request:{researcher_id}:{command.request_id}",),
             ).fetchone()
-            if _receipt(transaction, researcher_id, command.request_id) is not None:
-                raise ResearchBatchCancelIdempotencyConflict(
-                    "Research Batch Cancel request_id conflicts"
-                )
             receipt = transaction.execute(
                 """
                 SELECT request_fingerprint, batch_id, outcome
@@ -3746,8 +3740,6 @@ class ResearchBatchService:
     ) -> ResearchBatchAdmissionOutcome | None:
         with self._database.transaction() as transaction:
             _lock_admission(transaction, researcher_id, request_id)
-            if _cancel_receipt_exists(transaction, researcher_id, request_id):
-                raise ResearchBatchAdmissionConflict("Research Batch request_id conflicts")
             receipt = _receipt(transaction, researcher_id, request_id)
             return (
                 None
@@ -3775,8 +3767,6 @@ class ResearchBatchService:
         )
         with self._database.transaction() as transaction:
             _lock_admission(transaction, researcher_id, command.request_id)
-            if _cancel_receipt_exists(transaction, researcher_id, command.request_id):
-                raise ResearchBatchAdmissionConflict("Research Batch request_id conflicts")
             receipt = _receipt(transaction, researcher_id, command.request_id)
             if receipt is not None:
                 return _admission_outcome(
@@ -4044,24 +4034,6 @@ def _receipt(
         """,
         (researcher_id, request_id),
     ).fetchone()
-
-
-def _cancel_receipt_exists(
-    transaction: PostgresTransaction,
-    researcher_id: UUID,
-    request_id: str,
-) -> bool:
-    return (
-        transaction.execute(
-            """
-            SELECT 1
-            FROM research_batches.cancel_receipts
-            WHERE researcher_id = %s AND request_id = %s
-            """,
-            (researcher_id, request_id),
-        ).fetchone()
-        is not None
-    )
 
 
 def _admission_outcome(

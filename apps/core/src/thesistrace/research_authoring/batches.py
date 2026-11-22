@@ -6,7 +6,7 @@ from hashlib import sha256
 
 from psycopg import OperationalError
 from psycopg_pool import PoolTimeout
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, model_validator
 
 from thesistrace.data.generation_store import GenerationStoreError
 from thesistrace.publication.serialization import canonical_json_bytes
@@ -20,9 +20,15 @@ from thesistrace.research_batch.service import (
     ResearchBatchCancelIdempotencyConflict,
     ResearchBatchTemporarilyUnavailable,
 )
-from thesistrace.research_contract import validate_tool_input
+from thesistrace.research_contract import input_field_names, validate_tool_input
 from thesistrace.research_definition import RESEARCH_UNIVERSES
-from thesistrace.research_errors import Issue, ResearchOperationError, ResourceId
+from thesistrace.research_errors import (
+    ErrorResponse,
+    Issue,
+    ResearchOperationError,
+    ResourceId,
+    json_pointer,
+)
 from thesistrace.research_folder.service import BATCH_RESEARCH_FOLDER_ID
 from thesistrace.research_kernel.daily_strategy import decision_due
 from thesistrace.research_run.lists import ExperimentPage
@@ -33,6 +39,28 @@ from thesistrace.research_run.service import (
 from thesistrace.researcher.quota import QuotaPolicyUnavailable
 
 STATES = ("queued", "running", "succeeded", "failed", "cancelling", "cancelled")
+
+
+def invalid_batch_input(arguments, location):
+    safe = input_field_names("submit_research_batch")
+    path = json_pointer([x if isinstance(x, int) or x in safe else "*" for x in location])
+    key = None
+    if len(location) > 1 and location[0] == "items" and isinstance(location[1], int):
+        try:
+            key = TypeAdapter(ResourceId).validate_python(
+                arguments["items"][location[1]]["item_key"]
+            )
+        except (ValidationError, IndexError, KeyError, TypeError):
+            pass
+    message = "Batch request does not satisfy the input contract"
+    return ErrorResponse.from_code(
+        "INVALID_INPUT",
+        message,
+        path=path,
+        issues=[
+            Issue(code="INVALID_INPUT", message=message, path=path, item_key=key),
+        ],
+    )
 
 
 class BatchCommand(BaseModel):
@@ -129,21 +157,35 @@ def batch_errors():
 
 
 def member_error(error, item, index):
-    path = error.response.error.path or "/plan"
-    if path.startswith("/run/"):
-        field = path.split("/")[2]
-        if field in {"period", "data_ref"}:
-            return ResearchOperationError(
-                error.response.error.code, str(error), path="/scope/" + field
-            )
+    diagnostic = error.response.error
+
+    def path_for(path):
+        if path.startswith(("/run/period", "/run/data_ref")):
+            return "/scope" + path.removeprefix("/run")
         path = path.removeprefix("/run")
-    if "plan_ref" in item["plan"] and path.startswith("/plan"):
-        path = "/plan/plan_ref"
-    path = f"/items/{index}" + path
-    issue = Issue(
-        code=error.response.error.code, path=path, item_key=item["item_key"], message=str(error)
+        if "plan_ref" in item["plan"] and path.startswith("/plan"):
+            path = "/plan/plan_ref"
+        return f"/items/{index}" + path
+
+    path = path_for(diagnostic.path or "/plan")
+    issues = [
+        issue.model_copy(update={"path": path_for(issue.path), "item_key": item["item_key"]})
+        for issue in diagnostic.issues
+    ]
+    return ResearchOperationError(
+        diagnostic.code,
+        diagnostic.message,
+        path=path,
+        issues=issues
+        or [
+            Issue(
+                code=diagnostic.code,
+                path=path,
+                item_key=item["item_key"],
+                message=diagnostic.message,
+            )
+        ],
     )
-    return ResearchOperationError(error.response.error.code, str(error), path=path, issues=[issue])
 
 
 def member_command(scope, item):
@@ -238,7 +280,16 @@ class ResearchBatches:
                         )
                         validate_member(command.batch_kind, universe, executable, frozen, snapshot)
                         if command.batch_kind == "strategy_sweep":
-                            signal = frozen.signals.get("selection")
+                            policy = frozen.definition["task"]["strategy"]["policy"]
+                            name = (
+                                "selection"
+                                if policy["kind"] == "top_k_equal_weight"
+                                else policy.get("modules", {})
+                                .get("alpha", {})
+                                .get("params", {})
+                                .get("signal")
+                            )
+                            signal = frozen.signals.get(name) if name else None
                             if not signal or selection is not None and signal != selection:
                                 raise ResearchOperationError(
                                     "INVALID_PLAN",
