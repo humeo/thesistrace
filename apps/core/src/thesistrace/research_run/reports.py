@@ -225,18 +225,8 @@ class ResearchResults:
                 "ROW_TOO_LARGE", "A result row exceeds the page budget"
             ) from error
 
-    def _read(self, actor: ResearchActor, query: ResultQuery | EvidenceQuery):
-        owner = actor.researcher_id
-        evidence = isinstance(query, EvidenceQuery)
-        if evidence:
-            prefix, _, result_ref = query.evidence_ref.partition(".")
-            if prefix not in {"factor_samples", "execution_events"} or not result_ref:
-                raise ResearchOperationError("NOT_FOUND", "Published evidence was not found")
-            name = prefix
-        else:
-            result_ref = query.result_ref
-            name = query.table
-        record = self._runs.published_experiment(owner, result_ref)
+    def _published(self, actor, result_ref):
+        record = self._runs.published_experiment(actor.researcher_id, result_ref)
         if record is None:
             raise ResearchOperationError("NOT_FOUND", "Published result was not found")
         actor.require(ResearchScope.RESEARCH_READ)
@@ -248,6 +238,28 @@ class ResearchResults:
         )
         bundle = self._publication.read_selected(ref, frozenset({"research_report"}))
         report = json.loads(bundle.payloads["research_report"].content)
+        return record, frozen, ref, report
+
+    def account(self, actor, account_ref):
+        prefix, _, result_ref = account_ref.partition(".")
+        if prefix != "account" or not result_ref:
+            raise ResearchOperationError("NOT_FOUND", "Published account was not found")
+        _, _, ref, report = self._published(actor, result_ref)
+        if "account_snapshot" not in report:
+            raise ResearchOperationError("REF_KIND_MISMATCH", "Expected a strategy account")
+        return report["account_snapshot"], list(_terminal_positions(self._publication, ref))
+
+    def _read(self, actor: ResearchActor, query: ResultQuery | EvidenceQuery):
+        evidence = isinstance(query, EvidenceQuery)
+        if evidence:
+            prefix, _, result_ref = query.evidence_ref.partition(".")
+            if prefix not in {"factor_samples", "execution_events"} or not result_ref:
+                raise ResearchOperationError("NOT_FOUND", "Published evidence was not found")
+            name = prefix
+        else:
+            result_ref = query.result_ref
+            name = query.table
+        record, frozen, ref, report = self._published(actor, result_ref)
         sample_ref = None
         for descriptor in report["tables"]:
             if descriptor["kind"] == "evidence":
@@ -339,7 +351,7 @@ class ResearchResults:
                 return select_rows(row_source(after), after, limit)
 
             return self._pages.immutable_page(
-                identity=str(owner),
+                identity=str(actor.researcher_id),
                 query={"table": name, "select": selection, "where": filters},
                 version=result_ref,
                 cursor=query.cursor,
@@ -511,39 +523,44 @@ class ResearchResults:
         return value if value is not None else empty("expired")
 
 
+def _terminal_positions(publication, ref, cursor=None):
+    while True:
+        page = read_semantic_result_section(
+            publication,
+            ref,
+            research_kind="strategy_backtest",
+            section="terminal_positions",
+            after=cursor,
+            limit=100,
+        )
+        yield from page.value
+        cursor = page.next_after
+        if cursor is None:
+            return
+
+
 def _portfolio_rows(publication, ref, report, name, after, filters):
     if name == "terminal_holdings":
         cursor = "equity:" + after[0] if after else None
-        while True:
-            page = read_semantic_result_section(
-                publication,
-                ref,
-                research_kind="strategy_backtest",
-                section="terminal_positions",
-                after=cursor,
-                limit=100,
+        snapshot_at = report["account_snapshot"]["as_of"]
+        for row in _terminal_positions(publication, ref, cursor):
+            stock = row["instrument_id"]
+            value = (
+                Decimal(row["adjusted_units"]) * Decimal(row["last_close_adjusted_price"])
+                if row["last_close_adjusted_price"] is not None
+                else None
             )
-            snapshot_at = report["account_snapshot"]["as_of"]
-            for row in page.value:
-                stock = row["instrument_id"]
-                value = (
-                    Decimal(row["adjusted_units"]) * Decimal(row["last_close_adjusted_price"])
-                    if row["last_close_adjusted_price"] is not None
-                    else None
-                )
-                yield {
-                    "asset": stock.removeprefix("equity:"),
-                    "shares": row["execution_shares"],
-                    "sellable_shares": row["execution_shares"]
-                    - report["locked_shares"].get(stock, 0),
-                    "as_of": snapshot_at,
-                    "close_value": f"{value:.2f}"
-                    if value is not None and snapshot_at == report["last_valued_at"]
-                    else None,
-                }
-            cursor = page.next_after
-            if cursor is None:
-                return
+            yield {
+                "asset": stock.removeprefix("equity:"),
+                "shares": row["execution_shares"],
+                "sellable_shares": row["execution_shares"]
+                - report["locked_shares"].get(stock, 0),
+                "as_of": snapshot_at,
+                "close_value": f"{value:.2f}"
+                if value is not None and snapshot_at == report["last_valued_at"]
+                else None,
+            }
+        return
     predicate = filters.get("session")
     low, high = report["coverage"]["window"]["from"], report["last_valued_at"][:10]
     if isinstance(predicate, str):

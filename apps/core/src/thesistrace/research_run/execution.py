@@ -561,6 +561,10 @@ def _calculate_chunks(
         final_values: dict[str, object] | None = None
         if research_sessions:
             fact_instrument_ids = _continuation_instrument_ids(continuation)
+            if (not continuation.get("strategy_state")
+                    and "starting_portfolio" in immutable_input.execution_terms):
+                assets = immutable_input.execution_terms["starting_portfolio"]["positions"]
+                fact_instrument_ids |= assets.keys()
             if immutable_input.strategy and immutable_input.strategy["kind"] == "policy":
                 policy = immutable_input.strategy["config"]["policy"]
                 if policy["kind"] == "buy_notional":

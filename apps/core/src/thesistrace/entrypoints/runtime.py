@@ -319,13 +319,14 @@ def _open_runtime(
             ),
         )
         pagination = ResearchAgentPagination.from_database(database)
-        plans = ResearchPlans(dataset_admission, research_runs.find_definition)
+        results = ResearchResults(research_runs, publication, pagination,
+                                  PayloadRetention(database, publication))
+        plans = ResearchPlans(dataset_admission, research_runs.find_definition, results.account)
         yield CoreRuntime(
             pagination=pagination,
             catalog=ResearchCatalog(dataset_admission, pagination),
             plans=plans, experiments=ResearchExperiments(research_runs, plans),
-            results=ResearchResults(research_runs, publication, pagination,
-                                    PayloadRetention(database, publication)),
+            results=results,
             database=database,
             data_overview=data_overview,
             data_operational_status=data_operational_status,

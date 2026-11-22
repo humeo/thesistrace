@@ -134,7 +134,9 @@ def portfolio_report(
         "portfolio_daily_account": valuation_window,
     }
     initial = Decimal(summary["initial_cash_cny"])
-    basis = benchmark_levels.get(start)
+    baseline_at = config.get("starting_portfolio", {}).get("as_of")
+    benchmark_at = baseline_at or start + "T15:00:00+08:00"
+    basis = benchmark_levels.get(benchmark_at[:10])
     last = benchmark_levels.get(end)
     benchmark_reason = "benchmark_close_unavailable" if basis is None or last is None else None
     values = {
@@ -220,10 +222,10 @@ def portfolio_report(
             },
             "last_valued_at": last_valued,
             "valuation_basis": "session_close",
-            "return_baseline": {"as_of": None, "net_asset_value": format(initial, ".2f")},
+            "return_baseline": {"as_of": baseline_at, "net_asset_value": format(initial, ".2f")},
             "benchmark_baseline": {
                 "id": "csi300-price-index-close",
-                "as_of": start + "T15:00:00+08:00",
+                "as_of": benchmark_at,
                 "level": float(basis) if basis is not None else None,
                 "reason": None if basis is not None else "benchmark_close_unavailable",
             },

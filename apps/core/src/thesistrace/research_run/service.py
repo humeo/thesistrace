@@ -2840,9 +2840,11 @@ class ResearchRunService:
     ) -> float | None:
         if self._annualized_excess_calculator is None:
             raise RuntimeError("Annualized excess calculator is not configured")
-        return self._annualized_excess_calculator.annualized_excess_return(
-            _strategy_comparison_facts(final_values)
-        )
+        facts = _strategy_comparison_facts(final_values)
+        if facts.entry_session is None:
+            # Settled holdings can change in value before this strategy makes its first trade.
+            return None
+        return self._annualized_excess_calculator.annualized_excess_return(facts)
 
     def _comparison_for_result(
         self,
@@ -2855,10 +2857,10 @@ class ResearchRunService:
             not isinstance(value, Mapping) for value in observations
         ):
             raise ResearchResultError("Strategy observations are invalid")
-        return self._strategy_comparison.comparison(
-            _strategy_comparison_facts(stored_result),
-            observations,
-        )
+        facts = _strategy_comparison_facts(stored_result)
+        if facts.entry_session is None:
+            return {"status": "unavailable", "reason": "no_entry_open"}
+        return self._strategy_comparison.comparison(facts, observations)
 
     def _require_execution_dependencies(self) -> None:
         if self._dataset_lifecycle is None or self._publication is None or self._execution is None:
@@ -3459,7 +3461,8 @@ class ResearchRunService:
             claim.immutable_input.research_kind,
             annualized_excess_return=(
                 self._strategy_annualized_excess(final_values)
-                if claim.immutable_input.research_kind == "strategy_backtest"
+                if (claim.immutable_input.research_kind == "strategy_backtest"
+                    and claim.immutable_input.research_plan is None)
                 else None
             ),
         )

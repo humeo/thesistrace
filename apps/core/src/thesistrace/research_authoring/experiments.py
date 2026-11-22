@@ -273,19 +273,22 @@ class ResearchExperiments:
         else:
             strategy = task["strategy"]
             initial = run["initial_state"]
-            if initial["kind"] != "cash":
-                raise ResearchOperationError("INVALID_PLAN", "Unsupported starting account")
             config = {**strategy, "period": run["period"]}
             observed = compilation.observation
             config.update(month_starts=observed["month_starts"], settled_at=observed["settled_at"])
             if observed.get("dynamic_cutoff"):
                 config["dynamic_cutoff"] = config["settled_at"] = observed["dynamic_cutoff"]
             common["end_date"] = observed["end"]
+            portfolio = compilation.starting_portfolio
+            if portfolio is not None:
+                config["starting_portfolio"] = portfolio
             if compilation.snapshot.benchmark_closes is not None:
                 config["benchmark_levels"] = compilation.snapshot.benchmark_closes(
-                    common["start_date"], common["end_date"],
+                    portfolio["as_of"][:10] if portfolio else common["start_date"],
+                    common["end_date"],
                 )
-            simulation = dict(initial_cash_cny=initial["amount"], **common,
+            initial_nav = portfolio["net_asset_value"] if portfolio else initial["amount"]
+            simulation = dict(initial_cash_cny=initial_nav, **common,
                               costs=cost_models()[strategy["execution"]["cost_model_ref"]])
             if compilation.program_input is not None:
                 command_type = (DirectStrategyAdmissionCommand

@@ -394,6 +394,19 @@ def _execute_strategy(
         positions: dict[str, Position] = {}
         gross_cash = initial_cash
         net_cash = initial_cash
+        starting = strategy.get("starting_portfolio")
+        if starting:
+            gross_cash = net_cash = Decimal(starting["cash"])
+            positions = {
+                asset: Position(
+                    execution_shares=row["shares"], adjusted_units=Decimal(row["units"]),
+                    last_adjusted_price=Decimal(row["close"]),
+                    last_close_adjusted_price=Decimal(row["close"]),
+                    remaining_acquisition_cost_cny=Decimal(row["cost"]),
+                    holding_cycle_started_session=origin_session, holding_age=0,
+                )
+                for asset, row in starting["positions"].items()
+            }
         cumulative_cost = Decimal(0)
         daily: list[dict[str, object]] = []
         fills: list[dict[str, object]] = []
@@ -979,8 +992,8 @@ def _execute_strategy(
             )
             cash_ratio = float(net_cash / net_nav) if net_nav != 0 else 0.0
             residual = money((gross_nav - net_nav) - cumulative_cost)
-            previous_gross_nav = Decimal(str(daily[-1]["gross_nav"])) if daily else gross_nav
-            previous_net_nav = Decimal(str(daily[-1]["net_nav"])) if daily else net_nav
+            previous_gross_nav = Decimal(str(daily[-1]["gross_nav"])) if daily else initial_cash
+            previous_net_nav = Decimal(str(daily[-1]["net_nav"])) if daily else initial_cash
             close_risk_nav = money(net_cash + sum_position_values(positions, close_marks))
             daily.append(
                 {

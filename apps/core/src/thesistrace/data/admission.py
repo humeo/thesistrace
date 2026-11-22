@@ -49,6 +49,7 @@ class DatasetAdmissionSnapshot:
 
     publication_ref: str | None = None
     first_trade: Callable[[str, str], str | None] | None = None
+    position_closes: Callable[[str, set[str]], dict] | None = None
     benchmark_closes: Callable[[str, str], dict[str, str]] | None = None
 
     def research_period(self, start: date, end: date) -> tuple[date, ...]:
@@ -154,6 +155,9 @@ class DatasetAdmissionService:
 
         return DatasetAdmissionSnapshot(
             benchmark_closes=benchmark_closes,
+            position_closes=lambda session, assets: self._generations.position_closes(
+                generation, session, assets
+            ),
             publication_ref=publication_ref,
             first_trade=lambda asset, session: self._generations.first_trade(
                 generation, asset, session

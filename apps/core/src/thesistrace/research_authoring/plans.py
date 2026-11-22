@@ -29,6 +29,7 @@ from thesistrace.data.admission import (
 from thesistrace.data.dependencies import resolve_data_dependencies
 from thesistrace.data.head_store import DatasetHeadError
 from thesistrace.data.lifecycle import DataLifecycleError
+from thesistrace.publication import PublicationUnavailableError
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_access import ResearchActor, ResearchScope
 from thesistrace.research_authoring.catalog import (
@@ -114,6 +115,7 @@ class CompiledResearch:
     snapshot: DatasetAdmissionSnapshot | None = None
     observation: dict | None = None
     program_input: dict | None = None
+    starting_portfolio: dict | None = None
 
 
 class PlanProblem(ValueError):
@@ -267,9 +269,11 @@ def _signal_locations(task: dict):
 
 
 class ResearchPlans:
-    def __init__(self, snapshots: DatasetAdmissionService, find_definition: FindDefinition):
+    def __init__(self, snapshots: DatasetAdmissionService, find_definition: FindDefinition,
+                 read_account: Callable):
         self._snapshots = snapshots
         self._find_definition = find_definition
+        self._read_account = read_account
 
     def _resolve(self, actor: ResearchActor, kind: str, value: dict) -> dict:
         ref = value.get(f"{kind}_ref")
@@ -289,7 +293,8 @@ class ResearchPlans:
     def compile(self, actor: ResearchActor, request: PlanRequest) -> CompiledResearch:
         try:
             return self._compile(actor, request)
-        except (OperationalError, PoolTimeout, DatasetHeadError, DataLifecycleError) as error:
+        except (OperationalError, PoolTimeout, DatasetHeadError, DataLifecycleError,
+                PublicationUnavailableError) as error:
             raise ResearchOperationError(
                 "TEMPORARILY_UNAVAILABLE", "Research inputs are temporarily unavailable"
             ) from error
@@ -383,9 +388,13 @@ class ResearchPlans:
         maturity = None
         estimate = Estimate(sessions=None, max_assets=None, evidence_rows=None)
         observation = None
+        starting_portfolio = None
         if mode == "historical":
             estimate, maturity = _historical_period(run, task, snapshot, warmup, universes)
             if not is_factor:
+                if initial.get("kind") == "snapshot":
+                    account, holdings = self._read_account(actor, initial["account_ref"])
+                    starting_portfolio = _handover(account, holdings, snapshot, run["period"])
                 observation = _strategy_observation(snapshot, task["strategy"], run["period"])
         fingerprint = sha256(
             canonical_json_bytes(
@@ -404,7 +413,8 @@ class ResearchPlans:
             estimate=estimate,
         )
         return CompiledResearch(
-            PlanValidation(preview), plan, context, resolved, snapshot, observation, program_input
+            PlanValidation(preview), plan, context, resolved, snapshot, observation, program_input,
+            starting_portfolio,
         )
 
     @staticmethod
@@ -480,6 +490,39 @@ def _maturity(calendar, index):
             "The frozen exchange calendar does not cover the label maturity date",
         )
     return exchange[offset]
+
+
+def _handover(account, holdings, snapshot, period):
+    path = "/context/run/initial_state/account_ref"
+    first = snapshot.research_sessions.index(date.fromisoformat(period["decision_from"]))
+    if first == 0:
+        raise PlanProblem("INVALID_PLAN", path, "Previous trading session is unavailable")
+    base = snapshot.research_sessions[first - 1]
+    close = datetime.combine(base, time(15), _MARKET)
+    if account["currency"] != "CNY" or datetime.fromisoformat(account["as_of"]) > close:
+        raise PlanProblem("INVALID_PLAN", path, "Account currency or settlement time is unsuitable")
+    assets = {row["instrument_id"] for row in holdings}
+    prices = snapshot.position_closes(base.isoformat(), assets)
+    equity = Decimal(account["cash"])
+    positions = {}
+    for row in holdings:
+        asset = row["instrument_id"]
+        if asset not in prices:
+            raise PlanProblem("INVALID_PLAN", path, f"Missing baseline close for {asset}")
+        units = Decimal(row["adjusted_units"])
+        value = units * prices[asset]
+        equity += value
+        # Carry the settled units across adjustments. New cost and age belong to B.
+        # Same-day buys in A unlock by the next trading day under the A-share rule.
+        positions[asset] = {
+            "shares": row["execution_shares"], "units": str(units),
+            "close": str(prices[asset]), "cost": str(value),
+        }
+    equity = equity.quantize(Decimal("0.01"))
+    if not 0 < equity <= MAX_INITIAL_CASH_CNY:
+        raise PlanProblem("INVALID_PLAN", path, "Account equity is outside the supported range")
+    return {"as_of": close.isoformat(), "cash": account["cash"], "positions": positions,
+            "net_asset_value": str(equity)}
 
 
 def _historical_period(run, task, snapshot, warmup, universes):
