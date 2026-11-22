@@ -2108,7 +2108,6 @@ class MountedGenerationStore:
             row for _field_id, row in sorted({**retained_catalog, **refreshed_catalog}.items())
         ]}
 
-        previous_families = predecessor_root["families"]
         if "first_trades" in normalized:
             prior = []
             if _family_reference(predecessor_root, FIRST_TRADE_FAMILY_SPEC.family_id):
@@ -2122,12 +2121,7 @@ class MountedGenerationStore:
                   if row["session"] >= replace_from_session),
             ]}
             _validate_first_trade_table(normalized, new_calendar)
-            if not normalized["first_trades"]:
-                owned_specs = tuple(s for s in owned_specs if s != FIRST_TRADE_FAMILY_SPEC)
-                previous_families = [
-                    ref for ref in previous_families
-                    if ref["family_id"] != FIRST_TRADE_FAMILY_SPEC.family_id
-                ]
+
 
         table_references: dict[str, dict[str, object]] = {}
         for family_spec in owned_specs:
@@ -2186,7 +2180,7 @@ class MountedGenerationStore:
         # reference and its declared fields without requalifying it against a
         # newer supported catalog.
         family_references = _replace_family_references(
-            previous_families, refreshed_family_references,
+            predecessor_root["families"], refreshed_family_references,
         )
         catalog_spec, catalog_reference = self._family_table_reference(
             predecessor_root, "data.field_catalog", "field_catalog"
@@ -3441,7 +3435,7 @@ def _non_financial_specs_for_canonical(
     family_ids = {spec.family_id for spec in CORE_MARKET_FAMILY_SPECS}
     if "industry_membership" in canonical:
         family_ids.add(INDUSTRY_FAMILY_SPEC.family_id)
-    if canonical.get("first_trades"):
+    if "first_trades" in canonical:
         family_ids.add(FIRST_TRADE_FAMILY_SPEC.family_id)
     if "daily_basic_sessions" in canonical:
         family_ids.add(DAILY_BASIC_FAMILY_SPEC.family_id)
@@ -4283,7 +4277,7 @@ def _canonical_from_rows(tables: Mapping[str, list[dict[str, object]]]) -> dict[
         "base_pool": tables["base_pool"],
         "liquidity_universes": universes,
         "field_catalog": tables["field_catalog"],
-        **({"first_trades": tables["first_trades"]} if tables.get("first_trades") else {}),
+        **({"first_trades": tables["first_trades"]} if "first_trades" in tables else {}),
         **({
             "daily_basic": [{name: value if name in {"session", "instrument_id"} or value is None
                              else _daily_basic_decimal_text(value) for name, value in row.items()}

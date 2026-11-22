@@ -237,10 +237,16 @@ class FirstTradeCoverage:
 
     def build(self, canonical, calendar):
         dates = [row["session"] for row in canonical["first_trades"]]
+        if not dates:
+            return {"kind": self.kind, "observation_count": 0}
         return {"kind": self.kind, "start": min(dates), "end": max(dates),
                 "observation_count": len(dates)}
 
     def validate(self, coverage):
+        if coverage == {"kind": self.kind, "observation_count": 0} and type(
+            coverage["observation_count"]
+        ) is int:
+            return dict(coverage)
         return _validated_range_coverage(coverage, self.kind, "observation_count")
 
 
