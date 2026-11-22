@@ -286,11 +286,19 @@ async def _check_cutoff(rest, settings, sessions, tmp_path):
                         (detail["experiment_id"],),
                     ).fetchone()["result_provenance"]
                 public = runtime.publication.read_selected(
-                    PublishedRef(manifest_sha256=ref, kind="research.result", provenance=provenance),
+                    PublishedRef(manifest_sha256=ref, kind="research.result",
+                                 provenance=provenance),
                     frozenset({"strategy_daily_observations"}),
                 )
                 descriptor = json.loads(public.payloads["strategy_daily_observations"].content)
                 assert descriptor["partitions"][-1]["last_session"] == sessions[20]
+                detail_response = rest.get("/api/research-runs/" + detail["experiment_id"])
+                assert detail_response.status_code == 200, detail_response.text
+                public_strategy = detail_response.json()["result"]["strategy"]
+                assert public_strategy["observations"][-1]["session"] == sessions[20]
+                metrics = public_strategy["summary"]["metrics"]
+                assert metrics["net_cumulative_return"] == metrics["maximum_drawdown"]["value"] == 0
+                assert metrics["transaction_costs"]["cumulative_amount"] == 0.30
                 assert event["window"]["to"] == sessions[21]
                 assert next(t for t in manifest["tables"] if t["name"] ==
                             "portfolio_daily_account")["window"]["to"] == sessions[20]

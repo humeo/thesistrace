@@ -696,8 +696,7 @@ def _execute_strategy_chunk_from_validated_alpha_factor(
     )
     new_daily = [dict(value) for value in strategy["daily"][prior_daily_count:]]
     new_rejections = [dict(value) for value in strategy["rejections"]]
-    settled_at = definition["strategy"].get("settled_at")
-    closed_daily = [row for row in new_daily if not settled_at or row["session"] < settled_at[:10]]
+    closed_daily = [row for row in new_daily if "settled_at" not in row]
     observations = _strategy_observations(
         closed_daily,
         new_rejections,
@@ -1507,10 +1506,16 @@ def _validated_bounded_strategy_state(state: dict[str, object]) -> dict[str, obj
                 or Decimal(str(position["remaining_acquisition_cost_cny"])) < 0
             ):
                 raise ValueError("Strategy continuation is invalid")
+        partial = last_daily.get("settled_at")
+        if partial is not None and (
+            not isinstance(partial, str) or partial[:10] != last_daily["session"]
+            or metric_state.get("last_session", "") >= last_daily["session"]
+        ):
+            raise ValueError("Invalid partial settlement boundary")
         if (
             metric_state.get("contract") != "strategy-metric-state-v2"
-            or metric_state.get("session_count") != report_session_count
-            or metric_state.get("last_session") != last_daily["session"]
+            or metric_state.get("session_count") != report_session_count - int(partial is not None)
+            or (partial is None and metric_state.get("last_session") != last_daily["session"])
         ):
             raise ValueError("Strategy continuation is invalid")
         canonical_json_bytes(strategy_metrics_from_state(dict(metric_state)))

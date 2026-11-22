@@ -961,6 +961,8 @@ def _execute_strategy(
                     "valuation_events": unique_events(valuation_events),
                 }
             )
+            if partial and partial[:10] == session:
+                daily[-1]["settled_at"] = partial
             if observe_holdings is not None:
                 observe_holdings({
                     "session": session,
@@ -1096,7 +1098,7 @@ def _strategy_publication_result(execution: _StrategyExecution) -> dict[str, obj
         assert isinstance(rejections, list)
         metrics = strategy_metrics(
             initial_cash=Decimal(str(execution.payload["initial_cash_cny"])),
-            daily=daily,
+            daily=[row for row in daily if "settled_at" not in row],
             turnover_events=list(execution.turnover_events),
             cumulative_cost=execution.cumulative_cost,
             rejections=rejections,
@@ -1131,7 +1133,7 @@ def _strategy_metric_state(execution: _StrategyExecution) -> dict[str, object]:
     return advance_strategy_metric_state(
         execution.prior_metric_state,
         initial_cash=Decimal(str(execution.payload["initial_cash_cny"])),
-        daily=daily[execution.prior_daily_count :],
+        daily=[row for row in daily[execution.prior_daily_count :] if "settled_at" not in row],
         turnover_events=list(execution.turnover_events),
         cumulative_cost=execution.cumulative_cost,
         rejections=rejections,

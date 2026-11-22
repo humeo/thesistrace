@@ -4774,9 +4774,9 @@ def _strategy_comparison_facts(
             raise ResearchResultError("Strategy comparison coordinate is invalid")
         interval_count = session_count - entry_session_ordinal
     facts = {
-        "terminal_session": terminal.get("session"),
+        "terminal_session": metric_state.get("last_session"),
         "initial_cash_cny": strategy_summary.get("initial_cash_cny"),
-        "terminal_net_nav": terminal.get("net_nav"),
+        "terminal_net_nav": metric_state.get("last_net_nav"),
     }
     if any(not isinstance(value, str) for value in facts.values()):
         raise ResearchResultError("Strategy comparison facts are invalid")

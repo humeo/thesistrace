@@ -2108,6 +2108,7 @@ class MountedGenerationStore:
             row for _field_id, row in sorted({**retained_catalog, **refreshed_catalog}.items())
         ]}
 
+        previous_families = predecessor_root["families"]
         if "first_trades" in normalized:
             prior = []
             if _family_reference(predecessor_root, FIRST_TRADE_FAMILY_SPEC.family_id):
@@ -2121,6 +2122,12 @@ class MountedGenerationStore:
                   if row["session"] >= replace_from_session),
             ]}
             _validate_first_trade_table(normalized, new_calendar)
+            if not normalized["first_trades"]:
+                owned_specs = tuple(s for s in owned_specs if s != FIRST_TRADE_FAMILY_SPEC)
+                previous_families = [
+                    ref for ref in previous_families
+                    if ref["family_id"] != FIRST_TRADE_FAMILY_SPEC.family_id
+                ]
 
         table_references: dict[str, dict[str, object]] = {}
         for family_spec in owned_specs:
@@ -2179,7 +2186,7 @@ class MountedGenerationStore:
         # reference and its declared fields without requalifying it against a
         # newer supported catalog.
         family_references = _replace_family_references(
-            predecessor_root["families"], refreshed_family_references,
+            previous_families, refreshed_family_references,
         )
         catalog_spec, catalog_reference = self._family_table_reference(
             predecessor_root, "data.field_catalog", "field_catalog"

@@ -58,6 +58,15 @@ def test_refresh_preserves_first_trade_before_window_and_replaces_within_it(tmp_
         first(days[0], "10:30")["first_trade_at"], None, first(days[4], "11:00")["first_trade_at"]
     ]
 
+    market["first_trades"] = []
+    cleared = store.materialize_refresh(predecessor_manifest_sha256=changed.manifest_sha256,
+        replacement_canonical=market, replace_from_session=days[0], **args)
+    assert store.validate_generation(cleared.manifest_sha256) == cleared
+    assert store.first_trade(cleared.manifest_sha256, "equity:A.SH", days[0]) is None
+    assert store.first_trade(original.manifest_sha256, "equity:A.SH", days[0]) == (
+        first(days[0], "10:30")["first_trade_at"]
+    )
+
 
 def test_streaming_first_trade_rejects_cross_date_timestamp(tmp_path):
     store = MountedGenerationStore(tmp_path)
