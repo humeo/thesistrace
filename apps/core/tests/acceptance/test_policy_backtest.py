@@ -79,6 +79,18 @@ async def _missing_account(rest, settings, sessions, tmp_path):
                 not observed["valid"] and observed["issues"][0]["code"] == "INITIAL_STATE_REQUIRED"
             )
             assert observed["issues"][0]["path"] == "/context/run/initial_state"
+        too_large = {
+            **run,
+            "initial_state": {"kind": "cash", "currency": "CNY", "amount": "1000000000.01"},
+        }
+        preview = {"plan": args["plan"], "context": {"mode": "historical", "run": too_large}}
+        observed = (await mcp.call_tool("validate_plan", preview)).structured_content
+        assert observed == rest.post("/api/research-plans/validate", json=preview).json()
+        assert observed["issues"][0]["path"] == "/context/run/initial_state/amount"
+        over = {**args, "run": too_large, "request_id": "oversized-cash"}
+        assert rest.post("/api/experiments", json=over).status_code == 422
+        failure = (await mcp.call_tool("run_experiment", over)).structured_content
+        assert failure["error"]["code"] == "INVALID_PLAN"
         invalid = {"plan": {"plan_ref": receipt["plan_ref"]}, "run": run, "request_id": "missing"}
         rejection = rest.post("/api/experiments", json=invalid).json()["error"]
         assert rejection["code"] == "INVALID_PLAN"
@@ -87,3 +99,70 @@ async def _missing_account(rest, settings, sessions, tmp_path):
     assert_worker_succeeded(run_research_worker_once(settings))
     with rest.app.state.core_runtime.database.transaction() as tx:
         assert tx.execute("SELECT count(*) AS n FROM research_runs.runs").fetchone()["n"] == 1
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
+def test_cash_account_open_and_close_settlements_are_published(tmp_path):
+    settings = isolated_core_settings(tmp_path / "data")
+    settings.data_mount.mkdir(parents=True)
+    drop_product_schemas(settings)
+    initialize_core(settings.database_url)
+    try:
+        market = momentum_market()
+        # The first decision is Sep 1. Sep 2 opens at 10 and closes at 10.50.
+        quote = market["prices"][21 * 30]
+        for column in ("close", "high"):
+            quote[column + "_raw"] = "10.5000"
+            quote[column + "_adj"] = "10.50000000"
+        sessions = publish_current_data(
+            settings, market=market, benchmark_closes={"2025-09-01": "102", "2025-09-02": "103.02"},
+        )
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            anyio.run(_check_settlement, rest, settings, sessions, tmp_path)
+    finally:
+        drop_product_schemas(settings)
+
+
+async def _check_settlement(rest, settings, sessions, tmp_path):
+    catalog = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+    async with _mcp_client(settings, tmp_path / "settlement.stderr.log") as mcp:
+        for phase, cash, nav, shares in [
+            ("next_open", "3999.70", "5049.70", 100),
+            ("next_close", "5000.00", "5000.00", 0),
+        ]:
+            args = monthly_cash(catalog, sessions, execute_at=phase)
+            args["request_id"] = phase
+            if phase == "next_open":
+                receipt = (await mcp.call_tool("run_experiment", args)).structured_content
+            else:
+                receipt = rest.post("/api/experiments", json=args).json()
+            assert_worker_succeeded(run_research_worker_once(settings))
+            detail = rest.get("/api/experiments/" + receipt["experiment_id"]).json()
+            assert detail["state"] == "succeeded", detail
+            ref = detail["result_ref"]
+            request = {"result_ref": ref}
+            manifest = rest.get("/api/results/" + ref).json()
+            result = (await mcp.call_tool("read_result", request)).structured_content
+            assert result == manifest, result
+            assert manifest["account_snapshot"]["cash"] == cash
+            assert manifest["return_baseline"] == {"as_of": None, "net_asset_value": "5000.00"}
+            assert manifest["benchmark_baseline"]["level"] == 102
+            tables = "/api/results/" + ref + "/tables/"
+            observed = rest.get(tables + "portfolio_daily_account", params={
+                "select": ["benchmark_close", "benchmark_return"]
+            }).json()["rows"]
+            assert [row["values"]["benchmark_return"] for row in observed] == [0, 0.01]
+            select = ["cash", "net_asset_value", "fees"]
+            day = rest.get(tables + "portfolio_daily_account", params={"select": select}).json()
+            assert day["rows"][-1]["values"] == {
+                "cash": cash,
+                "net_asset_value": nav,
+                "fees": "0.30" if shares else "0.00",
+            }
+            holdings = rest.get(tables + "terminal_holdings").json()["rows"]
+            assert [item["values"]["shares"] for item in holdings] == ([shares] if shares else [])
+            evidence = next(t for t in manifest["tables"] if t["name"] == "execution_events")
+            params = {"evidence_ref": evidence["evidence_ref"]}
+            events = (await mcp.call_tool("read_evidence", params)).structured_content
+            assert events["availability"] == "available"
+            assert any(item["values"]["filled_shares"] == shares for item in events["rows"])

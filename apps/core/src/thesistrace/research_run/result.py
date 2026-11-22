@@ -1039,6 +1039,8 @@ def _require_exact_strategy_payload_names(bundle: VerifiedBundle) -> None:
     if not isinstance(observation_partitions, list):
         raise ResearchResultError("Strategy Daily Observations partitions are invalid")
     expected = set(STRATEGY_RESULT_BASE_PAYLOAD_NAMES) | _common_payload_names(bundle)
+    if "research_report" in bundle.payloads:
+        expected.add("research_report")
     try:
         sections = recorded_event_sections(set(bundle.payloads))
     except ValueError as error:

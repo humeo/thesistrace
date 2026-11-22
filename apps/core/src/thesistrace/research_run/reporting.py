@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+from decimal import Decimal
 from functools import cache
 from importlib.resources import files
 
 from thesistrace.publication import JsonPayload
+from thesistrace.research_kernel.strategy import strategy_event_id
 from thesistrace.research_run.models import FrozenResearchPlan
 
 
@@ -106,5 +108,122 @@ def factor_report(frozen: FrozenResearchPlan, periods: list[dict]) -> JsonPayloa
                 "paired": coverage["sample_count"] if len(horizons) == 1 else None,
                 "valid_sessions": rows[0]["valid_sessions"] if len(rows) == 1 else None,
             },
+        }
+    )
+
+
+def portfolio_report(frozen, final_values, sessions, bought_on_last_day, benchmark_levels):
+    terminal = final_values["terminal_strategy_state"]
+    summary = final_values["strategy_summary"]
+    metrics = summary["metrics"]
+    end = terminal["session"]
+    at = end + "T15:00:00+08:00"
+    start = sessions[0]
+    window = {"from": start, "to": end}
+    initial = Decimal(summary["initial_cash_cny"])
+    basis = benchmark_levels.get(start)
+    last = benchmark_levels.get(end)
+    benchmark_reason = "benchmark_close_unavailable" if basis is None or last is None else None
+    values = {
+        "total_return": (
+            "1",
+            "ratio",
+            float(Decimal(terminal["net_nav"]) / initial - 1),
+            "Last closing net assets divided by initial equity, minus one.",
+        ),
+        "max_drawdown": (
+            "1",
+            "ratio",
+            metrics["maximum_drawdown"]["value"],
+            "Maximum decline from a previous closing equity peak.",
+        ),
+        "turnover": (
+            "1",
+            "ratio",
+            metrics["turnover"]["average_rebalance"],
+            "Mean one-way turnover per rebalance.",
+        ),
+        "total_fees": (
+            "1",
+            "CNY",
+            metrics["transaction_costs"]["cumulative_amount"],
+            "Total settled transaction fees.",
+        ),
+        "benchmark_return": (
+            "close-1",
+            "ratio",
+            float(Decimal(last) / Decimal(basis) - 1) if not benchmark_reason else None,
+            "CSI 300 closing index return from the fixed benchmark baseline.",
+        ),
+    }
+    return JsonPayload(
+        {
+            "tables": [
+                {
+                    **report_tables()[item["table"]],
+                    "window": window,
+                    "availability": "available",
+                    "expires_at": None,
+                    "evidence_ref": None,
+                }
+                for item in frozen.evidence_policy["tables"]
+            ],
+            "metrics": [
+                {
+                    "key": {"id": key, "version": version},
+                    "unit": unit,
+                    "minimum_pairs": None,
+                    "method": method,
+                    "result_table": "portfolio_summary",
+                }
+                for key, (version, unit, _, method) in values.items()
+            ],
+            "summary": [
+                {
+                    "metric_id": key,
+                    "metric_version": version,
+                    "period_from": start,
+                    "period_to": end,
+                    "value": value,
+                    "unit": unit,
+                    "reason": benchmark_reason
+                    if key == "benchmark_return"
+                    else "no_rebalance"
+                    if value is None
+                    else None,
+                }
+                for key, (version, unit, value, _) in sorted(values.items())
+            ],
+            "coverage": {
+                "window": window,
+                "eligible": None,
+                "paired": None,
+                "valid_sessions": None,
+            },
+            "account_snapshot": {
+                "currency": "CNY",
+                "as_of": at,
+                "cash": format(Decimal(terminal["net_cash"]), ".2f"),
+            },
+            "last_valued_at": at,
+            "valuation_basis": "session_close",
+            "return_baseline": {"as_of": None, "net_asset_value": format(initial, ".2f")},
+            "benchmark_baseline": {
+                "id": "csi300-price-index-close",
+                "as_of": start + "T15:00:00+08:00",
+                "level": float(basis) if basis is not None else None,
+                "reason": None if basis is not None else "benchmark_close_unavailable",
+            },
+            "benchmark_levels": benchmark_levels,
+            "locked_shares": bought_on_last_day,
+            "pending_target_id": (
+                strategy_event_id(
+                    "target",
+                    terminal["contract_checksum"],
+                    terminal["pending_target"]["decision_session"],
+                )
+                if terminal["pending_target"] is not None
+                else None
+            ),
         }
     )

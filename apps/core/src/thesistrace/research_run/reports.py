@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from decimal import Decimal
 from heapq import merge, nsmallest
 from itertools import chain, groupby
 
@@ -20,7 +21,9 @@ from thesistrace.research_errors import ResearchOperationError, ResourceId
 from thesistrace.research_run.factor_result import read_factor_daily_page
 from thesistrace.research_run.factor_samples import read_partition
 from thesistrace.research_run.models import FrozenResearchPlan
+from thesistrace.research_run.result import read_semantic_result_section
 from thesistrace.research_run.service import ResearchRunService
+from thesistrace.strategy_evidence import event_partition_descriptors, read_strategy_event_partition
 
 
 class ResultQuery(BaseModel):
@@ -221,7 +224,7 @@ class ResearchResults:
         evidence = isinstance(query, EvidenceQuery)
         if evidence:
             prefix, _, result_ref = query.evidence_ref.partition(".")
-            if prefix != "factor_samples" or not result_ref:
+            if prefix not in {"factor_samples", "execution_events"} or not result_ref:
                 raise ResearchOperationError("NOT_FOUND", "Published evidence was not found")
             name = prefix
         else:
@@ -241,8 +244,8 @@ class ResearchResults:
         report = json.loads(bundle.payloads["research_report"].content)
         sample_ref = None
         for descriptor in report["tables"]:
-            if descriptor["name"] == "factor_samples":
-                sample_ref = f"factor_samples.{result_ref}"
+            if descriptor["kind"] == "evidence":
+                sample_ref = f'{descriptor["name"]}.{result_ref}'
                 retention = self._retention.describe(ref)
                 descriptor.update(
                     evidence_ref=sample_ref,
@@ -262,7 +265,13 @@ class ResearchResults:
                     "tables": report["tables"],
                     "metrics": report["metrics"],
                     "coverage": report["coverage"],
-                    "account_snapshot": None,
+                    "account_snapshot": (
+                        {**report["account_snapshot"], "account_ref": "account." + result_ref}
+                        if "account_snapshot" in report else None
+                    ),
+                    **{key: report[key] for key in (
+                        "last_valued_at", "return_baseline", "benchmark_baseline", "valuation_basis"
+                    ) if key in report},
                 }
             )
         table = next((item for item in report["tables"] if item["name"] == name), None)
@@ -284,7 +293,9 @@ class ResearchResults:
         primary_key = table["primary_key"]
 
         def rows_for(after):
-            if name == "factor_summary":
+            if name in {"portfolio_daily_account", "terminal_holdings"}:
+                return _portfolio_rows(self._publication, ref, report, name, after)
+            if name in {"factor_summary", "portfolio_summary"}:
                 return sorted(report["summary"], key=lambda item: [item[k] for k in primary_key])
             else:
 
@@ -337,7 +348,10 @@ class ResearchResults:
                 key = [row[name] for name in primary_key]
                 if (after is None or key > after) and _matches(row, filters):
                     projected = DataRow(values={k: row[k] for k in selection})
-                    if name == "factor_daily_stats" and sample_ref is not None:
+                    if (
+                        name in {"factor_daily_stats", "portfolio_daily_account"}
+                        and sample_ref is not None
+                    ):
                         projected.evidence_ref = sample_ref
                     chosen.append((key, projected))
                     if len(chosen) == limit:
@@ -364,6 +378,39 @@ class ResearchResults:
             def payload(part):
                 bundle = self._publication.read_selected_in_transaction(tx, ref, frozenset({part}))
                 return bundle.payloads[part].content
+
+            if name == "execution_events":
+
+                def events(after):
+                    def source():
+                        for section in (
+                            "strategy_orders",
+                            "strategy_fills",
+                            "strategy_execution_constraints",
+                            "strategy_targets",
+                        ):
+                            desc = self._publication.read_selected_in_transaction(
+                                tx,
+                                ref,
+                                frozenset({section}),
+                            )
+                            for part in event_partition_descriptors(desc, section):
+                                for raw in read_strategy_event_partition(
+                                    section, payload(part["name"])
+                                ):
+                                    yield from _execution_rows(section, raw, report)
+
+                    return nsmallest(
+                        query.limit + 1,
+                        (
+                            row
+                            for row in source()
+                            if (not after or [row["event_id"]] > after) and _matches(row, filters)
+                        ),
+                        key=lambda row: row["event_id"],
+                    )
+
+                return page(events, {**metadata, "availability": "available"})
 
             index = json.loads(payload("factor_samples"))
 
@@ -404,5 +451,102 @@ class ResearchResults:
 
             return page(samples, {**metadata, "availability": "available"})
 
-        _, value = self._retention.read_detail(ref, read_detail, renew=False)
+        _, value = self._retention.read_detail(ref, read_detail, renew=name == "execution_events")
         return value if value is not None else empty("expired")
+
+
+def _portfolio_rows(publication, ref, report, name, after):
+    holdings = name == "terminal_holdings"
+    previous = Decimal(report["return_baseline"]["net_asset_value"])
+    basis = report["benchmark_baseline"]["level"]
+    cursor = "equity:" + after[0] if holdings and after else None
+    while True:
+        page = read_semantic_result_section(
+            publication,
+            ref,
+            research_kind="strategy_backtest",
+            section="terminal_positions" if holdings else "strategy_observations",
+            after=cursor,
+            limit=100,
+        )
+        for row in page.value:
+            if holdings:
+                stock = row["instrument_id"]
+                value = Decimal(row["adjusted_units"]) * Decimal(row["last_close_adjusted_price"])
+                yield {
+                    "asset": stock.removeprefix("equity:"),
+                    "shares": row["execution_shares"],
+                    "sellable_shares": row["execution_shares"]
+                    - report["locked_shares"].get(stock, 0),
+                    "as_of": report["account_snapshot"]["as_of"],
+                    "close_value": f"{value:.2f}",
+                }
+                continue
+            session = row["session"]
+            nav, cash = Decimal(row["net_nav"]), Decimal(row["net_cash"])
+            level = report["benchmark_levels"].get(session)
+            valid = level is not None and basis is not None
+            yield {
+                "session": session,
+                "currency": "CNY",
+                "cash": f"{cash:.2f}",
+                "positions_value": f"{nav - cash:.2f}",
+                "net_asset_value": f"{nav:.2f}",
+                "fees": f"{Decimal(row['transaction_cost_cny']):.2f}",
+                "daily_return": float(nav / previous - 1) if previous else None,
+                "benchmark_close": float(level) if level is not None else None,
+                "benchmark_return": float(Decimal(level) / Decimal(str(basis)) - 1)
+                if valid
+                else None,
+                "benchmark_reason": None if valid else "benchmark_close_unavailable",
+            }
+            previous = nav
+        cursor = page.next_after
+        if cursor is None:
+            return
+
+
+def _execution_rows(section, raw, report):
+    target = raw["target_id"]
+    if section == "strategy_targets":
+        if target != report["pending_target_id"]:
+            return
+        allocation = raw["allocation"] or {}
+        assets = set(allocation.get("instrument_ids", [])) | set(raw["position_limits"])
+        for asset in sorted(assets):
+            yield {
+                "event_id": target + "." + asset,
+                "decision_id": target,
+                "order_id": None,
+                "session": raw["decision_session"],
+                "asset": asset.removeprefix("equity:"),
+                "event_kind": "pending_at_cutoff",
+                "target_shares": None,
+                "filled_shares": None,
+                "reason": None,
+            }
+        return
+    if section == "strategy_orders":
+        if not raw["rejection_reason"]:
+            return
+        identifier, kind, cause = raw["order_id"], "rejected", raw["rejection_reason"]
+        requested, filled = raw["legal_quantity"], 0
+    elif section == "strategy_execution_constraints":
+        if raw["submitted_quantity"]:
+            return
+        identifier, kind, cause = raw["constraint_id"], "rejected", raw["reason"]
+        requested, filled = raw["legal_quantity"], 0
+    else:
+        identifier, kind, cause = raw["fill_id"], "filled", None
+        requested = filled = raw["quantity"]
+    yield {
+        "event_id": identifier,
+        "decision_id": target,
+        "order_id": raw.get("order_id"),
+        "session": raw["session"],
+        "asset": raw["instrument_id"].removeprefix("equity:"),
+        "event_kind": kind,
+        "target_shares": requested,
+        "filled_shares": filled,
+        "reason": cause,
+    }

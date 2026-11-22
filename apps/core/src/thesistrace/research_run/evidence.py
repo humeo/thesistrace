@@ -25,7 +25,7 @@ from thesistrace.research_run.factor_result import (
 )
 from thesistrace.research_run.factor_samples import SAMPLE_CONTRACT, stage_samples
 from thesistrace.research_run.models import ImmutableRunInput
-from thesistrace.research_run.reporting import factor_report
+from thesistrace.research_run.reporting import factor_report, portfolio_report
 from thesistrace.research_run.result import (
     COMMON_INPUT_OBSERVATIONS_CONTRACT,
     RESULT_DAILY_PARTITION_SESSION_COUNT,
@@ -528,4 +528,11 @@ class ResultEvidence:
                 )
         else:
             payloads.update(self._strategy.finish())
+            if (frozen := self.scope.input.research_plan) is not None:
+                last_session = self.scope.sessions[-1]
+                payloads["research_report"] = portfolio_report(
+                    frozen, final_values, self.scope.sessions,
+                    self._strategy.buys_on(last_session),
+                    self.scope.input.strategy["config"].get("benchmark_levels", {}),
+                )
         return AssembledResultEvidence(payloads, holdings, self.scope.sessions)

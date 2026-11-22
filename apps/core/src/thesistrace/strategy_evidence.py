@@ -172,8 +172,14 @@ class StrategyEvidencePublication:
     """Retain only immutable payload references and small partition bounds across chunks."""
 
     def __init__(self) -> None:
-        self._parts: dict[str, list[dict[str, object]]] = {section: [] for section in EVENT_MODELS}
         self._payloads: dict[str, StagedPayload | ParquetRowsPayload] = {}
+        self._buy_session = None
+        self._bought_shares = {}
+        self._parts: dict[str, list[dict[str, object]]] = {section: [] for section in EVENT_MODELS}
+
+    def buys_on(self, session):
+        return dict(self._bought_shares) if session == self._buy_session else {}
+
 
     def add(
         self,
@@ -195,6 +201,14 @@ class StrategyEvidencePublication:
             )
         if not valid:
             raise ValueError("Strategy evidence staged contract is invalid")
+        if section == "strategy_fills":
+            for row in values:
+                if row["session"] != self._buy_session:
+                    self._buy_session = row["session"]
+                    self._bought_shares.clear()
+                if row["side"] == "buy":
+                    asset = row["instrument_id"]
+                    self._bought_shares[asset] = self._bought_shares.get(asset, 0) + row["quantity"]
         parts = self._parts[section]
         first, last = event_order(section, values[0]), event_order(section, values[-1])
         if parts and tuple(parts[-1]["last"]) >= first:

@@ -73,5 +73,68 @@
       {"name": "label_status", "type": "string", "unit": null, "nullable": false, "filter_ops": ["eq", "in"]},
       {"name": "reason", "type": "string", "unit": null, "nullable": true, "filter_ops": ["eq", "in"]}
     ]
+  },
+  "portfolio_summary": {
+    "name": "portfolio_summary",
+    "kind": "result",
+    "primary_key": ["metric_id", "metric_version", "period_from", "period_to"],
+    "default_select": ["metric_id", "metric_version", "period_from", "period_to", "value", "unit", "reason"],
+    "columns": [
+      {"name": "metric_id", "type": "string", "unit": null, "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "metric_version", "type": "string", "unit": null, "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "period_from", "type": "date", "unit": null, "nullable": false, "filter_ops": ["eq", "range", "in"]},
+      {"name": "period_to", "type": "date", "unit": null, "nullable": false, "filter_ops": ["eq", "range", "in"]},
+      {"name": "value", "type": "number", "unit": null, "nullable": true, "filter_ops": []},
+      {"name": "unit", "type": "string", "unit": null, "nullable": false, "filter_ops": []},
+      {"name": "reason", "type": "string", "unit": null, "nullable": true, "filter_ops": ["eq", "in"]}
+    ]
+  },
+  "portfolio_daily_account": {
+    "name": "portfolio_daily_account",
+    "kind": "result",
+    "primary_key": ["session"],
+    "default_select": ["session", "currency", "cash", "positions_value", "net_asset_value", "fees", "daily_return"],
+    "columns": [
+      {"name": "session", "type": "date", "unit": null, "nullable": false, "filter_ops": ["eq", "range", "in"]},
+      {"name": "currency", "type": "string", "unit": null, "nullable": false, "filter_ops": []},
+      {"name": "cash", "type": "decimal", "unit": "CNY", "nullable": false, "filter_ops": []},
+      {"name": "positions_value", "type": "decimal", "unit": "CNY", "nullable": false, "filter_ops": []},
+      {"name": "net_asset_value", "type": "decimal", "unit": "CNY", "nullable": false, "filter_ops": []},
+      {"name": "fees", "type": "decimal", "unit": "CNY", "nullable": false, "filter_ops": []},
+      {"name": "daily_return", "type": "number", "unit": "ratio", "nullable": true, "filter_ops": ["eq", "range", "in"]},
+      {"name": "benchmark_close", "type": "number", "unit": "index_point", "nullable": true, "filter_ops": []},
+      {"name": "benchmark_return", "type": "number", "unit": "ratio", "nullable": true, "filter_ops": []},
+      {"name": "benchmark_reason", "type": "string", "unit": null, "nullable": true, "filter_ops": ["eq", "in"]}
+    ]
+  },
+  "terminal_holdings": {
+    "name": "terminal_holdings",
+    "kind": "result",
+    "primary_key": ["asset"],
+    "default_select": ["asset", "shares", "sellable_shares", "as_of", "close_value"],
+    "columns": [
+      {"name": "asset", "type": "string", "unit": null, "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "shares", "type": "integer", "unit": "share", "nullable": false, "filter_ops": []},
+      {"name": "sellable_shares", "type": "integer", "unit": "share", "nullable": false, "filter_ops": []},
+      {"name": "as_of", "type": "timestamp", "unit": null, "nullable": false, "filter_ops": []},
+      {"name": "close_value", "type": "decimal", "unit": "CNY", "nullable": true, "filter_ops": []}
+    ]
+  },
+  "execution_events": {
+    "name": "execution_events",
+    "kind": "evidence",
+    "primary_key": ["event_id"],
+    "default_select": ["event_id", "decision_id", "order_id", "session", "asset", "event_kind", "target_shares", "filled_shares", "reason"],
+    "columns": [
+      {"name": "event_id", "type": "string", "unit": null, "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "decision_id", "type": "string", "unit": null, "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "order_id", "type": "string", "unit": null, "nullable": true, "filter_ops": ["eq", "in"]},
+      {"name": "session", "type": "date", "unit": null, "nullable": false, "filter_ops": ["eq", "range", "in"]},
+      {"name": "asset", "type": "string", "unit": null, "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "event_kind", "type": "string", "unit": null, "nullable": false, "filter_ops": ["eq", "in"]},
+      {"name": "target_shares", "type": "integer", "unit": "share", "nullable": true, "filter_ops": []},
+      {"name": "filled_shares", "type": "integer", "unit": "share", "nullable": true, "filter_ops": []},
+      {"name": "reason", "type": "string", "unit": null, "nullable": true, "filter_ops": ["eq", "in"]}
+    ]
   }
 }
