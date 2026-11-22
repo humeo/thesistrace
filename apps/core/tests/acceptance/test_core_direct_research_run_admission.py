@@ -447,8 +447,14 @@ def test_direct_admission_is_atomic_idempotent_and_executes_the_frozen_expressio
         assert len({response.json()["id"] for response in responses}) == 1
         assert _admission_counts(settings) == {"requests": 2, "runs": 2}
 
+        renamed = client.patch(f"/api/research-runs/{queued['id']}", json={"name": "Renamed"})
+        assert renamed.status_code == 200
+        assert renamed.json()["name"] == "Renamed"
+        assert client.post("/api/research-runs", json=command).json() == queued
+        assert client.get(f"/api/research-runs/{queued['id']}").json()["name"] == "Renamed"
+
         frozen = _stored_run(settings, queued["id"])
-        assert frozen["name"] == "Direct Research"
+        assert frozen["name"] == "Renamed"
         assert frozen["folder_id"] == "folder_default"
         frozen_input = frozen["immutable_input"]
         plan = frozen_input["execution_plan"]
@@ -828,7 +834,7 @@ def test_research_kinds_and_factor_checkpoint_resume_after_database_restart(
         assert factor_replay.status_code == 202
         assert factor_replay.json()["id"] == run_id
         assert factor_replay.json()["research_kind"] == "factor_evaluation"
-        assert factor_replay.json()["status"] == "succeeded"
+        assert factor_replay.json()["status"] == "queued"
     assert _admission_counts(restarted_settings) == {"requests": 2, "runs": 2}
 
 

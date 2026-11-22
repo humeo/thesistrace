@@ -155,15 +155,10 @@ async def _exercise_research_runs(
             {**rejected_command, "formula": "close"},
         )
 
-        assert factor_replay.structured_content["run_id"] == factor.structured_content["run_id"]
-        assert strategy_replay.structured_content["run_id"] == (
-            strategy.structured_content["run_id"]
-        )
-        assert factor_replay.structured_content["status"] == "succeeded"
-        assert strategy_replay.structured_content["status"] == "succeeded"
-        assert factor_replay.structured_content["replayed"] is True
-        assert strategy_replay.structured_content["replayed"] is True
-        assert factor_replay.structured_content["retry_after_seconds"] is None
+        assert factor_replay.structured_content == {**factor.structured_content, "replayed": True}
+        assert strategy_replay.structured_content == {
+            **strategy.structured_content, "replayed": True,
+        }
         assert rejected_replay.structured_content["outcome"] == "rejected"
         assert rejected_replay.structured_content["replayed"] is True
         assert conflict.is_error is True

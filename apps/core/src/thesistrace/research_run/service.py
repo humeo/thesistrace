@@ -1031,7 +1031,7 @@ class ResearchRunService:
             researcher_id=researcher_id,
             run_id=run_id,
             folder_id=command.folder_id,
-            name=command.name or f"Research {run_id[-8:].upper()}",
+            name=_admission_name(command.name, run_id),
             immutable_input=immutable_input,
         )
 
@@ -1193,7 +1193,7 @@ class ResearchRunService:
             receipt = _admission_receipt(transaction, researcher_id, command.request_id)
             if receipt is not None:
                 return _admission_outcome(
-                    receipt,
+                    receipt, command,
                     request_fingerprint=fingerprint,
                     replayed=True,
                 )
@@ -1227,7 +1227,7 @@ class ResearchRunService:
             receipt = _admission_receipt(transaction, researcher_id, command.request_id)
             if receipt is not None:
                 return _admission_outcome(
-                    receipt,
+                    receipt, command,
                     request_fingerprint=fingerprint,
                     replayed=True,
                 )
@@ -1385,7 +1385,7 @@ class ResearchRunService:
             receipt = _admission_receipt(transaction, researcher_id, command.request_id)
             if receipt is not None:
                 return _admission_outcome(
-                    receipt,
+                    receipt, command,
                     request_fingerprint=request_fingerprint,
                     replayed=True,
                 )
@@ -3963,9 +3963,9 @@ def _admission_receipt(
     return transaction.execute(
         """
         SELECT request.request_fingerprint, request.outcome,
-               run.id, run.name, run.folder_id, run.status,
+               run.id,
                run.requested_start_date, run.requested_end_date,
-               run.created_at, run.immutable_input, run.failure_reason
+               run.created_at, run.immutable_input
         FROM research_runs.admission_requests AS request
         LEFT JOIN research_runs.runs AS run
           ON (run.researcher_id, run.id) = (request.researcher_id, request.run_id)
@@ -4000,8 +4000,13 @@ def _insert_admission_receipt(
     )
 
 
+def _admission_name(name: str | None, run_id: str) -> str:
+    return name or f"Research {run_id[-8:].upper()}"
+
+
 def _admission_outcome(
     receipt: Mapping[str, object],
+    command: ResearchRunSubmissionCommand,
     *,
     request_fingerprint: str,
     replayed: bool,
@@ -4017,8 +4022,11 @@ def _admission_outcome(
         )
     if stored_outcome.get("outcome") != "accepted" or receipt.get("id") is None:
         raise RuntimeError("ResearchRun accepted receipt is incomplete")
+    # The verified submission and immutable experiment facts are sufficient to
+    # reconstruct its receipt, even after it finishes or is moved or renamed.
     return _accepted_admission_outcome(
-        receipt,
+        {**receipt, "status": "queued", "name": _admission_name(command.name, str(receipt["id"])),
+         "folder_id": command.folder_id},
         replayed=replayed,
     )
 
