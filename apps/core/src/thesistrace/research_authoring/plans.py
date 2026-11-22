@@ -342,10 +342,15 @@ class ResearchPlans:
                 "/context/run/initial_state",
                 "Strategy backtests require a starting account",
             )
-        initial = run.get("initial_state", {})
+        initial = (context if mode == "forward" else run).get("initial_state", {})
         if initial.get("kind") == "cash" and Decimal(initial["amount"]) > MAX_INITIAL_CASH_CNY:
             raise PlanProblem(
-                "INVALID_PLAN", "/context/run/initial_state/amount",
+                "INVALID_PLAN",
+                (
+                    "/context/initial_state/amount"
+                    if mode == "forward"
+                    else "/context/run/initial_state/amount"
+                ),
                 f"Initial cash exceeds the engine limit of {MAX_INITIAL_CASH_CNY} CNY",
             )
         if mode == "forward" and (is_factor or context["data_source_ref"] != DATA_SOURCE):

@@ -332,3 +332,41 @@ def test_management_upgrade_preserves_notes_and_rolls_back_late_failure(prior_da
             "hypothesis": "旧假设",
             "search_notes": "旧假设",
         }
+
+
+def test_forward_registration_migration_retries_and_rolls_back(prior_database, tmp_path):
+    from psycopg.errors import UniqueViolation
+
+    from thesistrace.migrations import (
+        experiment_pages_0014,
+        factor_metrics_0013,
+        research_management_0015,
+    )
+    from thesistrace.migrations import forward_registration_0016 as registration
+
+    db = prior_database
+    migrate(db, tmp_path, apply=True)
+    factor_metrics_0013.migrate(db, apply=True)
+    experiment_pages_0014.migrate(db, None, apply=True)
+    research_management_0015.migrate(db, apply=True)
+    assert registration.migrate(db)["status"] == "validated"
+    with db.transaction() as tx:
+        tx.execute(
+            "INSERT INTO "
+            "thesistrace_meta.migration_history(id,source_fingerprint,"
+            "target_fingerprint,updated_rows) "
+            "VALUES(%s,'test','test',0)",
+            (registration.MIGRATION,),
+        )
+    with pytest.raises(UniqueViolation):
+        registration.migrate(db, apply=True)
+    with db.transaction() as tx:
+        assert tx.execute(
+            "SELECT attnotnull FROM pg_attribute WHERE "
+            "attrelid='daily_tracks.tracks'::regclass AND attname='seed_run_id'"
+        ).fetchone()["attnotnull"]
+        tx.execute(
+            "DELETE FROM thesistrace_meta.migration_history WHERE id=%s", (registration.MIGRATION,)
+        )
+    assert registration.migrate(db, apply=True)["status"] == "applied"
+    assert registration.migrate(db, apply=True)["status"] == "already_current"

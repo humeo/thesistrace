@@ -41,6 +41,16 @@ from thesistrace.daily_track import (
 from thesistrace.daily_track import (
     DailyTrackStopOutcome as DomainDailyTrackStopOutcome,
 )
+from thesistrace.daily_track.forward import (
+    ForwardDetail,
+    ForwardList,
+    ForwardPage,
+    ForwardReceipt,
+    ForwardTests,
+    GetForward,
+    PublicationPage,
+    StartForward,
+)
 from thesistrace.daily_track.quota import TrackingSelectionError
 from thesistrace.data.models import DataOverview
 from thesistrace.data.overview import DatasetOverviewTemporarilyUnavailable
@@ -316,6 +326,7 @@ class ResearchAgentModules:
     research_authoring: ResearchAuthoringReader
     research_runs: ResearchRunReader
     research_batches: ResearchBatches
+    forward_tests: ForwardTests
     daily_tracks: DailyTrackReader
 
 
@@ -413,7 +424,7 @@ DESTRUCTIVE_TOOL_ANNOTATIONS = ToolAnnotations(
 )
 
 PUBLIC_RESEARCH_TOOLS = {
-    "list_research_folders",
+    "list_research_folders", "start_forward_test", "list_forward_tests", "get_forward_test",
     "run_experiment",
     "get_experiment",
     "list_experiments",
@@ -522,6 +533,33 @@ class ResearchAgentCapabilityRegistry:
                 output_model=CatalogPage,
                 annotations=READ_ONLY_TOOL_ANNOTATIONS,
                 handler=self.lookup_catalog,
+            ),
+            ResearchAgentCapability(
+                name="start_forward_test",
+                description="Register a strategy with a new cash account.",
+                required_scope=ResearchAgentScope.TRACKING_EXECUTE,
+                input_model=StartForward,
+                output_model=ForwardReceipt,
+                annotations=EFFECTFUL_TOOL_ANNOTATIONS,
+                handler=self.start_forward_test,
+            ),
+            ResearchAgentCapability(
+                name="list_forward_tests",
+                description="List registered strategies and their published progress.",
+                required_scope=ResearchAgentScope.TRACKING_READ,
+                input_model=ForwardList,
+                output_model=ForwardPage,
+                annotations=READ_ONLY_TOOL_ANNOTATIONS,
+                handler=self.list_forward_tests,
+            ),
+            ResearchAgentCapability(
+                name="get_forward_test",
+                description="Read a tracked strategy or its published report versions.",
+                required_scope=ResearchAgentScope.TRACKING_READ,
+                input_model=GetForward,
+                output_model=ForwardDetail | PublicationPage,
+                annotations=READ_ONLY_TOOL_ANNOTATIONS,
+                handler=self.get_forward_test,
             ),
             ResearchAgentCapability(
                 name="list_research_folders",
@@ -1109,6 +1147,15 @@ class ResearchAgentCapabilityRegistry:
         return self._modules.experiments.submit(
             self._authority, ExperimentCommand.model_validate(arguments),
         )
+
+    def start_forward_test(self, **params):
+        return self._modules.forward_tests.start(self._authority, StartForward(**params))
+
+    def list_forward_tests(self, **params):
+        return self._modules.forward_tests.list(self._authority, ForwardList(**params))
+
+    def get_forward_test(self, **params):
+        return self._modules.forward_tests.get(self._authority, GetForward(**params))
 
     def list_research_folders(self, **params):
         return self._modules.research_folders.list(self._authority, PageQuery(**params))

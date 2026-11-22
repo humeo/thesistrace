@@ -50,6 +50,15 @@ from thesistrace.daily_track import (
     RetryDailyTrackCommand,
     StopDailyTrackCommand,
 )
+from thesistrace.daily_track.forward import (
+    ForwardDetail,
+    ForwardList,
+    ForwardPage,
+    ForwardReceipt,
+    GetForward,
+    PublicationPage,
+    StartForward,
+)
 from thesistrace.daily_track.models import (
     DailyTrackCommonInputObservationsResultSection,
     DailyTrackCommonInputObservationsResultSectionInput,
@@ -404,6 +413,7 @@ def create_app(
                         research_authoring=runtime.research_authoring,
                         research_runs=runtime.research_runs,
                         research_batches=runtime.batches,
+                        forward_tests=runtime.forward_tests,
                         daily_tracks=runtime.daily_tracks,
                     )
                     async with research_agent_transport.session_manager.run():
@@ -590,6 +600,14 @@ def create_app(
             "/api/experiments": "list_experiments" if request.method == "GET" else "run_experiment",
         }
         tool = research_tools.get(request.url.path)
+        if request.url.path.startswith("/api/forward-tests"):
+            tool = (
+                "get_forward_test"
+                if request.url.path != "/api/forward-tests"
+                else "list_forward_tests"
+                if request.method == "GET"
+                else "start_forward_test"
+            )
         if request.url.path.startswith("/api/research-folders"):
             tool = "list_research_folders"
         if request.url.path == "/api/research-batches":
@@ -683,6 +701,66 @@ def create_app(
                         "INVALID_INPUT", "Expected JSON", path="/" + name
                     ) from error
         return args
+
+    @app.post(
+        "/api/forward-tests",
+        status_code=201,
+        response_model=ForwardReceipt,
+        responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 429, 503)},
+    )
+    def start_forward_test(request: Request, command: StartForward, actor: SessionActor):
+        return _runtime(request).forward_tests.start(actor, command)
+
+    @app.get(
+        "/api/forward-tests",
+        response_model=ForwardPage,
+        responses={code: {"model": ErrorResponse} for code in (403, 410, 413, 422, 503)},
+    )
+    def list_forward_tests(
+        request: Request,
+        actor: SessionActor,
+        filters: str | None = None,
+        select: Annotated[list[str] | None, Query()] = None,
+        limit: int = 20,
+        cursor: str | None = None,
+    ):
+        args = list_query_arguments(request, select, limit, cursor, filters=filters)
+        try:
+            query = ForwardList.model_validate(args)
+        except ValidationError as error:
+            raise ResearchOperationError(
+                "INVALID_INPUT",
+                "Invalid tracking list query",
+                path=json_pointer(error.errors()[0]["loc"]),
+            ) from error
+        return _runtime(request).forward_tests.list(actor, query)
+
+    @app.get(
+        "/api/forward-tests/{id}",
+        response_model=ForwardDetail | PublicationPage,
+        responses={code: {"model": ErrorResponse} for code in (403, 404, 410, 413, 422, 503)},
+    )
+    def get_forward_test(
+        request: Request,
+        id: ResourceId,
+        actor: SessionActor,
+        view: str = "detail",
+        include_plan: bool = False,
+        limit: int = 20,
+        cursor: str | None = None,
+    ):
+        values = {"view": view, "include_plan": include_plan, "limit": limit, "cursor": cursor}
+        try:
+            query = GetForward.model_validate(
+                {"id": id, **{k: values.get(k) for k in request.query_params}}
+            )
+        except ValidationError as error:
+            raise ResearchOperationError(
+                "INVALID_INPUT",
+                "Invalid tracking view",
+                path=json_pointer(error.errors()[0]["loc"]),
+            ) from error
+        return _runtime(request).forward_tests.get(actor, query)
 
     @app.get("/api/experiments/{id}", response_model=ExperimentDetail,
              responses={code: {"model": ErrorResponse} for code in (403, 404, 422, 503)})

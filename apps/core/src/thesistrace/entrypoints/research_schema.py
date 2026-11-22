@@ -30,6 +30,9 @@ def install_public_research_schemas(app: FastAPI) -> None:
             ("get_research_batch", "/api/research-batches/{id}", "get", "200"),
             ("list_research_batches", "/api/research-batches", "get", "200"),
             ("cancel_research_batch", "/api/research-batches/{id}/cancel", "post", "200"),
+            ("start_forward_test", "/api/forward-tests", "post", "201"),
+            ("get_forward_test", "/api/forward-tests/{id}", "get", "200"),
+            ("list_forward_tests", "/api/forward-tests", "get", "200"),
             ("list_research_folders", "/api/research-folders", "get", "200"),
             ("list_experiments", "/api/experiments", "get", "200"),
             ("run_experiment", "/api/experiments", "post", "202"),
@@ -47,18 +50,24 @@ def install_public_research_schemas(app: FastAPI) -> None:
             for source in (result, arguments):
                 for name, definition in source["$defs"].items():
                     components[f"ResearchAPI_{name}"] = _component_refs(definition)
-            success, failure = result["oneOf"]
+            *successes, failure = result["oneOf"]
+            success = successes[0] if len(successes) == 1 else {"oneOf": successes}
             for code, response in operation["responses"].items():
                 if code == status or int(code) >= 400:
                     response["content"]["application/json"]["schema"] = _component_refs(
                         success if code == status else failure
                     )
-            if tool in {"validate_plan", "run_experiment", "submit_research_batch"}:
+            if tool in {
+                "validate_plan",
+                "run_experiment",
+                "submit_research_batch",
+                "start_forward_test",
+            }:
                 operation["requestBody"]["content"]["application/json"]["schema"] = _component_refs(
                     arguments
                 )
-            if tool in {"list_experiments", "list_research_batches"}:
-                key = "ListExperimentsInput" if tool == "list_experiments" else "ListBatchesInput"
+            if tool in {"list_experiments", "list_research_batches", "list_forward_tests"}:
+                key = arguments["$ref"].rsplit("/", 1)[-1]
                 fields = arguments["$defs"][key]["properties"]
                 for param in operation["parameters"]:
                     field = param["name"]

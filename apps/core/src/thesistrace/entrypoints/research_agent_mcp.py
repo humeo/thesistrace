@@ -58,6 +58,7 @@ def main() -> None:
                 research_authoring=runtime.research_authoring,
                 research_runs=runtime.research_runs,
                 research_batches=runtime.batches,
+                forward_tests=runtime.forward_tests,
                 daily_tracks=runtime.daily_tracks,
             )
             authority = local_operator_authority(

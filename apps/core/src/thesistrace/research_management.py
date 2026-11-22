@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from thesistrace.publication.serialization import canonical_json_bytes
+from thesistrace.research_contract import canonical_json_numbers
 from thesistrace.research_errors import ResearchOperationError, ResourceId
 
 Name = Annotated[
@@ -82,11 +83,15 @@ class PageQuery(BaseModel):
 def owner_write(database, actor, operation, resource, command, change):
     if not actor.owner_session:
         raise ResearchOperationError("FORBIDDEN", "This action requires the researcher's session")
-    fields = command.model_dump(exclude={"request_id"}, exclude_unset=True)
+    return recorded_write(database, actor, operation, resource, command, change)
+
+
+def recorded_write(database, actor, operation, resource, command, change):
+    fields = command.model_dump(mode="json", exclude={"request_id"}, exclude_unset=True)
     if any(isinstance(v, str) and "\x00" in v for v in fields.values()):
         raise ResearchOperationError("INVALID_INPUT", "Text contains a null character")
     owner, key = actor.researcher_id, command.request_id
-    digest = sha256(canonical_json_bytes([resource, fields])).hexdigest()
+    digest = sha256(canonical_json_bytes([resource, canonical_json_numbers(fields)])).hexdigest()
     try:
         with database.transaction() as tx:
             tx.execute(
