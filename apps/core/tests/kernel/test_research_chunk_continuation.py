@@ -1542,3 +1542,23 @@ def test_unreferenced_midwindow_quote_does_not_explain_division_by_zero():
         )
         losses = matrix["sessions"][20]["score_loss_by_asset"]
         assert losses["equity:000.SH"] == "missing_expression"
+
+
+@pytest.mark.parametrize(("formula", "missing_day", "warmup"), [
+    ("abs(close)", 3, False),
+    ("lag(close, 1)", 4, True),
+    ("ts_mean(close, 3)", 5, True),
+])
+def test_strict_price_functions_report_required_missing_input(formula, missing_day, warmup):
+    from thesistrace.research_kernel.alpha import evaluate_columnar_alpha_sessions
+
+    data, inp = _minimal_alpha_factor_case(formula=formula)
+    asset = "equity:000.SH"
+    data.matrices["price.close.adjusted"][0, 3] = np.nan
+    rows = evaluate_columnar_alpha_sessions(
+        data, compiled_alpha=inp.compiled_alpha_snapshot(), neutralization="none",
+        cancellation_check=lambda: None, collect_score_losses=True,
+    )["sessions"]
+    assert rows[missing_day]["score_loss_by_asset"][asset] == "missing_price"
+    if warmup:
+        assert rows[0]["score_loss_by_asset"][asset] == "insufficient_history"

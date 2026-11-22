@@ -240,13 +240,22 @@ def _price_loss(plan, data, history):
         elif node.kind == "number":
             required = set()
         elif all(child is not None for child in children):
-            if node.kind in {"unary", "binary"} or node.identifier == "rank":
+            if node.kind in {"unary", "binary"} or node.identifier in {
+                "abs", "log", "sign", "rank",
+            }:
                 required = set().union(*children)
-            elif node.identifier in {"delay", "delta", "pct_change"}:
+            elif node.identifier in {
+                "lag", "delta", "pct_change", "ts_mean", "ts_sum", "ts_min", "ts_max", "ts_std",
+            }:
                 periods = plan.nodes[node.inputs[1]].value
                 if periods is not None and int(periods) == periods:
                     lagged = {int(periods) + i for i in children[0]}
-                    required = lagged if node.identifier == "delay" else lagged | children[0]
+                    if node.identifier == "lag":
+                        required = lagged
+                    elif node.identifier in {"delta", "pct_change"}:
+                        required = lagged | children[0]
+                    else:
+                        required = {i + k for i in children[0] for k in range(int(periods))}
         offsets.append(required)
     required = offsets[plan.root] if len(plan.field_names) == 1 else None
 
