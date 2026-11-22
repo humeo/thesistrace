@@ -191,6 +191,12 @@ class ResearchExperiments:
     def list(self, actor: ResearchActor, query: ExperimentListQuery) -> ExperimentPage:
         return list_experiments(actor, query, self._pages)
 
+    def organize(self, actor, run_id, command):
+        return self._runs.organize(actor, run_id, command)
+
+    def delete(self, actor, run_id, command):
+        self._runs.delete(actor, run_id, command)
+
     def submit(self, actor: ResearchActor, command: ExperimentCommand) -> ExperimentReceipt:
         actor.require(ResearchScope.RESEARCH_EXECUTE)
         owner = actor.researcher_id
@@ -372,7 +378,7 @@ class ResearchExperiments:
             experiment_id=row["id"],
             state=state,
             name=row["name"],
-            hypothesis=immutable["hypothesis"],
+            hypothesis=row["hypothesis"],
             kind=immutable["research_kind"],
             created_at=row["created_at"],
             folder_id=row["folder_id"],
@@ -381,10 +387,18 @@ class ResearchExperiments:
             derived_from=frozen.derived_from,
             result_ref=row["result_manifest_sha256"] if state == "succeeded" else None,
             error=BusinessError(
-                code="EXECUTION_FAILED", message="Experiment execution failed", retryable=False,
-                issues=[{"code": "OPEN_TIME_UNVERIFIABLE", "path": "/run/period/observe_through",
-                         "message": "The selected data cannot verify the opening time."}]
-                if row["failure_reason"] == "OPEN_TIME_UNVERIFIABLE" else [],
+                code="EXECUTION_FAILED",
+                message="Experiment execution failed",
+                retryable=False,
+                issues=[
+                    {
+                        "code": "OPEN_TIME_UNVERIFIABLE",
+                        "path": "/run/period/observe_through",
+                        "message": "The selected data cannot verify the opening time.",
+                    }
+                ]
+                if row["failure_reason"] == "OPEN_TIME_UNVERIFIABLE"
+                else [],
             )
             if state == "failed"
             else None,

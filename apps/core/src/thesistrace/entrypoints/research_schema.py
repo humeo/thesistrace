@@ -2,7 +2,7 @@
 
 from fastapi import FastAPI
 
-from thesistrace.research_contract import tool_schema
+from thesistrace.research_contract import owner_rest_contracts, standalone_schema, tool_schema
 
 
 def _component_refs(value):
@@ -30,6 +30,7 @@ def install_public_research_schemas(app: FastAPI) -> None:
             ("get_research_batch", "/api/research-batches/{id}", "get", "200"),
             ("list_research_batches", "/api/research-batches", "get", "200"),
             ("cancel_research_batch", "/api/research-batches/{id}/cancel", "post", "200"),
+            ("list_research_folders", "/api/research-folders", "get", "200"),
             ("list_experiments", "/api/experiments", "get", "200"),
             ("run_experiment", "/api/experiments", "post", "202"),
             ("read_evidence", "/api/evidence/{ref}", "get", "200"),
@@ -75,6 +76,35 @@ def install_public_research_schemas(app: FastAPI) -> None:
                     "Search by q or expand exact ids. Supply at most one of q and ids. "
                     "Repeat query parameters for multiple ids or kinds."
                 )
+        for declaration in owner_rest_contracts().values():
+            method, path = declaration["rest"].split()
+            if path not in document["paths"] or method.lower() not in document["paths"][path]:
+                continue
+            operation = document["paths"][path][method.lower()]
+            success = str(declaration["rest_success"])
+            for key in ("inputSchema", "outputSchema", "errorSchema"):
+                if key not in declaration:
+                    continue
+                schema = standalone_schema(declaration[key])
+                for name, definition in schema.pop("$defs").items():
+                    components[f"ResearchAPI_{name}"] = _component_refs(definition)
+                if key == "inputSchema" and method != "DELETE":
+                    for parameter in declaration.get("path_args", {}):
+                        schema["properties"].pop(parameter)
+                        schema["required"].remove(parameter)
+                    operation["requestBody"]["content"]["application/json"]["schema"] = (
+                        _component_refs(schema)
+                    )
+                if key == "outputSchema":
+                    operation["responses"][success]["content"]["application/json"]["schema"] = (
+                        _component_refs(schema)
+                    )
+                if key == "errorSchema":
+                    for code in ("403", "404", "409", "422", "503"):
+                        operation["responses"][code] = {
+                            "description": "Research operation refused",
+                            "content": {"application/json": {"schema": _component_refs(schema)}},
+                        }
         return document
 
     app.openapi = openapi

@@ -346,9 +346,12 @@ class ResearchBatches:
                 raise ResearchOperationError("NOT_FOUND", "Batch was not found")
             rows = tx.execute(
                 "SELECT i.item_key,i.research_run_id AS experiment_id,"
-                "coalesce(r.status,i.outcome) AS state,r.result_manifest_sha256 AS result_ref "
+                "coalesce(r.status,i.outcome) AS state,"
+                "coalesce(r.result_manifest_sha256, o.deleted_result_ref) AS result_ref "
                 "FROM research_batches.items i LEFT JOIN research_runs.runs r "
                 "ON r.id=i.research_run_id AND r.researcher_id=i.researcher_id "
+                "JOIN research_runs.run_ownership o ON "
+                "o.researcher_id=i.researcher_id AND o.run_id=i.research_run_id "
                 "WHERE i.researcher_id=%s AND i.batch_id=%s ORDER BY i.ordinal",
                 (actor.researcher_id, batch_id),
             ).fetchall()

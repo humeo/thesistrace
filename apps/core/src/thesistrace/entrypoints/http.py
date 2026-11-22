@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
@@ -129,26 +129,27 @@ from thesistrace.research_errors import (
     json_pointer,
 )
 from thesistrace.research_folder import (
-    CreateResearchFolder,
-    RenameResearchFolder,
-    ResearchFolderConflict,
-    ResearchFolderList,
-    ResearchFolderSummary,
     ResearchFolderTemporarilyUnavailable,
+)
+from thesistrace.research_management import (
+    FolderCommand,
+    FolderPage,
+    FolderReceipt,
+    OrganizationReceipt,
+    OrganizeCommand,
+    OwnerCommand,
+    PageQuery,
 )
 from thesistrace.research_run import (
     CancelExperimentReceipt,
-    OrganizeResearchRunCommand,
     ResearchKind,
     ResearchRunAdmissionConflict,
     ResearchRunAdmissionRejected,
     ResearchRunAdmissionRejection,
     ResearchRunCancelCommand,
     ResearchRunCancelConflict,
-    ResearchRunDeleteConflict,
     ResearchRunDetail,
     ResearchRunMetricFilters,
-    ResearchRunOrganizationConflict,
     ResearchRunPage,
     ResearchRunResultUnavailable,
     ResearchRunSortDirection,
@@ -564,6 +565,8 @@ def create_app(
             "/api/experiments": "list_experiments" if request.method == "GET" else "run_experiment",
         }
         tool = research_tools.get(request.url.path)
+        if request.url.path.startswith("/api/research-folders"):
+            tool = "list_research_folders"
         if request.url.path == "/api/research-batches":
             tool = "submit_research_batch" if request.method == "POST" else "list_research_batches"
         if request.url.path.startswith("/api/research-batches/"):
@@ -1050,54 +1053,50 @@ def create_app(
     def bootstrap_researcher(request: Request) -> ResearcherBootstrapResult:
         return _runtime(request).researchers.bootstrap(_researcher(request))
 
-    @app.get("/api/research-folders", response_model=ResearchFolderList)
-    def list_research_folders(request: Request) -> ResearchFolderList:
-        return _runtime(request).research_folders.list(_researcher_id(request))
-
-    @app.post(
-        "/api/research-folders",
-        response_model=ResearchFolderSummary,
-        status_code=status.HTTP_201_CREATED,
-    )
-    def create_research_folder(
+    @app.get("/api/research-folders", response_model=FolderPage)
+    def list_research_folders(
         request: Request,
-        command: CreateResearchFolder,
-    ) -> ResearchFolderSummary:
-        try:
-            return _runtime(request).research_folders.create(_researcher_id(request), command)
-        except ResearchFolderConflict as error:
-            raise HTTPException(status_code=409, detail={"code": error.code}) from error
+        actor: SessionActor,
+        limit: int = Query(20, ge=1, le=100),
+        cursor: str | None = Query(None, min_length=1, max_length=4096),
+    ):
+        if set(request.query_params) - {"limit", "cursor"}:
+            raise ResearchOperationError("INVALID_INPUT", "Unknown folder list parameter")
+        return _runtime(request).research_folders.list(actor, PageQuery(limit=limit, cursor=cursor))
 
-    @app.patch(
-        "/api/research-folders/{folder_id}",
-        response_model=ResearchFolderSummary,
-    )
-    def rename_research_folder(
+    @app.post("/api/research-folders", status_code=201, response_model=FolderReceipt)
+    def create_folder(request: Request, command: FolderCommand, actor: SessionActor):
+        return _runtime(request).research_folders.create(actor, command)
+
+    @app.patch("/api/research-folders/{id}", response_model=FolderReceipt)
+    def rename_folder(
+        request: Request, id: ResourceId, command: FolderCommand, actor: SessionActor
+    ):
+        return _runtime(request).research_folders.rename(actor, id, command)
+
+    @app.delete("/api/research-folders/{id}", status_code=204)
+    def delete_folder(
         request: Request,
-        folder_id: str,
-        command: RenameResearchFolder,
-    ) -> ResearchFolderSummary:
-        try:
-            folder = _runtime(request).research_folders.rename(
-                _researcher_id(request), folder_id, command
-            )
-        except ResearchFolderConflict as error:
-            raise HTTPException(status_code=409, detail={"code": error.code}) from error
-        if folder is None:
-            raise HTTPException(status_code=404, detail="Research Folder not found")
-        return folder
+        id: ResourceId,
+        actor: SessionActor,
+        key: Annotated[ResourceId, Header(alias="Idempotency-Key")],
+    ) -> None:
+        _runtime(request).research_folders.delete(actor, id, OwnerCommand(request_id=key))
 
-    @app.delete(
-        "/api/research-folders/{folder_id}",
-        status_code=status.HTTP_204_NO_CONTENT,
-    )
-    def delete_research_folder(request: Request, folder_id: str) -> None:
-        try:
-            deleted = _runtime(request).research_folders.delete(_researcher_id(request), folder_id)
-        except ResearchFolderConflict as error:
-            raise HTTPException(status_code=409, detail={"code": error.code}) from error
-        if not deleted:
-            raise HTTPException(status_code=404, detail="Research Folder not found")
+    @app.patch("/api/experiments/{id}", response_model=OrganizationReceipt)
+    def organize_experiment(
+        request: Request, id: ResourceId, command: OrganizeCommand, actor: SessionActor
+    ):
+        return _runtime(request).experiments.organize(actor, id, command)
+
+    @app.delete("/api/experiments/{id}", status_code=204)
+    def delete_experiment(
+        request: Request,
+        id: ResourceId,
+        actor: SessionActor,
+        key: Annotated[ResourceId, Header(alias="Idempotency-Key")],
+    ) -> None:
+        _runtime(request).experiments.delete(actor, id, OwnerCommand(request_id=key))
 
     @app.post(
         "/api/research-batches",
@@ -1228,23 +1227,6 @@ def create_app(
                 status_code=503,
                 detail="ResearchRun history temporarily unavailable",
             ) from error
-
-    @app.patch(
-        "/api/research-runs/{run_id}",
-        response_model=ResearchRunSummary,
-    )
-    def organize_research_run(
-        request: Request,
-        run_id: str,
-        command: OrganizeResearchRunCommand,
-    ) -> ResearchRunSummary:
-        try:
-            run = _runtime(request).research_runs.organize(_researcher_id(request), run_id, command)
-        except ResearchRunOrganizationConflict as error:
-            raise HTTPException(status_code=409, detail={"code": error.code}) from error
-        if run is None:
-            raise HTTPException(status_code=404, detail="ResearchRun not found")
-        return run
 
     @app.get(
         "/api/research-runs/{run_id}",
@@ -1447,18 +1429,6 @@ def create_app(
         if result is None:
             raise HTTPException(status_code=404, detail="ResearchRun not found")
         return result
-
-    @app.delete(
-        "/api/research-runs/{run_id}",
-        status_code=status.HTTP_204_NO_CONTENT,
-    )
-    def delete_research_run(request: Request, run_id: str) -> None:
-        try:
-            deleted = _runtime(request).research_runs.delete(_researcher_id(request), run_id)
-        except ResearchRunDeleteConflict as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        if not deleted:
-            raise HTTPException(status_code=404, detail="ResearchRun not found")
 
     @app.post(
         "/api/experiments/{id}/cancel",

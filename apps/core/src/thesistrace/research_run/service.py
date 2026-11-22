@@ -84,6 +84,7 @@ from thesistrace.research_kernel.strategy_program_runtime import (
     get_strategy_runtime,
     strategy_validation_scope,
 )
+from thesistrace.research_management import owner_write
 from thesistrace.research_run.evidence import (
     ResearchCheckpointIntegrityError,
     ResultEvidence,
@@ -131,7 +132,6 @@ from thesistrace.research_run.models import (
     FactorResultSectionInput,
     FrozenResearchPlan,
     ImmutableRunInput,
-    OrganizeResearchRunCommand,
     ProvenanceResultSection,
     ProvenanceResultSectionInput,
     RerunSourceDetails,
@@ -1150,8 +1150,8 @@ class ResearchRunService:
             """
             INSERT INTO research_runs.runs (
                 researcher_id, id, folder_id, name, requested_start_date,
-                requested_end_date, status, execution_owner, immutable_input
-            ) VALUES (%s, %s, %s, %s, %s, %s, 'queued', %s, %s)
+                requested_end_date, status, execution_owner, immutable_input, hypothesis
+            ) VALUES (%s, %s, %s, %s, %s, %s, 'queued', %s, %s, %s)
             RETURNING id, name, folder_id, status, requested_start_date,
                       requested_end_date, created_at, immutable_input, failure_reason
             """,
@@ -1164,6 +1164,7 @@ class ResearchRunService:
                 immutable_input.requested_end_date,
                 execution_owner,
                 Jsonb(immutable_input.canonical_value()),
+                immutable_input.hypothesis,
             ),
         ).fetchone()
         assert row is not None
@@ -1827,76 +1828,68 @@ class ResearchRunService:
             ).fetchone()
         return None if row is None else _summary(row)
 
-    def organize(
-        self,
-        researcher_id: UUID,
-        run_id: str,
-        command: OrganizeResearchRunCommand,
-    ) -> ResearchRunSummary | None:
-        with self._database.transaction() as transaction:
-            owned = transaction.execute(
-                """
-                SELECT 1
-                FROM research_runs.runs
-                WHERE researcher_id = %s AND id = %s
-                """,
-                (researcher_id, run_id),
-            ).fetchone()
-            if owned is None:
-                return None
-            if command.folder_id is not None:
-                folder = transaction.execute(
-                    """
-                    SELECT id
-                    FROM research_folders.folders
-                    WHERE researcher_id = %s AND id = %s
-                    FOR KEY SHARE
-                    """,
-                    (researcher_id, command.folder_id),
+    def organize(self, actor, run_id, command):
+        owner = actor.researcher_id
+
+        def change(tx):
+            if (
+                command.folder_id is not None
+                and not tx.execute(
+                    "SELECT id FROM research_folders.folders WHERE researcher_id=%s "
+                    "AND id=%s FOR KEY SHARE",
+                    (owner, command.folder_id),
                 ).fetchone()
-                if folder is None:
-                    raise ResearchRunOrganizationConflict("Research Folder does not exist")
-            row = transaction.execute(
-                """
-                UPDATE research_runs.runs
-                SET name = CASE WHEN %s THEN %s ELSE name END,
-                    folder_id = CASE WHEN %s THEN %s ELSE folder_id END,
-                    updated_at = now()
-                WHERE researcher_id = %s AND id = %s
-                RETURNING id, name, folder_id, status, requested_start_date,
-                          requested_end_date, created_at, immutable_input,
-                          key_metrics, failure_reason
-                """,
+            ):
+                raise ResearchOperationError("NOT_FOUND", "Research folder was not found")
+            row = tx.execute(
+                "UPDATE research_runs.runs SET name=coalesce(%s,name),"
+                "folder_id=coalesce(%s,folder_id),"
+                "hypothesis=CASE WHEN %s THEN %s ELSE hypothesis END,updated_at=now() "
+                "WHERE researcher_id=%s AND id=%s AND immutable_input ? 'research_plan' "
+                "RETURNING id AS experiment_id,name,folder_id,hypothesis",
                 (
-                    command.name is not None,
                     command.name,
-                    command.folder_id is not None,
                     command.folder_id,
-                    researcher_id,
+                    "hypothesis" in command.model_fields_set,
+                    command.hypothesis,
+                    owner,
                     run_id,
                 ),
             ).fetchone()
-        return None if row is None else _summary(row)
+            if row is None:
+                raise ResearchOperationError("NOT_FOUND", "Research experiment was not found")
+            return row
 
-    def delete(self, researcher_id: UUID, run_id: str) -> bool:
+        return owner_write(self._database, actor, "organize", run_id, command, change)
+
+    def delete(self, actor, run_id, command):
+        researcher_id = actor.researcher_id
         if self._publication is None:
             raise RuntimeError("ResearchRun deletion is not configured")
-        with self._database.transaction() as transaction:
+
+        def change(transaction):
             lock_publication_mutation(transaction)
             row = transaction.execute(
                 """
                 SELECT status, result_manifest_sha256
                 FROM research_runs.runs
-                WHERE researcher_id = %s AND id = %s
+                WHERE researcher_id = %s AND id = %s AND immutable_input ? 'research_plan'
                 FOR UPDATE
                 """,
                 (researcher_id, run_id),
             ).fetchone()
             if row is None:
-                return False
+                raise ResearchOperationError("NOT_FOUND", "Research experiment was not found")
             if row["status"] not in {"succeeded", "failed", "cancelled"}:
-                raise ResearchRunDeleteConflict("ResearchRun deletion requires terminal status")
+                raise ResearchOperationError(
+                    "STATE_CONFLICT", "Only a terminal experiment can be deleted"
+                )
             manifest_sha256 = row.get("result_manifest_sha256")
+            transaction.execute(
+                "UPDATE research_runs.run_ownership SET deleted_result_ref=%s "
+                "WHERE researcher_id=%s AND run_id=%s",
+                (manifest_sha256, researcher_id, run_id),
+            )
             transaction.execute(
                 """
                 DELETE FROM research_runs.start_tracking_receipts
@@ -1948,12 +1941,14 @@ class ResearchRunService:
                     manifest_sha256,
                     still_referenced=still_referenced,
                 )
+            return {}
+
+        owner_write(self._database, actor, "experiment_delete", run_id, command, change)
         _collect_publication_deletions(
             self._publication,
             lifecycle_event=self._lifecycle_event,
             run_id=run_id,
         )
-        return True
 
     def cancel(
         self,
@@ -2480,7 +2475,7 @@ class ResearchRunService:
             transaction.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             row = transaction.execute(
                 """
-                SELECT run.id, run.name, run.folder_id, run.status,
+                SELECT run.id, run.name, run.folder_id, run.status, run.hypothesis,
                        run.requested_start_date, run.requested_end_date,
                        run.created_at, run.immutable_input,
                        run.result_manifest_sha256, run.result_provenance,

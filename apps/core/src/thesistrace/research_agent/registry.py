@@ -129,6 +129,7 @@ from thesistrace.research_contract import standalone_schema, tool_schema, valida
 from thesistrace.research_errors import ErrorResponse, ResearchOperationError
 from thesistrace.research_folder.models import ResearchFolderList
 from thesistrace.research_folder.service import ResearchFolderTemporarilyUnavailable
+from thesistrace.research_management import FolderPage, PageQuery
 from thesistrace.research_run import (
     CancelExperimentReceipt,
     CurrentDataRerunCommand,
@@ -163,7 +164,8 @@ class DataOverviewReader(Protocol):
 
 
 class ResearchFolderReader(Protocol):
-    def list(self, researcher_id: UUID) -> ResearchFolderList: ...
+    def context_folders(self, researcher_id: UUID) -> ResearchFolderList: ...
+    def list(self, actor, query) -> FolderPage: ...
 
 
 class AlphaAuthoringLanguage(Protocol):
@@ -411,6 +413,7 @@ DESTRUCTIVE_TOOL_ANNOTATIONS = ToolAnnotations(
 )
 
 PUBLIC_RESEARCH_TOOLS = {
+    "list_research_folders",
     "run_experiment",
     "get_experiment",
     "list_experiments",
@@ -519,6 +522,15 @@ class ResearchAgentCapabilityRegistry:
                 output_model=CatalogPage,
                 annotations=READ_ONLY_TOOL_ANNOTATIONS,
                 handler=self.lookup_catalog,
+            ),
+            ResearchAgentCapability(
+                name="list_research_folders",
+                description="List research folders with their names and system roles.",
+                required_scope=ResearchAgentScope.RESEARCH_READ,
+                input_model=PageQuery,
+                output_model=FolderPage,
+                annotations=READ_ONLY_TOOL_ANNOTATIONS,
+                handler=self.list_research_folders,
             ),
             ResearchAgentCapability(
                 name="read_result",
@@ -1038,9 +1050,12 @@ class ResearchAgentCapabilityRegistry:
         request = GetResearchContextInput(folder_cursor=folder_cursor, folder_limit=folder_limit)
         try:
             overview = self._modules.data_overview.overview()
-            folder_items = self._modules.research_folders.list(self._authority.researcher_id).items
+            folder_items = self._modules.research_folders.context_folders(
+                self._authority.researcher_id
+            ).items
         except (
-            DatasetOverviewTemporarilyUnavailable, ResearchFolderTemporarilyUnavailable,
+            DatasetOverviewTemporarilyUnavailable,
+            ResearchFolderTemporarilyUnavailable,
         ) as error:
             raise _temporarily_unavailable() from error
         constraints = self._modules.research_authoring.constraints()
@@ -1094,6 +1109,9 @@ class ResearchAgentCapabilityRegistry:
         return self._modules.experiments.submit(
             self._authority, ExperimentCommand.model_validate(arguments),
         )
+
+    def list_research_folders(self, **params):
+        return self._modules.research_folders.list(self._authority, PageQuery(**params))
 
     def list_experiments(self, **arguments) -> ExperimentPage:
         return self._modules.experiments.list(self._authority, ExperimentListQuery(**arguments))

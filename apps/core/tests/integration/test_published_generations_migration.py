@@ -236,8 +236,74 @@ def test_result_pages_backfill_reads_verified_reports_and_rolls_back(
     with db.transaction() as tx:
         tx.execute("GRANT USAGE ON SCHEMA research_runs TO core_runtime")
         tx.execute("SET LOCAL ROLE core_runtime")
-        tx.execute("INSERT INTO research_runs.list_snapshots(id,expires_at) VALUES(%s,now())", (uuid4(),))
+        tx.execute(
+            "INSERT INTO research_runs.list_snapshots(id,expires_at) VALUES(%s,now())", (uuid4(),)
+        )
         row = tx.execute("DELETE FROM research_runs.list_snapshots WHERE id=(SELECT id FROM "
                          "research_runs.list_snapshots WHERE expires_at<=now() ORDER BY expires_at "
                          "LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id").fetchone()
         assert row
+
+
+def test_management_upgrade_preserves_notes_and_rolls_back_late_failure(prior_database, tmp_path):
+    from psycopg.errors import UniqueViolation
+    from psycopg.types.json import Jsonb
+
+    from thesistrace.migrations import experiment_pages_0014, factor_metrics_0013
+    from thesistrace.migrations import research_management_0015 as management
+    from thesistrace.researcher import ResearcherIdentity, ResearcherService
+
+    db = prior_database
+    migrate(db, tmp_path, apply=True)
+    factor_metrics_0013.migrate(db, apply=True)
+    experiment_pages_0014.migrate(db, None, apply=True)
+    owner = ResearcherIdentity(
+        researcher_id=uuid4(), email="notes@example.test", display_label="Owner"
+    )
+    ResearcherService(db).bootstrap(owner)
+    original = {"research_kind": "factor_evaluation", "hypothesis": "旧假设"}
+    with db.transaction() as tx:
+        tx.execute(
+            "INSERT INTO research_runs.run_ownership(researcher_id,run_id) VALUES(%s,'old')",
+            (owner.researcher_id,),
+        )
+        tx.execute(
+            "INSERT INTO research_runs.runs(researcher_id,id,folder_id,name,requested_start_date,"
+            "requested_end_date,status,immutable_input) VALUES(%s,'old',"
+            "'folder_default','existing',"
+            "'2025-01-02','2025-01-02','queued',%s)",
+            (owner.researcher_id, Jsonb(original)),
+        )
+        tx.execute(
+            "INSERT INTO thesistrace_meta.migration_history(id,"
+            "source_fingerprint,target_fingerprint,updated_rows) "
+            "VALUES(%s,'test','test',0)",
+            (management.MIGRATION,),
+        )
+    assert management.migrate(db)["experiments"] == 1
+    with pytest.raises(UniqueViolation):
+        management.migrate(db, apply=True)
+    with db.transaction() as tx:
+        assert (
+            tx.execute("SELECT to_regclass('research_runs.owner_receipts') rel").fetchone()["rel"]
+            is None
+        )
+        assert (
+            tx.execute("SELECT fingerprint FROM thesistrace_meta.schema_contract").fetchone()[
+                "fingerprint"
+            ]
+            == management.SOURCE
+        )
+        tx.execute(
+            "DELETE FROM thesistrace_meta.migration_history WHERE id=%s", (management.MIGRATION,)
+        )
+    assert management.migrate(db, apply=True)["experiments"] == 1
+    assert management.migrate(db, apply=True)["status"] == "already_current"
+    with db.transaction() as tx:
+        assert tx.execute(
+            "SELECT immutable_input,hypothesis,search_notes FROM research_runs.runs"
+        ).fetchone() == {
+            "immutable_input": original,
+            "hypothesis": "旧假设",
+            "search_notes": "旧假设",
+        }

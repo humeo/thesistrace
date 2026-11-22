@@ -228,7 +228,7 @@ def list_experiments(actor, request, pages):
         "created_at": "created_at",
         "result_ref": "result_manifest_sha256",
         "plan_ref": f"({plan})->>'plan_ref'",
-        "hypothesis": "immutable_input->>'hypothesis'",
+        "hypothesis": "hypothesis",
         "folder_id": "folder_id",
         "derived_from": f"({plan})->'derived_from'",
         "data_ref": f"({run})->>'data_ref'",

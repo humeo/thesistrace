@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 
 FolderName = Annotated[
     str,
-    StringConstraints(strip_whitespace=True, min_length=1, max_length=120, strict=True),
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=200, strict=True),
 ]
 
 

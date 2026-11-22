@@ -344,7 +344,7 @@ def _open_runtime(
             ),
             researchers=ResearcherService(database),
             research_authoring=ResearchAuthoringService(),
-            research_folders=ResearchFolderService(database),
+            research_folders=ResearchFolderService(database, pages),
             research_batches=research_batches,
             research_runs=research_runs,
             daily_tracks=daily_tracks,

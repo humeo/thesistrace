@@ -46,6 +46,10 @@ def tool_schema(name: str, side: str) -> dict:
     return standalone_schema(_contract()["x-tools"][name][side])
 
 
+def owner_rest_contracts():
+    return deepcopy(_contract()["x-acceptance"]["owner_rest_only"])
+
+
 @cache
 def input_validator(name: str) -> Draft202012Validator:
     return Draft202012Validator(tool_schema(name, "inputSchema"), format_checker=FormatChecker())
