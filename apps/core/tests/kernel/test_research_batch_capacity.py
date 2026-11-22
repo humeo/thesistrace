@@ -10,6 +10,7 @@ from thesistrace.research_batch.planning import (
     rechunk_research_execution_plan,
     validate_research_batch_capacity,
 )
+from thesistrace.research_kernel.factor_evidence import DEFAULT_FACTOR_LABELS
 from thesistrace.research_run.models import ResearchExecutionChunk, ResearchExecutionPlan
 
 
@@ -369,6 +370,7 @@ def _prepared_child(
     )
     return SimpleNamespace(
         immutable_input=SimpleNamespace(
+            factor_labels=DEFAULT_FACTOR_LABELS,
             execution_plan=SimpleNamespace(
                 execution_memory_bytes=execution_memory_bytes,
                 estimated_peak_bytes=estimated_peak_bytes,

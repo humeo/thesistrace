@@ -5,15 +5,16 @@ from thesistrace.research_kernel.numeric import canonical_binary64_bytes, canoni
 
 EXPECTED_CHECKSUMS = {
     "alpha": "2408e4eb856b85d9fa26261ec25b49cdeb4900c3f99ce863701a5fa9926f72a7",
+    # Every stock in this fixture is scored; each day carries an empty unscored-label map.
     "labels": {
-        "1": "ae47482d2e9b7d85caba094956d14df635f44321aee989331bd82d159d226de3",
-        "5": "1b4d181a5b45b562811abe5a35588fde7b9629605945381df60b4e6b40eabc1c",
-        "20": "96373ffe671a19200c90fbafa98ec8dd9fd0299bef7adb836945be1c1a31e8a8",
+        "1": "5a7ee9b258723738b054f2bf1fa06e9d3a0b53cb07339880d547448c8001174d",
+        "5": "83ea651f56f510fc6e763bcd7883ecb8ece020efe5e815c41164dff966227ccc",
+        "20": "4ea97fc0a1eb694477542e7c47dcb6dba6660880dddbfb2badf58756424f7f46",
     },
     "factor": {
-        "1": "e6665363300a2fc54d78d1659647f95895d72ad541053b78cc653e851cec03e3",
-        "5": "c108d8430db5949afce51e5f17a6f88242a15164b834e5358ebb4517880cc691",
-        "20": "ba3006a470cefea9bf194baef1328bc4e3343d9f1c32b8ccd14c96fac43c8b5e",
+        "1": "7f78ecb11f70623168d47227880f5f25f96606545b2ebaf3bbbb2de936fa6eda",
+        "5": "2d9741e0bc8a5c87b1e712e87c388fe8bba18665bd07e15019f4b107e1794751",
+        "20": "3b37c742045a53a28809b549b0d178e69105baa80a5b6044c45b0f5700231e59",
     },
     # Account evidence includes cost, holding age and separate Close risk valuation.
     # The independently specified financial boundaries below remain unchanged.
