@@ -17,13 +17,19 @@ from test_research_plans import momentum
 from thesistrace.entrypoints.runtime import core_environment_is_configured
 from thesistrace.entrypoints.schema import initialize_core
 
-DIRECT = """from quantgrove import target_weights
+DIRECT = """from decimal import Decimal
+from quantgrove import target_weights
 
 def decide(data, account, state):
     stock = data.candidates[0]
     history = data.history("price.close.adjusted", 1, instruments=[stock])
     if history.sessions[-1] != data.session:
         raise ValueError("history ends on the wrong date")
+    if account.positions and data.session == "2025-09-02":
+        opened = Decimal(account.post_open_net_nav_cny)
+        closed = Decimal(account.close_risk_nav_cny)
+        if opened != Decimal("4999.7") or closed != Decimal("5049.7"):
+            raise ValueError("Opening and closing account observations differ")
     return target_weights({stock: 0.25}) if not account.positions else None
 """
 RISK = """from quantgrove import replace, target_weights
@@ -52,6 +58,9 @@ def test_direct_and_four_step_programs_share_the_daily_account(tmp_path):
                 "first_trade_at": "2025-09-02T10:30:00+08:00",
             }
         ]
+        market["first_trades"].append({
+            "session": "2025-09-02", "instrument_id": "equity:000013.SZ",
+            "first_trade_at": "2025-09-02T10:30:00+08:00"})
         quote = market["prices"][21 * 30]
         for field in ("close", "high"):
             quote[field + "_raw"] = "10.5000"
@@ -92,6 +101,10 @@ async def _programs(rest, settings, days, tmp_path):
         }
         args = monthly_cash(catalog, days)
         args["plan"]["task"]["strategy"]["policy"] = policy
+        args["plan"]["task"]["strategy"]["schedule"] = {
+            "at": "after_close",
+            "rule": "every_session",
+        }
         args["run"]["initial_state"]["amount"] = "5000.00"
 
         async def execute(plan, key):
@@ -114,6 +127,11 @@ async def _programs(rest, settings, days, tmp_path):
 
         at_close = deepcopy(args["plan"])
         at_close["task"]["strategy"]["execution"]["at"] = "next_close"
+        # The close-time purchase has no opening holding. Fees affect the closing account.
+        source = at_close["task"]["strategy"]["policy"]["program"]
+        source["source"] = (
+            source["source"].replace('"4999.7"', '"5000"').replace('"5049.7"', '"4999.68"')
+        )
         _, close_report, close_positions = await execute(at_close, "close-python")
         assert close_positions[0]["shares"] == 100
         assert close_report["account_snapshot"]["cash"] == "3949.68"
@@ -172,6 +190,55 @@ async def _programs(rest, settings, days, tmp_path):
         d, manifest, rows = await execute(framework, "framework")
         assert d["signals"]["mom"] and manifest["account_snapshot"]["cash"] == "3999.70"
         assert len(rows) == 1 and rows[0]["shares"] == 100
+        detail_ref = d["result_ref"]
+        daily = {
+            "result_ref": detail_ref,
+            "table": "portfolio_daily_account",
+            "select": ["session", "cash", "net_asset_value"],
+        }
+        days_table = await call("read_result", daily)
+        assert (
+            days_table
+            == rest.get(
+                f"/api/results/{detail_ref}/tables/portfolio_daily_account",
+                params={"select": daily["select"]},
+            ).json()
+        )
+        assert days_table["rows"][-1]["values"]["net_asset_value"] == "4999.70"
+        events_ref = next(
+            item["evidence_ref"]
+            for item in manifest["tables"]
+            if item["name"] == "execution_events"
+        )
+        event_args = {
+            "evidence_ref": events_ref,
+            "select": ["asset", "filled_shares"],
+            "where": {"event_kind": "filled"},
+        }
+        events = await call("read_evidence", event_args)
+        assert [row["values"] for row in events["rows"]] == [
+            {"asset": "000013.SZ", "filled_shares": 100}
+        ]
+        close_framework = deepcopy(framework)
+        close_strategy = close_framework["task"]["strategy"]
+        close_strategy["execution"]["at"] = "next_close"
+        guard = (
+            '    if data.framework["proposal"]["execution"] != "next_research_session_close":\n'
+            '        raise ValueError("wrong phase")\n'
+        )
+        close_strategy["policy"]["modules"]["risk_management"]["program"]["source"] = RISK.replace(
+            "    scores =", guard + "    scores ="
+        )
+        _, m_close, _ = await execute(close_framework, "close-framework")
+        assert m_close["account_snapshot"]["cash"] == "3999.70"
+        args["run"]["period"] = {
+            "decision_from": days[20],
+            "decision_to": days[20],
+            "observe_through": days[21] + "T10:30:00+08:00",
+        }
+        _, intraday, _ = await execute(framework, "framework-partial")
+        assert intraday["account_snapshot"]["cash"] == "3999.70"
+        args["run"]["period"] = original_period
         d2, m2, rows2 = await execute({"plan_ref": d["plan_ref"]}, "replay")
         assert d2["plan_ref"] == d["plan_ref"] and rows2 == rows
         assert m2["account_snapshot"]["cash"] == manifest["account_snapshot"]["cash"]
@@ -195,6 +262,8 @@ async def _programs(rest, settings, days, tmp_path):
                 {"plan": invalid, "context": {"mode": "historical", "run": args["run"]}},
             )
             assert not preview["valid"] and slot in preview["issues"][0]["path"]
+            draft = await call("validate_plan", {"plan": invalid, "context": {"mode": "draft"}})
+            assert not draft["valid"] and draft["issues"][0]["path"] == preview["issues"][0]["path"]
             refused = rest.post(
                 "/api/experiments", json={**args, "request_id": "bad-program", "plan": invalid}
             )

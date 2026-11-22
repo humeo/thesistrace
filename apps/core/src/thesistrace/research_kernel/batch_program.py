@@ -21,9 +21,10 @@ def current_values(context, values, instruments, column):
 
 
 class PreparedProgramBlock:
-    def __init__(self, data, program, runtime, sessions, first_session_index):
+    def __init__(self, data, program, runtime, decision_indices):
         self._data, self._program, self._runtime = data, program, runtime
-        self._sessions, self._first_index = tuple(sessions), first_session_index
+        self._sessions = tuple(decision_indices)
+        self._indices = decision_indices
         self._block = None
         self.entrypoints = runtime.validate(program.source)
 
@@ -80,9 +81,7 @@ class PreparedProgramBlock:
             "block": {
                 "sessions": list(sessions),
                 "instruments": list(instruments),
-                "session_index": list(
-                    range(self._first_index + start, self._first_index + start + len(sessions))
-                ),
+                "session_index": [self._indices[day] for day in sessions],
                 "eligible": array_to_wire(
                     np.array(
                         [

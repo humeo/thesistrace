@@ -4186,7 +4186,10 @@ def _admitted_input(
     direct = isinstance(command, DirectStrategyBacktestSpec)
     environment = None
     programs = _spec_programs(command)
-    if programs:
+    if programs and research_plan and research_plan.program_terms:
+        # The public plan compiler has already validated these exact sources in this process.
+        environment = get_strategy_runtime().identity()
+    elif programs:
         with strategy_validation_scope():
             runtime = get_strategy_runtime()
             for path, program in programs.items():

@@ -58,8 +58,10 @@ class ProgramInputError(ValueError):
 
 
 def _program(value, path, module):
-    if value["runtime_ref"] != RUNTIME_REF:
+    if "runtime_ref" in value and value["runtime_ref"] != RUNTIME_REF:
         raise ProgramInputError("UNKNOWN_RUNTIME", path + "/runtime_ref", "Unknown Python runtime")
+    if "source" not in value:
+        return None
     try:
         program = PythonProgram(source=value["source"])
         entries = get_strategy_runtime().validate(program.source)
@@ -74,29 +76,32 @@ def _program(value, path, module):
     return program.model_dump(mode="json")
 
 
-def compile_program_policy(policy, resolved):
-    kind = policy["kind"]
+def compile_program_policy(policy, resolved, *, draft=False):
+    kind = policy.get("kind")
     if kind not in {"direct_python", "framework"}:
         return None
-    result = {"universe": policy["universe_ref"]}
+    result = {"universe": policy.get("universe_ref")}
     if kind == "direct_python":
         with strategy_validation_scope():
             result.update(
                 strategy_mode="direct",
-                program=_program(policy["program"], POLICY_PATH + "/program", False),
+                program=_program(policy.get("program", {}), POLICY_PATH + "/program", False),
             )
         return result
     result.update(strategy_mode="framework", modules={})
+    modules = policy.get("modules", {})
     with strategy_validation_scope(
-        enabled=any(m["kind"] == "python" for m in policy["modules"].values())
+        enabled=any(m.get("kind") == "python" for m in modules.values())
     ):
-        for slot, module in policy["modules"].items():
+        for slot, module in modules.items():
             path = POLICY_PATH + "/modules/" + slot
-            if module["kind"] == "python":
+            if module.get("kind") == "python" or "program" in module:
                 result["modules"][slot] = {
                     "kind": "python",
-                    "program": _program(module["program"], path + "/program", True),
+                    "program": _program(module.get("program", {}), path + "/program", True),
                 }
+                continue
+            if "module_ref" not in module:
                 continue
             identity = module["module_ref"]
             recipe = MODULES.get(identity)
@@ -107,9 +112,12 @@ def compile_program_policy(policy, resolved):
                     "Module is unavailable for this framework step.",
                 )
             _, implementation, _, properties = recipe
-            params = module["params"]
+            params = module.get("params", {})
+            schema = parameter_schema(properties)
+            if draft:
+                schema.pop("required")
             error = next(
-                Draft202012Validator(parameter_schema(properties)).iter_errors(params), None
+                Draft202012Validator(schema).iter_errors(params), None
             )
             if error is not None:
                 field = "".join("/" + str(part) for part in error.absolute_path)
@@ -117,7 +125,9 @@ def compile_program_policy(policy, resolved):
                     "INVALID_PARAMETERS", path + "/params" + field, error.message[:1900]
                 )
             result["modules"][slot] = implementation
-            if slot == "alpha":
+            if slot == "alpha" and "signal" in params:
+                if draft and "signals" not in policy:
+                    continue
                 signal = resolved.get(params["signal"])
                 if not isinstance(signal, Mapping):
                     raise ProgramInputError(
@@ -126,15 +136,16 @@ def compile_program_policy(policy, resolved):
                         "This signal name is not declared.",
                     )
                 definition = signal["definition"]
-                if definition["universe_ref"] != result["universe"]:
+                if (definition.get("universe_ref") and result["universe"]
+                        and definition["universe_ref"] != result["universe"]):
                     raise ProgramInputError(
                         "INVALID_PLAN",
                         path + "/params/signal",
                         "The named score requires its declared universe.",
                     )
-                result.update(
-                    formula=definition["expression"], neutralization=definition["neutralization"]
-                )
-            if slot == "portfolio_construction":
+                if not draft:
+                    result.update(formula=definition["expression"],
+                                  neutralization=definition["neutralization"])
+            if slot == "portfolio_construction" and "k" in params:
                 result.update(holdings_count=params["k"], selection_every_sessions=1)
     return result

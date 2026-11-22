@@ -241,12 +241,15 @@ def _draft(plan, snapshot, entries, resolve_signal) -> CompiledResearch:
         _check_formula(
             resolve_signal(policy["score"]), "/plan/task/strategy/policy/score", snapshot
         )
+    resolved = {}
     for key, spec in policy.get("signals", {}).items():
+        resolved[key] = {"definition": resolve_signal(spec)}
         _check_formula(
-            resolve_signal(spec),
+            resolved[key]["definition"],
             json_pointer(["plan", "task", "strategy", "policy", "signals", key]),
             snapshot,
         )
+    compile_program_policy(policy, resolved, draft=True)
     return CompiledResearch(PlanValidation(DraftValidation()))
 
 

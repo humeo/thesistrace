@@ -2,7 +2,7 @@ import hashlib
 import math
 from collections import Counter
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal, DecimalException, localcontext
 from fractions import Fraction
@@ -18,6 +18,7 @@ from thesistrace.research_kernel.numeric import (
 )
 from thesistrace.research_kernel.serialization import canonical_json_bytes
 from thesistrace.research_kernel.series_plan import CommonInputObserver
+from thesistrace.research_kernel.strategy_decision import target_for_phase
 from thesistrace.research_kernel.strategy_program_runtime import StrategyProgramError
 from thesistrace.research_kernel.terminal_state_schema import PendingTarget
 from thesistrace.research_series import (
@@ -511,6 +512,14 @@ def _execute_strategy(
                     last_open_at = None
             global_index = calendar.index(session)
             report_index = global_index - origin_index
+            opening_nav = None
+            if use_close and strategy["mode"] != "policy":
+                # Closing trades can change the account. Capture the opening account first.
+                opened = {item: replace(pos) for item, pos in positions.items()}
+                open_marks, _ = mark_positions(
+                    session, opened, research_data.execution_prices, states, instruments
+                )
+                opening_nav = money(net_cash + sum_position_values(opened, open_marks))
             marks, valuation_events = mark_positions(
                 session, positions, prices, states, instruments, deferred
             )
@@ -1034,9 +1043,9 @@ def _execute_strategy(
                     pending_target = None
                 else:
                     daily[-1]["pending_open_assets"] = sorted(deferred)
-                continue
-            if policy and not decision_due(strategy, session, report_index):
-                pending_target = None
+            if partial_session or (policy and not decision_due(strategy, session, report_index)):
+                if not partial_session:
+                    pending_target = None
                 if decision_state is None:
                     decision_state = {"mode": "awaiting_decision"}
                 if "signals" in decision_state:
@@ -1049,10 +1058,12 @@ def _execute_strategy(
             if decision_state and decision_state["mode"] == "awaiting_decision":
                 decision_state = None
             try:
+                if opening_nav is None:
+                    opening_nav = money(net_cash + sum_position_values(positions, marks))
                 decision = program.decide(
                     session=session, report_index=report_index,
                     account={"cash_cny": canonical_decimal(net_cash),
-                             "post_open_net_nav_cny": canonical_decimal(net_nav),
+                             "post_open_net_nav_cny": canonical_decimal(opening_nav),
                              "close_risk_nav_cny": canonical_decimal(close_risk_nav),
                              "positions": _position_payload(positions)},
                     fills=fills[event_fill_start:], rejections=rejections[event_rejection_start:],
@@ -1063,11 +1074,8 @@ def _execute_strategy(
             except ValueError as error:
                 raise StrategyCalculationError(str(error)) from error
             decision_state = decision.state
-            pending_target = decision.target.model_dump(mode="json") if decision.target else None
-            if pending_target is not None and policy:
-                pending_target["execution"] = (
-                    "next_research_session_close" if use_close else "next_research_session_open"
-                )
+            target = target_for_phase(decision.target, strategy)
+            pending_target = target.model_dump(mode="json") if target else None
             diagnostics.extend(decision.diagnostics)
             if decision.framework is not None:
                 framework_events.append({

@@ -40,7 +40,12 @@ from thesistrace.research_kernel.portfolio_drawdown import (
     PortfolioDrawdownState,
     portfolio_drawdown_decision,
 )
-from thesistrace.research_kernel.strategy_decision import DailyDecision, program_target
+from thesistrace.research_kernel.strategy_decision import (
+    DailyDecision,
+    execution_phase,
+    program_target,
+    target_for_phase,
+)
 from thesistrace.research_kernel.strategy_program_runtime import (
     StrategyProgramError,
     get_strategy_runtime,
@@ -147,20 +152,21 @@ class FrameworkStrategy:
         checksum,
         *,
         observe_common=None,
-        output_sessions=None,
-        first_session_index=0,
+        decision_indices,
+        checkpoint_each,
     ):
         from thesistrace.research_kernel.batch_program import PreparedProgramBlock
 
         self._data = data
         self._checksum = checksum
+        self._strategy = strategy
         self._modules = FrameworkModules.model_validate(strategy["modules"])
         self._programs = self._modules.programs()
         self._runtime = get_strategy_runtime()
         if self._programs and strategy["environment"] != self._runtime.identity():
             raise ValueError("Python execution environment differs from its frozen identity")
-        self._sessions = tuple(output_sessions or data.sessions)
-        self._checkpoint_each = output_sessions is None
+        self._sessions = tuple(decision_indices)
+        self._checkpoint_each = checkpoint_each
         self._blocks = {}
         for stage, program in self._programs.items():
             try:
@@ -168,11 +174,10 @@ class FrameworkStrategy:
                     data,
                     program,
                     self._runtime,
-                    self._sessions,
-                    first_session_index,
+                    decision_indices,
                 )
             except ValueError as error:
-                self._fail(stage, self._sessions[0], error)
+                self._fail(stage, data.sessions[0], error)
         if any(not block.entrypoints["decide"] for block in self._blocks.values()):
             raise ValueError("Framework modules require decide; optional compute returns Values")
         self._computed = {}
@@ -405,6 +410,7 @@ class FrameworkStrategy:
             }
             target = result.target
             diagnostics.extend(result.diagnostics)
+        target = target_for_phase(target, self._strategy)
         proposal = target.model_dump(mode="json") if target else None
         retentions = []
         portfolio_module = self._modules.portfolio_construction
@@ -434,7 +440,7 @@ class FrameworkStrategy:
                 module_states,
                 diagnostics,
             )
-            target = self._risk(output, context, target)
+            target = target_for_phase(self._risk(output, context, target), self._strategy)
             if output is not None:
                 risk_evidence = (
                     ReplacementEvidence(mode="replace", reason=output["reason"], target=target)
@@ -485,7 +491,7 @@ class FrameworkStrategy:
                 if risk_limits or exposure_cap is not None:
                     target = PendingTarget(
                         decision_session=session,
-                        execution="next_research_session_open",
+                        execution=execution_phase(self._strategy),
                         contract_checksum=self._checksum,
                         reason=reason,
                         allocation=target.allocation if target else None,
