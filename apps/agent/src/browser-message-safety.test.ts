@@ -144,7 +144,7 @@ describe("browser message safety", () => {
           result: { rows: ["secret result"] },
           state: "result",
           toolCallId: "provider-call-1",
-          toolName: "get_alpha_catalog",
+          toolName: "lookup_catalog",
         },
         type: "tool-invocation",
       }],
@@ -156,7 +156,7 @@ describe("browser message safety", () => {
       id: "00000000-0000-4000-8000-000000000001",
       role: "assistant",
       toolCalls: [{
-        function: { arguments: "{}", name: "get_alpha_catalog" },
+        function: { arguments: "{}", name: "lookup_catalog" },
         id: "provider-call-1",
         type: "function",
       }],
@@ -174,7 +174,7 @@ describe("browser message safety", () => {
     expect(projector.project({
       parentMessageId: "00000000-0000-4000-8000-000000000001",
       toolCallId: "provider-call-1",
-      toolCallName: "get_alpha_catalog",
+      toolCallName: "lookup_catalog",
       type: EventType.TOOL_CALL_START,
     })).toHaveLength(1);
     expect(projector.project({

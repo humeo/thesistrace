@@ -48,7 +48,7 @@ from thesistrace.researcher import ResearcherIdentity, ResearcherService
 SAFE_STDIO_TOOL_ORDER = (
     "get_research_context",
     "get_authoring_reference",
-    "get_alpha_catalog",
+    "lookup_catalog",
     "diagnose_alpha_formula",
     "diagnose_research_spec",
     "list_research_runs",
@@ -69,7 +69,7 @@ SAFE_STDIO_TOOLS = set(SAFE_STDIO_TOOL_ORDER)
 READ_TOOLS = {
     "diagnose_alpha_formula",
     "diagnose_research_spec",
-    "get_alpha_catalog",
+    "lookup_catalog",
     "get_authoring_reference",
     "get_research_batch",
     "get_research_context",

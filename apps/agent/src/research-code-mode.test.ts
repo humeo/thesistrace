@@ -32,8 +32,8 @@ describe("Research Code Mode", () => {
         ids.push(context.agent!.toolCallId);
         return { value: input.value };
       } });
-    const { scope, activity } = fixture({ get_alpha_catalog: read });
-    const result = await scope.tools.execute_typescript.execute!({ code: 'const rows = await Promise.all([19, 23].map(value => external_get_alpha_catalog({value}))); return rows.reduce((sum, row) => sum + row.value, 0);' }, invocation("outer", request));
+    const { scope, activity } = fixture({ lookup_catalog: read });
+    const result = await scope.tools.execute_typescript.execute!({ code: 'const rows = await Promise.all([19, 23].map(value => external_lookup_catalog({value}))); return rows.reduce((sum, row) => sum + row.value, 0);' }, invocation("outer", request));
     expect(result).toMatchObject({ success: true, result: 42 });
     expect(new Set(ids).size).toBe(2);
     expect(ids.every(id => /^[a-f0-9-]{36}:external:[12]$/.test(id))).toBe(true);

@@ -579,8 +579,6 @@ def _before_restart(
     overview = _request_json(api_origin, "GET", "/api/data")
     _assert_expected_overview(overview)
     _request_with_secret_canary(api_origin)
-    catalog = _request_json(api_origin, "GET", "/api/alpha/catalog")
-    identifiers = {field["identifier"] for field in catalog["fields"]}
     expected_identifiers = {
         "open",
         "high",
@@ -595,27 +593,17 @@ def _before_restart(
         "liabilities",
         "equity",
     }
-    assert identifiers >= expected_identifiers, {
-        "missing": sorted(expected_identifiers - identifiers),
-        "actual": sorted(identifiers),
-        "overview_generation": overview.get("generation_manifest_sha256"),
-        "catalog_generation": catalog.get("generation_manifest_sha256"),
-    }
-    assert identifiers.isdisjoint(
-        {
-            "open_adj",
-            "high_adj",
-            "low_adj",
-            "close_adj",
-            "volume_shares",
-            "turnover_amount_cny",
-        }
-    )
-    assert {builtin["identifier"] for builtin in catalog["builtins"]} >= {
-        "rank",
-        "lag",
-        "ts_mean",
-    }
+    aliases = {"open_adj", "high_adj", "low_adj", "close_adj", "volume_shares", "turnover_amount_cny"}
+    operators = {"rank", "lag", "ts_mean"}
+    query = urlencode({"ids": sorted(expected_identifiers | aliases | operators), "limit": 50},
+                      doseq=True)
+    catalog = _request_json(api_origin, "GET", f"/api/catalog/entries?{query}")
+    assert catalog["data_ref"] == overview["generation_manifest_sha256"]
+    fields = {item["id"] for item in catalog["items"]
+              if item["kind"] == "field" and item["detail"]["coverage"] is not None}
+    assert expected_identifiers <= fields
+    assert aliases.isdisjoint(item["id"] for item in catalog["items"])
+    assert operators == {item["id"] for item in catalog["items"] if item["kind"] == "operator"}
     _assert_private_operator_installed()
     folders = _request_json(api_origin, "GET", "/api/research-folders")
     assert folders["items"] == [

@@ -14,7 +14,7 @@ export function scriptedCodeModeDecision(options: LanguageModelV3CallOptions): S
     ? "Compared 2 authenticated reads in one program." : "Code Mode did not complete." };
   return { kind: "tool", name: CODE_MODE_TOOL_NAME, input: { code: user.text.startsWith("[scripted-code-mode-stop]")
     ? 'await external_get_research_context({}); while (true) {}'
-    : 'console.log("private-code-mode-console-canary"); const rows = await Promise.all([external_get_research_context({}), external_get_alpha_catalog({kind: "fields"})]); return {readCount: rows.length};',
+    : 'console.log("private-code-mode-console-canary"); const rows = await Promise.all([external_get_research_context({}), external_lookup_catalog({kinds: ["field"]})]); return {readCount: rows.length};',
   } };
 }
 

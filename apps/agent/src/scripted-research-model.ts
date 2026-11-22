@@ -15,6 +15,7 @@ import {
   factorSurfaceMetrics,
   strategySurfaceMetrics,
   isRecord,
+  catalogHasInputs,
   type JsonRecord,
   type ScriptedResearchDecision,
   type ToolObservation,
@@ -109,13 +110,13 @@ export function scriptedResearchDecision(
   if (context === undefined) {
     return requiredTool(options, "get_research_context", {});
   }
-  const catalog = latestSuccessfulOutput(observations, "get_alpha_catalog");
+  const catalog = latestSuccessfulOutput(observations, "lookup_catalog");
   if (catalog === undefined) {
-    return requiredTool(options, "get_alpha_catalog", {
-      identifiers: [...CATALOG_IDENTIFIERS],
+    return requiredTool(options, "lookup_catalog", {
+      ids: [...CATALOG_IDENTIFIERS],
     });
   }
-  if (!catalogSupportsFormula(catalog)) {
+  if (!catalogHasInputs(catalog, CATALOG_IDENTIFIERS)) {
     return {
       kind: "text",
       text: "The current Alpha Catalog does not expose every field and operator needed for this low-volatility idea, so I did not submit Research.",
@@ -526,11 +527,6 @@ function researchCommand(options: Readonly<{
         }
       : {}),
   };
-}
-
-function catalogSupportsFormula(catalog: JsonRecord): boolean {
-  if (!Array.isArray(catalog.unknown_identifiers)) return false;
-  return catalog.unknown_identifiers.length === 0;
 }
 
 function availableSections(output: JsonRecord): readonly string[] {

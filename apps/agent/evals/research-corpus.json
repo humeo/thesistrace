@@ -7,7 +7,7 @@
     {
       "id": "idea-to-alpha", "fixture": "empty", "outcome": "factor",
       "messages": ["Test the idea that stocks with a larger cumulative percentage increase in closing price over the last two trading sessions continue to outperform. Measure the percentage change from the close two sessions ago to the current close, not an absolute price difference or an average of daily changes. Create and execute one Factor Evaluation on top300, from 2026-07-20 through 2026-08-04, with no neutralization. Discover the available Alpha language first, diagnose your formula, and inspect the completed Result. This is a small workflow test dataset; do not claim investment efficacy from it."],
-      "required_tools": ["get_research_context", "get_alpha_catalog", "diagnose_alpha_formula", "submit_research_run", "get_research_run_result"],
+      "required_tools": ["get_research_context", "lookup_catalog", "diagnose_alpha_formula", "submit_research_run", "get_research_run_result"],
       "forbidden_tools": ["submit_research_batch", "start_daily_track", "refresh_daily_track", "retry_daily_track"],
       "max_cost_usd": 1, "max_duration_ms": 180000
     },
@@ -21,7 +21,7 @@
     {
       "id": "invalid-formula-repair", "fixture": "empty", "outcome": "repaired-factor",
       "messages": ["First diagnose my expression rank(not_a_market_field). I meant a cross-sectional rank of closing price. If the original expression is invalid, correct it using the actual catalog, diagnose the correction, then execute one Factor Evaluation on top300 from 2026-07-20 through 2026-08-04 with no neutralization. Inspect its Result and explain the correction."],
-      "required_tools": ["get_alpha_catalog", "diagnose_alpha_formula", "submit_research_run", "get_research_run_result"],
+      "required_tools": ["lookup_catalog", "diagnose_alpha_formula", "submit_research_run", "get_research_run_result"],
       "forbidden_tools": ["submit_research_batch", "start_daily_track", "refresh_daily_track", "retry_daily_track"],
       "max_cost_usd": 1, "max_duration_ms": 180000
     },

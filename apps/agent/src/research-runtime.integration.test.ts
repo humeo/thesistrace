@@ -3270,7 +3270,7 @@ describe.sequential("durable Research Agent runtime", () => {
 
   it("exposes only current commands and Code Mode while declaring authenticated reads", async () => {
     const completeDiscovery = [
-      "get_research_context", "get_alpha_catalog", "diagnose_alpha_formula",
+      "get_research_context", "lookup_catalog", "diagnose_alpha_formula",
       "list_research_runs", "get_research_run", "get_research_run_result", "submit_research_run",
       "list_research_batches", "get_research_batch", "submit_research_batch",
       "list_daily_tracks", "get_daily_track", "get_daily_track_result", "start_daily_track", "refresh_daily_track", "retry_daily_track",
@@ -3403,7 +3403,7 @@ describe.sequential("durable Research Agent runtime", () => {
       ]);
       expect(calls.map((call) => call.name)).toEqual([
         "get_research_context",
-        "get_alpha_catalog",
+        "lookup_catalog",
         "diagnose_alpha_formula",
         "submit_research_run",
         "get_research_run",
@@ -4152,22 +4152,19 @@ function researchLoopTools(
       id: "get_research_context",
       inputSchema: z.object({}).strict(),
     }),
-    get_alpha_catalog: createTool({
+    lookup_catalog: createTool({
       description: "Inspect Alpha fields and operators.",
       execute: async (input) => {
-        record("get_alpha_catalog", input);
+        record("lookup_catalog", input);
         return {
-          builtins: [
-            { identifier: "abs" },
-            { identifier: "pct_change" },
-            { identifier: "rank" },
+          items: [
+            { id: "close", kind: "field", detail: { coverage: { published_through: "2024-01-31" } } },
+            ...["abs", "pct_change", "rank"].map(id => ({ id, kind: "operator" })),
           ],
-          fields: [{ identifier: "close" }],
-          unknown_identifiers: [],
         };
       },
-      id: "get_alpha_catalog",
-      inputSchema: z.object({ identifiers: z.array(z.string()) }).strict(),
+      id: "lookup_catalog",
+      inputSchema: z.object({ ids: z.array(z.string()) }).strict(),
     }),
     diagnose_alpha_formula: createTool({
       description: "Diagnose an Alpha Formula.",

@@ -10,6 +10,7 @@ import {
   effectRequestId,
   factorSurfaceMetrics,
   isRecord,
+  catalogHasInputs,
   latestSuccessfulOutput,
   latestUnresolvedTransportFailure,
   latestUserText,
@@ -172,9 +173,9 @@ function prepareAdmission(
   }
   const context = latestSuccessfulOutput(observations, "get_research_context");
   if (context === undefined) return requiredTool(options, "get_research_context", {});
-  const catalog = latestSuccessfulOutput(observations, "get_alpha_catalog");
-  if (catalog === undefined) return requiredTool(options, "get_alpha_catalog", { identifiers: ["close", "rank"] });
-  if (!Array.isArray(catalog.unknown_identifiers) || catalog.unknown_identifiers.length > 0) return incomplete();
+  const catalog = latestSuccessfulOutput(observations, "lookup_catalog");
+  if (catalog === undefined) return requiredTool(options, "lookup_catalog", { ids: ["close", "rank"] });
+  if (!catalogHasInputs(catalog, ["close", "rank"])) return incomplete();
   for (const formula of mode === "factor_evaluation" ? FACTORS.map((factor) => factor.formula) : ["rank(close)"]) {
     const diagnostic = [...observations].reverse().find((item) => item.name === "diagnose_alpha_formula" && item.input.source === formula);
     if (diagnostic === undefined) return requiredTool(options, "diagnose_alpha_formula", { source: formula });

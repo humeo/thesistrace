@@ -3,7 +3,7 @@ import type { RecordedToolCall } from "./scripted-trajectory.js";
 export const BATCH_ID = "batch_0123456789abcdef0123";
 export const CHILD_IDS = ["run_0123456789abcdef0123", "run_abcdef0123456789abcd"] as const;
 export const BATCH_TOOL_NAMES = [
-  "get_research_context", "get_alpha_catalog", "diagnose_alpha_formula",
+  "get_research_context", "lookup_catalog", "diagnose_alpha_formula",
   "submit_research_batch", "list_research_batches", "get_research_batch",
   "get_research_run", "get_research_run_result",
 ] as const;
@@ -26,7 +26,7 @@ export function batchFixtureOutput(
       // Batch commands have no folder_id. Deliberately omit single-run folders.
       private_provenance: "private-batch-core-provenance",
     };
-    case "get_alpha_catalog": return { unknown_identifiers: [], fields: [{ identifier: "close" }], builtins: [{ identifier: "rank" }] };
+    case "lookup_catalog": return { items: [{ id: "close", kind: "field", detail: { coverage: { published_through: "2024-01-31" } } }, { id: "rank", kind: "operator" }] };
     case "diagnose_alpha_formula": return { diagnostics: [], valid: true };
     case "submit_research_batch": return { outcome: "accepted", batch_id: BATCH_ID, status: "queued", replayed: false };
     case "list_research_batches": return { items: [{ id: BATCH_ID, batch_kind: mode, status: "succeeded" }], next_cursor: null };

@@ -76,7 +76,7 @@ test("calls a discovered no-argument Tool and then explains its result", async (
       content: [{ type: "text" as const, text: SCRIPTED_TOOL_PROMPT }],
       role: "user" as const,
     }],
-    tools: [{ type: "function", name: "get_alpha_catalog", inputSchema: { type: "object", properties: {} } }, {
+    tools: [{ type: "function", name: "lookup_catalog", inputSchema: { type: "object", properties: {} } }, {
       description: "Read the research context",
       inputSchema: { additionalProperties: false, properties: {}, type: "object" },
       name: "get_research_context",
@@ -212,7 +212,7 @@ test("drives deterministic proposal, status, and result surfaces through direct 
     ({ input, name, occurrence }) => {
       switch (name) {
         case "get_research_context": return researchContext();
-        case "get_alpha_catalog": return alphaCatalog();
+        case "lookup_catalog": return alphaCatalog();
         case "diagnose_alpha_formula": return { diagnostics: [], valid: true };
         case "render_a2ui": return { a2ui_operations: [], rendered: true };
         case "submit_research_run": return acceptedRun();
@@ -254,7 +254,7 @@ test.each([
   const trajectory = await runResearchTrajectory(SCRIPTED_FACTOR_IDEA_PROMPT, ({ input, name }) => {
     switch (name) {
       case "get_research_context": return researchContext();
-      case "get_alpha_catalog": return alphaCatalog();
+      case "lookup_catalog": return alphaCatalog();
       case "diagnose_alpha_formula": return { diagnostics: [], valid: true };
       case "render_a2ui": return { rendered: true };
       case "submit_research_run": return acceptedRun();
@@ -276,7 +276,7 @@ test("drives the complete Factor loop from a natural-language idea", async () =>
   }) => {
     switch (name) {
       case "get_research_context": return researchContext();
-      case "get_alpha_catalog": return alphaCatalog();
+      case "lookup_catalog": return alphaCatalog();
       case "diagnose_alpha_formula": return { diagnostics: [], valid: true };
       case "submit_research_run": return {
         outcome: "accepted",
@@ -295,7 +295,7 @@ test("drives the complete Factor loop from a natural-language idea", async () =>
 
   expect(trajectory.calls.map((call) => call.name)).toEqual([
     "get_research_context",
-    "get_alpha_catalog",
+    "lookup_catalog",
     "diagnose_alpha_formula",
     "submit_research_run",
     "get_research_run",
@@ -330,8 +330,8 @@ test("reads the JSON text model output produced by real MCP Tools", async () => 
   appendMcpTextExchange(
     options,
     "catalog-call",
-    "get_alpha_catalog",
-    { identifiers: ["abs", "close", "pct_change", "rank"] },
+    "lookup_catalog",
+    { ids: ["abs", "close", "pct_change", "rank"] },
     alphaCatalog(),
   );
 
@@ -350,7 +350,7 @@ test("uses the same entry for a model-owned Strategy Backtest", async () => {
   }) => {
     switch (name) {
       case "get_research_context": return researchContext();
-      case "get_alpha_catalog": return alphaCatalog();
+      case "lookup_catalog": return alphaCatalog();
       case "diagnose_alpha_formula": return { diagnostics: [], valid: true };
       case "submit_research_run": return {
         outcome: "accepted",
@@ -396,7 +396,7 @@ test("repairs its Formula and revises a rejected command without replaying a cha
     ({ input, name, occurrence }) => {
       switch (name) {
         case "get_research_context": return researchContext();
-        case "get_alpha_catalog": return alphaCatalog();
+        case "lookup_catalog": return alphaCatalog();
         case "diagnose_alpha_formula": {
           diagnosed.push(String(input.source));
           return occurrence === 1
@@ -426,7 +426,7 @@ test("repairs its Formula and revises a rejected command without replaying a cha
     ({ input, name, occurrence }) => {
       switch (name) {
         case "get_research_context": return researchContext();
-        case "get_alpha_catalog": return alphaCatalog();
+        case "lookup_catalog": return alphaCatalog();
         case "diagnose_alpha_formula": return { diagnostics: [], valid: true };
         case "submit_research_run": {
           if (occurrence === 1) {
@@ -471,7 +471,7 @@ test("does not mutate and resubmit an unrelated structured admission rejection",
     ({ name }) => {
       switch (name) {
         case "get_research_context": return researchContext();
-        case "get_alpha_catalog": return alphaCatalog();
+        case "lookup_catalog": return alphaCatalog();
         case "diagnose_alpha_formula": return { diagnostics: [], valid: true };
         case "submit_research_run": return {
           issues: [{ code: "FOLDER_NOT_FOUND", field: "folder_id" }],
@@ -502,7 +502,7 @@ test("does not invent a warmup revision when coverage cannot produce a changed c
             market_coverage: { end: "2024-01-31", start: "2024-01-31" },
           },
         };
-        case "get_alpha_catalog": return alphaCatalog();
+        case "lookup_catalog": return alphaCatalog();
         case "diagnose_alpha_formula": return { diagnostics: [], valid: true };
         case "submit_research_run": return {
           issues: [{
@@ -532,7 +532,7 @@ test("honors transient guidance and replays the exact effect command", async () 
   }) => {
     switch (name) {
       case "get_research_context": return researchContext();
-      case "get_alpha_catalog": return alphaCatalog();
+      case "lookup_catalog": return alphaCatalog();
       case "diagnose_alpha_formula": return { diagnostics: [], valid: true };
       case "submit_research_run": return occurrence === 1
         ? { error: {
@@ -579,8 +579,8 @@ test("reconstructs an uncertain effect replay for retry and resume turns", async
     );
     const options = researchOptions(SCRIPTED_FACTOR_IDEA_PROMPT, tools);
     appendExchange(options, "context-call", "get_research_context", {}, researchContext());
-    appendExchange(options, "catalog-call", "get_alpha_catalog", {
-      identifiers: ["abs", "close", "pct_change", "rank"],
+    appendExchange(options, "catalog-call", "lookup_catalog", {
+      ids: ["abs", "close", "pct_change", "rank"],
     }, alphaCatalog());
     appendExchange(options, "diagnostic-call", "diagnose_alpha_formula", {
       source: "rank(-abs(pct_change(close, 1)))",
@@ -620,7 +620,7 @@ test("asks one focused follow-up for material ambiguity and reports worker failu
   }) => {
     switch (name) {
       case "get_research_context": return researchContext();
-      case "get_alpha_catalog": return alphaCatalog();
+      case "lookup_catalog": return alphaCatalog();
       case "diagnose_alpha_formula": return { diagnostics: [], valid: true };
       case "submit_research_run": return acceptedRun();
       case "get_research_run": return pollingDetail(input, "failed", []);
@@ -655,7 +655,7 @@ test("does not turn a missing or unknown ResearchRun status into a failure claim
     }) => {
       switch (name) {
         case "get_research_context": return researchContext();
-        case "get_alpha_catalog": return alphaCatalog();
+        case "lookup_catalog": return alphaCatalog();
         case "diagnose_alpha_formula": return { diagnostics: [], valid: true };
         case "submit_research_run": return acceptedRun();
         case "get_research_run": return malformedDetail;
@@ -675,7 +675,7 @@ test("ends after admission when requested and lets a later turn resume from hist
   }) => {
     switch (name) {
       case "get_research_context": return researchContext();
-      case "get_alpha_catalog": return alphaCatalog();
+      case "lookup_catalog": return alphaCatalog();
       case "diagnose_alpha_formula": return { diagnostics: [], valid: true };
       case "submit_research_run": return acceptedRun();
       default: throw new Error(`Unexpected Tool call: ${name}`);
@@ -683,7 +683,7 @@ test("ends after admission when requested and lets a later turn resume from hist
   });
   expect(submitted.calls.map((call) => call.name)).toEqual([
     "get_research_context",
-    "get_alpha_catalog",
+    "lookup_catalog",
     "diagnose_alpha_formula",
     "submit_research_run",
   ]);
@@ -692,8 +692,8 @@ test("ends after admission when requested and lets a later turn resume from hist
   const model = new ScriptedLanguageModel("scripted-v1", "reply", async () => undefined);
   const options = researchOptions(SCRIPTED_SUBMIT_ONLY_IDEA_PROMPT, researchTools());
   appendExchange(options, "context", "get_research_context", {}, researchContext());
-  appendExchange(options, "catalog", "get_alpha_catalog", {
-    identifiers: ["abs", "close", "pct_change", "rank"],
+  appendExchange(options, "catalog", "lookup_catalog", {
+    ids: ["abs", "close", "pct_change", "rank"],
   }, alphaCatalog());
   appendExchange(options, "diagnostics", "diagnose_alpha_formula", {
     source: "rank(-abs(pct_change(close, 1)))",
@@ -719,8 +719,8 @@ test("gives every resume turn a fresh bounded poll budget", async () => {
   const model = new ScriptedLanguageModel("scripted-v1", "reply", async () => undefined);
   const options = researchOptions(SCRIPTED_FACTOR_IDEA_PROMPT, researchTools());
   appendExchange(options, "context", "get_research_context", {}, researchContext());
-  appendExchange(options, "catalog", "get_alpha_catalog", {
-    identifiers: ["abs", "close", "pct_change", "rank"],
+  appendExchange(options, "catalog", "lookup_catalog", {
+    ids: ["abs", "close", "pct_change", "rank"],
   }, alphaCatalog());
   appendExchange(options, "diagnostics", "diagnose_alpha_formula", {
     source: "rank(-abs(pct_change(close, 1)))",
@@ -791,14 +791,14 @@ test("fails closed when Context constraints or authoritative Result input are ma
         ...researchContext(),
         authoring_constraints: { universes: [] },
       };
-      case "get_alpha_catalog": return alphaCatalog();
+      case "lookup_catalog": return alphaCatalog();
       case "diagnose_alpha_formula": return { diagnostics: [], valid: true };
       default: throw new Error(`Unexpected Tool call after invalid Context: ${name}`);
     }
   });
   expect(invalidContext.calls.map((call) => call.name)).toEqual([
     "get_research_context",
-    "get_alpha_catalog",
+    "lookup_catalog",
     "diagnose_alpha_formula",
   ]);
 
@@ -807,7 +807,7 @@ test("fails closed when Context constraints or authoritative Result input are ma
   }) => {
     switch (name) {
       case "get_research_context": return researchContext();
-      case "get_alpha_catalog": return alphaCatalog();
+      case "lookup_catalog": return alphaCatalog();
       case "diagnose_alpha_formula": return { diagnostics: [], valid: true };
       case "submit_research_run": return acceptedRun();
       case "get_research_run": return {
@@ -832,7 +832,7 @@ test("preserves explicit unavailable Factor metrics without inventing values", a
   }) => {
     switch (name) {
       case "get_research_context": return researchContext();
-      case "get_alpha_catalog": return alphaCatalog();
+      case "lookup_catalog": return alphaCatalog();
       case "diagnose_alpha_formula": return { diagnostics: [], valid: true };
       case "submit_research_run": return acceptedRun();
       case "get_research_run": return pollingDetail(
@@ -869,8 +869,8 @@ test("fails closed before admission when the Agent Run identity is absent", asyn
   options.prompt = options.prompt.filter((message) => !(message.role === "assistant"
     && message.content.some((part) => part.type === "text" && part.text.startsWith("Agent Run identity:"))));
   appendExchange(options, "context", "get_research_context", {}, researchContext());
-  appendExchange(options, "catalog", "get_alpha_catalog", {
-    identifiers: ["abs", "close", "pct_change", "rank"],
+  appendExchange(options, "catalog", "lookup_catalog", {
+    ids: ["abs", "close", "pct_change", "rank"],
   }, alphaCatalog());
   appendExchange(options, "diagnostics", "diagnose_alpha_formula", {
     source: "rank(-abs(pct_change(close, 1)))",
@@ -903,7 +903,7 @@ async function runResearchTrajectory(
 function researchTools(includeA2UI = false): NonNullable<LanguageModelV3CallOptions["tools"]> {
   const names = [
     "get_research_context",
-    "get_alpha_catalog",
+    "lookup_catalog",
     "diagnose_alpha_formula",
     "submit_research_run",
     "get_research_run",
@@ -959,9 +959,10 @@ function researchContext(): Record<string, unknown> {
 
 function alphaCatalog(): Record<string, unknown> {
   return {
-    builtins: [{ identifier: "abs" }, { identifier: "pct_change" }, { identifier: "rank" }],
-    fields: [{ identifier: "close" }],
-    unknown_identifiers: [],
+    items: [
+      { id: "close", kind: "field", detail: { coverage: { published_through: "2024-01-31" } } },
+      ...["abs", "pct_change", "rank"].map(id => ({ id, kind: "operator" })),
+    ],
   };
 }
 

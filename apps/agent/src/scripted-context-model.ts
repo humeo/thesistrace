@@ -34,7 +34,7 @@ export function scriptedContextStream(options: LanguageModelV3CallOptions): { st
   if (user.text.startsWith("[scripted-context-tool-batch]")) {
     const observed = toolObservations(options, user.index);
     const pending: Array<{ name: string; input: Record<string, unknown> }> = [];
-    for (const name of ["get_research_context", "get_alpha_catalog"]) {
+    for (const name of ["get_research_context", "lookup_catalog"]) {
       if (!options.tools?.some(tool => tool.type === "function" && tool.name === name)) throw new Error("SCRIPTED_CONTEXT_TOOL_MISSING");
       const pages = observed.filter(result => result.name === name);
       if (!pages.length) pending.push({ name, input: {} });

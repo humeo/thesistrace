@@ -3,7 +3,7 @@ import type { AgentFailureCode } from "@thesistrace/contracts/agent-failure";
 export const CODE_MODE_TOOL_NAME = "execute_typescript";
 export const CODE_MODE_ACTIVITY = "research_code_mode_activity";
 export const CODE_MODE_READ_TOOLS = Object.freeze([
-  "get_research_context", "get_authoring_reference", "get_alpha_catalog",
+  "get_research_context", "get_authoring_reference", "lookup_catalog",
   "diagnose_alpha_formula", "diagnose_research_spec", "list_research_runs",
   "get_research_run", "get_research_run_result", "list_research_batches", "get_research_batch",
   "list_daily_tracks", "get_daily_track", "get_daily_track_result",

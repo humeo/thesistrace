@@ -23,6 +23,14 @@ export type ScriptedResearchDecision =
       text: string;
     }>;
 
+export function catalogHasInputs(catalog: JsonRecord, required: readonly string[]): boolean {
+  if (!Array.isArray(catalog.items)) return false;
+  const available = new Set(catalog.items.filter(isRecord).filter(item =>
+    item.kind === "operator" || (item.kind === "field" && isRecord(item.detail) && isRecord(item.detail.coverage)),
+  ).map(item => item.id));
+  return required.every(id => available.has(id));
+}
+
 export function latestUserText(
   options: LanguageModelV3CallOptions,
 ): Readonly<{ index: number; text: string }> | undefined {

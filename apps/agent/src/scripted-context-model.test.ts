@@ -38,7 +38,7 @@ test("Scripted recovery stops the original and distinguishes successful or faile
 
 test("Scripted context batches retain distinct Core reads and exact continuation cursors", async () => {
   const model = new ScriptedLanguageModel("scripted-v1");
-  const tools: NonNullable<LanguageModelV3CallOptions["tools"]> = ["get_research_context", "get_alpha_catalog"].map(name => ({ type: "function", name, inputSchema: { type: "object", properties: {} } }));
+  const tools: NonNullable<LanguageModelV3CallOptions["tools"]> = ["get_research_context", "lookup_catalog"].map(name => ({ type: "function", name, inputSchema: { type: "object", properties: {} } }));
   const prompt: LanguageModelV3CallOptions["prompt"] = [user("[scripted-context-tool-batch] Read pages.")];
   const read = async () => {
     const result = await model.doStream({ prompt, tools });
@@ -49,13 +49,13 @@ test("Scripted context batches retain distinct Core reads and exact continuation
   };
   const first = await read();
   expect(first.map(call => call.toolName)).toEqual(["execute_typescript"]);
-  expect(scriptedCodeModeReads(JSON.parse(first[0]!.input)).map(read => read.name)).toEqual(["get_research_context", "get_alpha_catalog"]);
+  expect(scriptedCodeModeReads(JSON.parse(first[0]!.input)).map(read => read.name)).toEqual(["get_research_context", "lookup_catalog"]);
   prompt.push({ role: "assistant", content: first.map(call => ({ type: "tool-call", toolCallId: call.toolCallId, toolName: call.toolName, input: JSON.parse(call.input) })) });
   prompt.push({ role: "tool", content: first.map(call => ({ type: "tool-result", toolCallId: call.toolCallId, toolName: call.toolName,
     output: { type: "json", value: { success: true, result: [{ folders: { items: [], next_cursor: "folders-exact" } }, { fields: [], builtins: [], next_cursor: "catalog-exact" }] } } })) });
   expect((await read()).flatMap(call => scriptedCodeModeReads(JSON.parse(call.input)))).toEqual([
     { name: "get_research_context", input: { folder_cursor: "folders-exact" } },
-    { name: "get_alpha_catalog", input: { cursor: "catalog-exact" } },
+    { name: "lookup_catalog", input: { cursor: "catalog-exact" } },
   ]);
 });
 

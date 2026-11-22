@@ -247,7 +247,7 @@ describe("real-model evaluator AG-UI transport", () => {
   it("reports the most recent unresolved failure when a capability fails again", async () => {
     const failures = [
       ["first", "get_research_run", "MCP_TRANSIENT"],
-      ["second", "get_alpha_catalog", "TOOL_ERROR"],
+      ["second", "lookup_catalog", "TOOL_ERROR"],
       ["third", "get_research_run", "MCP_AUTHENTICATION"],
     ].flatMap(([id, name, code]) => {
       const events = toolFrames(id, "queued");
