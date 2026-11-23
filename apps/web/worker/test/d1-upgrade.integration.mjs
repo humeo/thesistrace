@@ -163,6 +163,8 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   assert.deepEqual(await query("SELECT event_id,experiment_id,state,next_delivery,delivered_at FROM research_events ORDER BY event_id"),eventsBefore);
 
   const tracking="0012_forward_tests.sql";
+  await query("INSERT INTO published_results VALUES ('prior-track','owner','forward_test','prior','Tracked','2025-01-01','prior/manifest.json')");
+  await query("INSERT INTO report_evidence(evidence_ref,result_ref,table_name,availability,object_key) VALUES ('old-event','prior-track','execution_events','available','prior/events')");
   await invoke("export","DB","--output","before-tracking.sql");
   assert.match(await readFile(path.join(dir,"before-tracking.sql"),"utf8"),/data_versions/);
   await install(tracking);
@@ -174,5 +176,7 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   assert.equal((await query("SELECT name FROM sqlite_master WHERE name='forward_tests'")).length,0);
   await install(tracking);await apply();await apply();
   assert.equal((await query("SELECT name FROM d1_migrations")).length,12);
+  assert.deepEqual(await query("SELECT series FROM tracking_report_segments WHERE result_ref=\u0027prior-track\u0027"),[{series:"report/prior-track"}]);
+  assert.deepEqual(await query("SELECT expires_at FROM report_evidence WHERE evidence_ref=\u0027old-event\u0027"),[{expires_at:null}]);
   assert.deepEqual(await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref"),retained);
 });

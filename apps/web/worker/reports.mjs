@@ -95,11 +95,16 @@ export async function readResult(env, actor, query) {
   const limit=query.limit??20;
   if(record.owner_kind==="forward_test" && ["portfolio_daily_account","input_versions"].includes(table.name)){
     const pairs=[];
+    const filter=query.where?.session;
+    const exact=typeof filter==="string"?[filter]:filter?.in;
+    const ordered=exact?.toSorted(),lo=ordered?.[0]??filter?.gte??null,hi=ordered?.at(-1)??filter?.lte??null;
     let seq=paging.position?.after[0]??0,ordinal=paging.position?.after[1];
     while(pairs.length<=limit){
-      const {results}=await env.DB.prepare(`SELECT p.seq,r.manifest_key,p.result_ref FROM forward_publications p JOIN published_results r USING(result_ref)
-        WHERE p.track_id=? AND p.seq>=? AND p.seq<=(SELECT seq FROM forward_publications WHERE result_ref=?) ORDER BY p.seq LIMIT 16`)
-        .bind(record.owner_id,seq,record.result_ref).all();
+      const {results}=await env.DB.prepare(`SELECT p.seq,r.manifest_key,p.result_ref FROM tracking_report_segments p JOIN published_results r USING(result_ref)
+        JOIN tracking_report_segments last ON p.series=last.series AND p.seq<=last.seq
+        WHERE last.result_ref=? AND p.seq>=? AND (p.through_session IS NULL OR ? IS NULL OR p.through_session>=?)
+        AND (p.from_session IS NULL OR ? IS NULL OR p.from_session<=?) ORDER BY p.seq LIMIT 16`)
+        .bind(record.result_ref,seq,lo,lo,hi,hi).all();
       for(const part of results){
         const output=await readObject(env.REPORTS,part.manifest_key);
         const rows=await matchingRows(env.REPORTS,{key:output.table_files[table.name],file:output.files[table.name],ref:part.result_ref,table:table.name},
@@ -115,7 +120,7 @@ export async function readResult(env, actor, query) {
   const pairs=await matchingRows(env.REPORTS,{key:table_files[table.name],file:files?.[table.name],ref:record.result_ref,table:table.name},
     selection,paging.position?.after,limit);
   const page=await paging.render(pairs,limit,record.result_ref,render);
-  if(evidence && table.name==="execution_events"){
+  if(evidence && table.name==="execution_events" && table.expires_at){
     const renewed=await env.DB.prepare(`UPDATE report_evidence SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+7 days')
       WHERE evidence_ref=? AND availability='available' AND purged_at IS NULL AND expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')`).bind(table.evidence_ref).run();
     if(!renewed.meta.changes){table.availability="expired";return render([],null);}

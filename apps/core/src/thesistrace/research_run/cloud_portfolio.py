@@ -16,6 +16,7 @@ from thesistrace.research_authoring.experiments import strategy_command
 from thesistrace.research_authoring.plans import handover_portfolio, strategy_observation
 from thesistrace.research_authoring.programs import compile_program_policy
 from thesistrace.research_kernel.numeric import ACCOUNTING_CONTEXT
+from thesistrace.research_kernel.research_chunks import validated_research_continuation
 from thesistrace.research_run.cloud_table import stage_table
 from thesistrace.research_run.evidence import ResultEvidence
 from thesistrace.research_run.execution import calculate_generation_chunks
@@ -186,22 +187,23 @@ def run_portfolio(claim, store, dataset, read, write, check):
                     report, previous, data["first_session"], period["decision_to"], terminal
                 )
             key = claim["publish_prefix"] + "checkpoint.json"
+            state = {
+                "forward_test_id": track,
+                "result_ref": "result_" + claim["lease_id"],
+                "through_session": period["decision_to"],
+                "generation_sha256": generation,
+                "continuation": validated_research_continuation(
+                    chunk["continuation"], research_kind="strategy_backtest"
+                ),
+                "closing_performance": evidence.closing_performance(),
+                "closing_nav": terminal["last_daily_observation"]["net_nav"],
+                "return_baseline": report["return_baseline"],
+                "benchmark_baseline": report["benchmark_baseline"],
+            }
             checkpoint = {
                 "key": key,
-                **write(
-                    key,
-                    {
-                        "forward_test_id": track,
-                        "result_ref": "result_" + claim["lease_id"],
-                        "through_session": period["decision_to"],
-                        "generation_sha256": generation,
-                        "continuation": chunk["continuation"],
-                        "closing_performance": evidence.closing_performance(),
-                        "closing_nav": terminal["last_daily_observation"]["net_nav"],
-                        "return_baseline": report["return_baseline"],
-                        "benchmark_baseline": report["benchmark_baseline"],
-                    },
-                ),
+                "sha256": sha256(canonical_json_bytes(state)).hexdigest(),
+                **write(key, state),
             }
         events.seek(0)
         stage_portfolio(claim, dataset, frozen, final, daily, report, events, write, checkpoint)

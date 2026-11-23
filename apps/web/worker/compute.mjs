@@ -58,6 +58,7 @@ async function publish(c) {
   const {key,manifest,metrics,table_files}=await verifyOutput(c.env.REPORTS,row,"experiment",id,ref,prefix);
   // The first statement decides ownership at commit time. Index files only while this
   // same attempt is still running, then change its state and enqueue the terminal event.
+  const expiring=new Set(JSON.parse(row.required_tables).filter(t=>t.retention_days===7).map(t=>t.table));
   const [insert] = await db.batch([
     db.prepare(`INSERT INTO published_results(result_ref,researcher_id,owner_kind,owner_id,name,published_at,manifest_key)
       SELECT ?,researcher_id,'experiment',experiment_id,name,strftime('%Y-%m-%dT%H:%M:%fZ','now'),? FROM experiments WHERE ` + currentLease)
@@ -67,7 +68,7 @@ async function publish(c) {
       SELECT ?,r.result_ref,?,?,CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ',r.published_at,'+7 days') END,?
       FROM published_results r JOIN experiments e ON e.experiment_id=r.owner_id
       WHERE r.result_ref=? AND e.experiment_id=? AND e.lease_id=? AND e.lease_node=? AND e.state='running'`)
-      .bind(t.evidence_ref,t.name,t.availability,Number(["factor_samples","execution_events"].includes(t.name) && t.availability==="available"),
+      .bind(t.evidence_ref,t.name,t.availability,Number(expiring.has(t.name) && t.availability==="available"),
         t.availability==="available"?table_files[t.name]:null,ref,id,lease,node)),
     db.prepare(`UPDATE experiments SET state='succeeded',result_ref=?,metrics_json=?,completed_sessions=total_sessions
       WHERE experiment_id=? AND lease_id=? AND lease_node=? AND state='running' AND EXISTS

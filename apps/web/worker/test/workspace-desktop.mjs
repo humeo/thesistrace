@@ -134,6 +134,8 @@ export async function checkPublishedDataDesktop(t,session,version,coverage) {
 export async function checkTrackingDesktop(t,session,id,through){
   const {origin,device}=await desktop(t),page=await device(session);
   await page.goto(origin+"/daily-tracks");await page.getByRole("link",{name:new RegExp(id)}).click();
+  await expect(page.getByText(/No initial holdings|初始空仓/)).toBeVisible();
+  await expect(page.getByRole("status").filter({hasText:through})).toContainText("equity.adjustment_factor");
   for(let i=0;i<2;i++){
     await expect(page.getByRole("link",{name:through,exact:true})).toBeVisible();
     await page.reload();

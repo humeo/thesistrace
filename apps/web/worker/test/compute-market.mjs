@@ -9,14 +9,14 @@ const run = promisify(execFile);
 const root = fileURLToPath(new URL("../../../../", import.meta.url));
 const python = ["run", "--project", "apps/core", "python"];
 
-export async function prepareComputeMarket(t,env,{benchmark=false,rotation=false,revision=null,fieldWatermark=null}={}){
+export async function prepareComputeMarket(t,env,{benchmark=false,rotation=false,revision=null,basisGap=false,fieldWatermark=null}={}){
   const tmp = await mkdtemp(path.join(tmpdir(), "thesistrace-cloud-factor-"));
   t.after(() => rm(tmp,{force:true,recursive:true}));
   const vars = { ...process.env, PYTHONPATH: [path.join(root,"apps/core/src"),path.join(root,"apps/core/tests/acceptance")].join(path.delimiter) };
   const token = randomBytes(32).toString("hex");
   await env.DB.prepare("INSERT INTO compute_nodes VALUES (?,?)").bind("test-node",createHash("sha256").update(token).digest("hex")).run();
   await run("uv",[...python,"apps/core/tests/acceptance/prepare_cloud_momentum.py",tmp,"market-fixture",
-    ...(benchmark?["benchmark"]:[]),...(rotation?["rotation"]:[]),...(revision?[revision]:[])], { cwd:root, env:vars });
+    ...(benchmark?["benchmark"]:[]),...(rotation?["rotation"]:[]),...(revision?[revision]:[]),...(basisGap?["basis-gap"]:[])], { cwd:root, env:vars });
   const input = JSON.parse(await readFile(path.join(tmp,"request.json"),"utf8"));
   const upload=path.join(tmp,"upload");
   const release=JSON.parse(await readFile(path.join(tmp,"release-receipt.json"),"utf8"));
@@ -43,7 +43,8 @@ export async function prepareComputeMarket(t,env,{benchmark=false,rotation=false
   }
   await certifyForward(manifest.data_ref);
   const revised=revision?JSON.parse(await readFile(path.join(tmp,"revision.json"),"utf8")).data_ref:null;
-  return {input,manifest,formulas,token,revised,certifyForward,pollFrom:(origin,nodeToken=token)=>researchPoll(origin,vars,tmp,nodeToken)};
+  const gap=basisGap?JSON.parse(await readFile(path.join(tmp,"basis-gap.json"),"utf8")).data_ref:null;
+  return {input,manifest,formulas,token,revised,gap,certifyForward,pollFrom:(origin,nodeToken=token)=>researchPoll(origin,vars,tmp,nodeToken)};
 }
 
 function researchPoll(origin,vars,tmp,token){

@@ -11,9 +11,6 @@ CREATE TABLE forward_coverage_index (
   data_ref TEXT PRIMARY KEY NOT NULL REFERENCES data_versions(data_ref),index_sha256 TEXT NOT NULL CHECK(length(index_sha256)=64)
 );
 INSERT INTO forward_coverage_index SELECT data_ref,index_sha256 FROM forward_upgrade_0011;
-UPDATE report_evidence SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',
-  (SELECT r.published_at FROM published_results r WHERE r.result_ref=report_evidence.result_ref),'+7 days')
-  WHERE table_name='execution_events' AND availability='available' AND expires_at IS NULL;
 
 CREATE TABLE forward_tests (
   id TEXT PRIMARY KEY NOT NULL,
@@ -27,6 +24,10 @@ CREATE TABLE forward_tests (
   revision INTEGER NOT NULL DEFAULT 0,
   UNIQUE(researcher_id,start_key)
 );
+CREATE TRIGGER release_tracking_slot AFTER UPDATE OF state ON forward_tests
+WHEN NEW.state='stopped' AND OLD.state<>'stopped' BEGIN
+  DELETE FROM tracking_quota_members WHERE researcher_id=NEW.researcher_id AND forward_test_id=NEW.id;
+END;
 CREATE INDEX forward_tests_owner ON forward_tests(researcher_id,registered_at DESC,id);
 CREATE INDEX forward_tests_plan ON forward_tests(researcher_id,plan_ref) WHERE deleted_at IS NULL;
 CREATE TABLE forward_commands (
@@ -47,6 +48,20 @@ CREATE TABLE forward_publications (
   result_ref TEXT NOT NULL UNIQUE REFERENCES published_results(result_ref), from_session TEXT NOT NULL, decision_through TEXT NOT NULL,
   checkpoint_key TEXT NOT NULL, checkpoint_etag TEXT NOT NULL, UNIQUE(track_id,decision_through)
 );
+-- A standalone publication supplies its complete rows. Each live advance contributes
+-- one immutable segment to the series of its tracking account.
+CREATE TABLE tracking_report_segments (
+  seq INTEGER PRIMARY KEY,result_ref TEXT NOT NULL UNIQUE REFERENCES published_results(result_ref),series TEXT NOT NULL,from_session TEXT,through_session TEXT
+);
+CREATE INDEX tracking_series_order ON tracking_report_segments(series,seq);
+INSERT INTO tracking_report_segments(result_ref,series)
+  SELECT result_ref,'report/'||result_ref FROM published_results WHERE owner_kind='forward_test' ORDER BY rowid;
+CREATE TRIGGER index_tracking_result AFTER INSERT ON published_results WHEN NEW.owner_kind='forward_test' BEGIN
+  INSERT INTO tracking_report_segments(result_ref,series) VALUES(NEW.result_ref,'report/'||NEW.result_ref);
+END;
+CREATE TRIGGER link_tracking_advance AFTER INSERT ON forward_publications BEGIN
+  UPDATE tracking_report_segments SET series='track/'||NEW.track_id,from_session=NEW.from_session,through_session=NEW.decision_through WHERE result_ref=NEW.result_ref;
+END;
 CREATE VIEW forward_list_fields AS SELECT researcher_id,id,json_object('state',state,'decision_through',decision_through,
   'data_through',data_through,'result_ref',result_ref,'deleted',deleted_at IS NOT NULL) AS fields FROM forward_tests;
 CREATE TRIGGER add_forward_list_row AFTER INSERT ON forward_tests BEGIN

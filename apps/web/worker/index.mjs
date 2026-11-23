@@ -1,3 +1,4 @@
+import {finishStopping} from "./forward-compute.mjs";
 import {deleteForward,startForward,refreshForward,getForward,listForward,stopForward} from "./forward-tests.mjs";
 import { httpMcp, validatedResult } from "./research-mcp.mjs";
 import { deliverDue } from "./completion-events.mjs";
@@ -164,4 +165,5 @@ app.onError((err, c) => {
 export default {fetch:app.fetch,scheduled:(_controller,env,context)=>{
   context.waitUntil(deliverDue(env));
   context.waitUntil(purgeExpiredSamples(env));
+  context.waitUntil(finishStopping(env.DB));
 }};

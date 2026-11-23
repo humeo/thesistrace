@@ -15,8 +15,8 @@ test("MCP and REST recover the same offline experiment in both directions", asyn
   assert.equal((await remote(reader, "run_experiment", input)).error.code, "FORBIDDEN");
   assert.equal((await readUsage()).reserved, 0);
   const tools = (await execute.listTools()).tools;
-  assert.deepEqual(tools.map(t => t.name), ["run_experiment"]);
-  assert.ok(tools[0].inputSchema.$defs.RunExperimentInput);
+  assert.deepEqual(tools.map(t=>t.name).sort(),["run_experiment","submit_research_batch"]);
+  assert.ok(tools.find(t=>t.name==="run_experiment").inputSchema.$defs.RunExperimentInput);
   const receipt = await remote(execute, "run_experiment", input);
   assert.ok(receipt.experiment_id, JSON.stringify(receipt));
   assert.equal(receipt.replayed, false);

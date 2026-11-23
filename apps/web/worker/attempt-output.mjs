@@ -26,11 +26,13 @@ export async function verifyOutput(bucket,row,ownerKind,id,ref,prefix){
   if((row.kind==="factor_evaluation" && !declared.has("factor_samples")) || [...needed].some(name=>!available.has(name)) ||
     [table_files,files].some(map=>Array.isArray(map) || Object.keys(map).length!==available.size || Object.keys(map).some(name=>!available.has(name))))
     throw missingFile("The report does not index exactly the required tables");
+  let account=null;
   if(row.kind==="strategy_backtest"){
     if(account_file?.key!==prefix+"account.json" || manifest.account_snapshot?.account_ref!=="account."+ref)throw missingFile();
     const stored=await bucket.get(account_file.key,{onlyIf:{etagMatches:account_file.etag}});
     if(!stored || stored.etag!==account_file.etag || stored.size!==account_file.bytes || typeof stored.json!=="function")throw missingFile();
     const snapshot=await stored.json().catch(()=>null);
+    account=snapshot;
     if(snapshot?.data_ref!==row.data_ref || !Array.isArray(snapshot.positions) || !snapshot.account ||
       await contentHash(snapshot.account)!==await contentHash(manifest.account_snapshot))
       throw missingFile("The settled account does not match the published report");
@@ -50,5 +52,5 @@ export async function verifyOutput(bucket,row,ownerKind,id,ref,prefix){
       ...(v.horizon_sessions !== undefined && { horizon_sessions: v.horizon_sessions }) },
     unit: v.unit, value: v.value, reason: v.reason,
   }));
-  return {key,manifest,metrics,table_files,checkpoint};
+  return {key,manifest,metrics,table_files,checkpoint,account};
 }

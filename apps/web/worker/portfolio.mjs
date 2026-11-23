@@ -58,7 +58,7 @@ async function sourceAccount(env,owner,accountRef,useScope){
   return {...account_file,account_ref:accountRef,as_of:manifest.last_valued_at,data_ref:manifest.data_ref};
 }
 
-async function checkHandover(env,source,period){
+async function checkHandover(env,source,period,continuing=false){
   const unavailable=()=>new ResearchError("TEMPORARILY_UNAVAILABLE","Source settlement evidence is unavailable");
   const body=await env.REPORTS.get(source.key,{onlyIf:{etagMatches:source.etag}});
   if(!body || !("json" in body))throw unavailable();
@@ -80,10 +80,11 @@ async function checkHandover(env,source,period){
   }
   let prior;
   return async manifest=>{
+    if(continuing && (!held.length || manifest.generation_sha256===original.generation_sha256))return;
     const current=await read(manifest.generation_sha256);
-    if(current.index.gaps_before.some(d=>d>=period.decision_from && d<=period.observe_through.slice(0,10)))
+    if(!continuing && current.index.gaps_before.some(d=>d>=period.decision_from && d<=period.observe_through.slice(0,10)))
       throw new SnapshotCoverageError("Missing exchange sessions during handover","/run/data_ref");
-    for(const asset of held)if(!current.valued.has(asset))
+    for(const asset of held)if(!continuing && !current.valued.has(asset))
       throw new SnapshotCoverageError("Missing baseline close for "+asset,"/run/initial_state/account_ref");
     if(!held.length || manifest.generation_sha256===original.generation_sha256)return;
     prior??=await read(original.generation_sha256);
@@ -95,6 +96,18 @@ async function checkHandover(env,source,period){
         throw new SnapshotCoverageError("Missing common settlement basis for "+asset,"/run/initial_state/account_ref");
     }
   };
+}
+
+export async function trackingBasisGap(env,track,manifest){
+  if(!track.result_ref)return null;
+  // The admitted manual refresh already owns the account. This internal read returns no account to its caller.
+  const account=await sourceAccount(env,track.researcher_id,"account."+track.result_ref,()=>{});
+  const verify=await checkHandover(env,account,null,true);
+  try{await verify(manifest);return null;}catch(error){
+    if(!(error instanceof SnapshotCoverageError))throw error;
+    return {code:"INPUT_NOT_READY",message:error.message,retryable:true,
+      missing_input:{session:track.decision_through,catalog_id:"equity.adjustment_factor"}};
+  }
 }
 
 const signalPath=(policy,name)=>path+"/policy/"+(policy.kind==="top_k_equal_weight"?"score":"signals/"+name);

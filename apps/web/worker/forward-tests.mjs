@@ -1,3 +1,4 @@
+import {trackingBasisGap} from "./portfolio.mjs";
 import {validateInput,validateOwnerCommand} from "./contract.mjs";
 import {contentHash} from "./experiment-intent.mjs";
 import {requireScopes} from "./experiments.mjs";
@@ -90,20 +91,26 @@ export async function refreshForward(env,actor,raw){
     const quotaRows=await db.prepare(`SELECT q.forward_test_id,q.selected,plan_tier,`+quotaLimit+` AS limit_count FROM tracking_quota_members q
       JOIN researchers ON researchers.id=q.researcher_id WHERE q.researcher_id=? ORDER BY q.forward_test_id`).bind(...limits,row.researcher_id).all();
     const members=quotaRows.results,limit=members[0]?.limit_count??0;
-    const eligible=members.map(q=>q.forward_test_id),selection=command.selected_ids,writes=[];
+    const eligible=members.map(q=>q.forward_test_id),selected=members.filter(q=>q.selected).map(q=>q.forward_test_id),writes=[];
+    const over=selected.length>limit;
+    let selection=command.selected_ids;
+    if(!selection && over){
+      const err=new ResearchError("SELECTION_REQUIRED","Select the strategies to keep tracking");
+      err.body.error.selection={max_active:limit,eligible_ids:selected};
+      throw err;
+    }
+    if(!selection && !selected.includes(row.id))selection=[...selected,row.id];
     const roster={guard:`(SELECT plan_tier FROM researchers WHERE id=?)=? AND
       (SELECT json_group_array(json_array(forward_test_id,selected)) FROM
         (SELECT forward_test_id,selected FROM tracking_quota_members WHERE researcher_id=? ORDER BY forward_test_id))=?`,
       guardArgs:[row.researcher_id,members[0]?.plan_tier??"",row.researcher_id,JSON.stringify(members.map(q=>[q.forward_test_id,q.selected]))]};
     if(selection){
-      if(!selection.includes(row.id) || selection.length>limit || selection.some(id=>!eligible.includes(id)))
+      if(!selection.includes(row.id) || new Set(selection).size!==selection.length || selection.length>limit ||
+        selection.some(id=>!eligible.includes(id)) || (over && (selection.length!==limit || selection.some(id=>!selected.includes(id)))) ||
+        (!over && selected.some(id=>!selection.includes(id))))
         throw new ResearchError("INVALID_INPUT","Choose active strategies within the current limit","/selected_ids");
       writes.push(db.prepare("UPDATE tracking_quota_members SET selected=forward_test_id IN (SELECT value FROM json_each(?)) WHERE researcher_id=? AND "+changedBy)
         .bind(JSON.stringify(selection),row.researcher_id,nonce));
-    }else if(members.filter(q=>q.selected).length>limit || !members.find(q=>q.forward_test_id===row.id)?.selected){
-      const err=new ResearchError("SELECTION_REQUIRED","Select the strategies to keep tracking");
-      err.body.error.selection={max_active:limit,eligible_ids:eligible};
-      throw err;
     }
     const previous=JSON.parse(row.last_advance);
     const summary=(outcome,target=null,reason=null)=>({state:reason?"blocked":"active",outcome,target,reason,decision_through:row.decision_through});
@@ -111,8 +118,12 @@ export async function refreshForward(env,actor,raw){
     const frozen=JSON.parse(row.frozen_json);
     const {row:version,manifest}=await catalogVersion(env,existing?JSON.parse(existing.target_json).data_ref:undefined,frozen.plan.catalog_ref);
     const now=new Date(),stamp=now.toISOString();
-    const {target,reason,through}=existing?{target:JSON.parse(existing.target_json),reason:JSON.parse(existing.after_target_gap),through:row.data_through}:
+    let {target,reason,through}=existing?{target:JSON.parse(existing.target_json),reason:JSON.parse(existing.after_target_gap),through:row.data_through}:
       readyInterval(row,frozen,manifest,await trackingCalendar(env,manifest),now);
+    if(!existing && target && row.result_ref){
+      const gap=await trackingBasisGap(env,row,manifest);
+      if(gap){target=null;reason=gap;}
+    }
     const state=target || !reason?"active":"blocked";
     const next=target?{state:"queued",target,updated_at:stamp}:previous;
     if(target){
@@ -145,7 +156,6 @@ export async function stopForward(env,actor,raw){
       db.prepare("UPDATE forward_tests SET state=?,stop_cutoff=?,last_advance=?,blocked_reason=NULL WHERE id=? AND "+changedBy)
         .bind(state,cutoff,stopped?JSON.stringify(stopped):null,row.id,nonce),
       db.prepare("UPDATE forward_advances SET state='cancelled' WHERE track_id=? AND state IN ('queued','blocked') AND "+changedBy).bind(row.id,nonce),
-      db.prepare("DELETE FROM tracking_quota_members WHERE researcher_id=? AND forward_test_id=? AND "+changedBy).bind(row.researcher_id,row.id,nonce),
     ]};
   });
 }
