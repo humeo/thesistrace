@@ -30,6 +30,7 @@
     "check:live-tushare": "node tooling/config/cli.mjs run uv run --project apps/core python apps/core/tools/check_live_tushare.py",
     "test:browser": "pnpm --dir apps/web test:browser",
     "prod": "node tooling/dev/runtime.mjs production",
+    "qualification": "node tooling/dev/runtime.mjs qualification",
     "dev:status": "node tooling/dev/runtime.mjs development status",
     "config:template": "node tooling/config/cli.mjs template",
     "test:image:qualification": "./tooling/test/cli.mjs image-qualification && pnpm --dir apps/auth test:image-smoke && pnpm --dir apps/agent test:image-smoke && pnpm test:caddy-image-smoke"

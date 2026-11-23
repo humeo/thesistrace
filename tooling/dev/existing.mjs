@@ -2,7 +2,7 @@ import { run } from '../process.mjs';
 import { fail } from '../config/configuration.mjs';
 
 export async function existing(project, action, services = []) {
-  if (!['thesistrace-dev', 'thesistrace-compute'].includes(project)) fail('RUNTIME_PROJECT_INVALID');
+  if (!['thesistrace-dev', 'thesistrace-compute', 'thesistrace-qualification-compute'].includes(project)) fail('RUNTIME_PROJECT_INVALID');
   if (services.some(name => !/^[a-z][a-z0-9-]*$/.test(name))) fail('RUNTIME_SERVICE_INVALID');
   const filter = ['--filter', `label=com.docker.compose.project=${project}`];
   if (action === 'status') { await run('docker', ['ps', '--all', ...filter]); return; }

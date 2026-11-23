@@ -8,10 +8,10 @@ try {
     if (!args.length) fail('CONFIG_USAGE_INVALID');
     await run(args[0], args.slice(1), { env: loadConfiguration() });
   } else if (action === 'init') {
-    if (extra.length && (extra.length !== 1 || extra[0] !== '--production')) fail('CONFIG_USAGE_INVALID');
-    const mode = extra.length ? 'production' : 'development';
+    if (extra.length && (extra.length !== 1 || !['--production','--qualification'].includes(extra[0]))) fail('CONFIG_USAGE_INVALID');
+    const mode = extra.length ? extra[0].slice(2) : 'development';
     initialize(configurationFile(mode), mode);
-    console.log(`Created private configuration. Fill deployment inputs and external credentials, then run ${mode === 'production' ? 'pnpm prod validate' : 'pnpm config:check'}.`);
+    console.log(`Created private configuration. Fill deployment inputs and external credentials, then run ${mode === 'development' ? 'pnpm config:check' : mode === 'qualification' ? 'pnpm qualification validate' : 'pnpm prod validate'}.`);
   } else if (extra.length) fail('CONFIG_USAGE_INVALID');
   else if (action === 'check') loadConfiguration();
   else if (action === 'template') writeFileSync(`${root}/.env.example`, template());

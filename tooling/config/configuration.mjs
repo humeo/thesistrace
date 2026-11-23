@@ -10,23 +10,23 @@ import { nodeTokenNames, productionFields, validateProduction } from './producti
 export const root = resolve(import.meta.dirname, '../..');
 export function configurationFile(mode = 'development', env = process.env) {
   const chosen = env.THESISTRACE_ENV_FILE;
-  if (mode === 'production' && (!chosen || !isAbsolute(chosen))) fail('PRODUCTION_ENV_FILE_PATH_INVALID');
+  if (mode !== 'development' && (!chosen || !isAbsolute(chosen))) fail('PRODUCTION_ENV_FILE_PATH_INVALID');
   return resolve(chosen ?? resolve(root, '.env'));
 }
 export function readConfiguration(file, mode = 'development') {
   let metadata;
   try { metadata = lstatSync(file); } catch { fail('CONFIG_FILE_MISSING_RUN_CONFIG_INIT'); }
   if (!metadata.isFile() || metadata.isSymbolicLink()) fail('CONFIG_FILE_PERMISSIONS_INVALID');
-  if ((metadata.mode & 0o777) !== 0o600 || (mode === 'production' && metadata.uid !== 0)) {
-    fail(mode === 'production' ? 'PRODUCTION_ENV_FILE_PERMISSIONS_INVALID' : 'CONFIG_FILE_PERMISSIONS_INVALID');
+  if ((metadata.mode & 0o777) !== 0o600 || (mode !== 'development' && metadata.uid !== 0)) {
+    fail(mode !== 'development' ? 'PRODUCTION_ENV_FILE_PERMISSIONS_INVALID' : 'CONFIG_FILE_PERMISSIONS_INVALID');
   }
-  if (mode === 'production') {
+  if (mode !== 'development') {
     const path = relative(realpathSync(root), realpathSync(file));
     if (!path.startsWith(`..${sep}`) && !isAbsolute(path)) fail('PRODUCTION_ENV_FILE_PATH_INVALID');
   }
   let source;
   try { source = readFileSync(file, 'utf8'); } catch { fail('CONFIG_FILE_READ_FAILED'); }
-  const schema = mode === 'production' ? productionFields : fields;
+  const schema = mode !== 'development' ? productionFields : fields;
   const seen = new Set();
   for (const line of source.split('\n')) {
     if (!line.trim() || line.trimStart().startsWith('#')) continue;
@@ -53,9 +53,8 @@ function validateFields(values, mode) {
     }
     if (name.endsWith('_PORT') && (Number(value) < 1 || Number(value) > 65535)) fail('CONFIG_PORT_INVALID', name);
   }
-  const token = values.THESISTRACE_TUSHARE_TOKEN;
   if (Number(values.THESISTRACE_RESEARCH_WORKER_MAX_CHUNK_SESSIONS) < 1) fail('CONFIG_WORKER_CAPACITY_INVALID', 'THESISTRACE_RESEARCH_WORKER_MAX_CHUNK_SESSIONS');
-  if (token.length < 8 || token.length > 512 || /\s/.test(token) || /^(test-|development-|placeholder|changeme$|dummy$|example$|tushare-test-token$|<.*>$)/i.test(token)) fail('CONFIG_CREDENTIAL_INVALID', 'THESISTRACE_TUSHARE_TOKEN');
+
   for (const role of ['RESEARCH', 'BATCH_RESEARCH', 'TRACKING']) {
     const prefix = `THESISTRACE_${role}_WORKER_`;
     const cpu = Number(values[prefix + 'CPU_COUNT']); const mem = Number(values[prefix + 'MEMORY_BYTES']);
@@ -103,8 +102,11 @@ export function loadConfiguration({ file = configurationFile(), mode = 'developm
   const environment = { ...ambient };
   // Service-local and Compose controls must not replace selected deployment inputs.
   for (const name of Object.keys(environment)) if (/^(THESISTRACE_|COMPOSE_|BETTER_AUTH_|RESEND_|CREEM_|OPENAI_BASE_URL$)/.test(name)) delete environment[name];
-  if (mode === 'production') {
-    validateProduction(values);
+  const token = values.THESISTRACE_TUSHARE_TOKEN;
+  if (!token) fail('CONFIG_VALUE_MISSING', 'THESISTRACE_TUSHARE_TOKEN');
+  if (token.length < 8 || token.length > 512 || /\s/.test(token) || /^(test-|development-|placeholder|changeme$|dummy$|example$|tushare-test-token$|<.*>$)/i.test(token)) fail('CONFIG_CREDENTIAL_INVALID', 'THESISTRACE_TUSHARE_TOKEN');
+  if (mode !== 'development') {
+    validateProduction(values, mode);
     return { ...environment, ...values };
   }
   validateFields(values, mode);
@@ -122,10 +124,15 @@ export function template(generated = {}, schema = fields) {
   return lines.join('\n') + '\n';
 }
 export function initialize(file, mode = 'development') {
-  if (!['development', 'production'].includes(mode)) fail('CONFIG_USAGE_INVALID');
-  if (mode === 'production') {
+  if (!['development', 'production', 'qualification'].includes(mode)) fail('CONFIG_USAGE_INVALID');
+  if (mode !== 'development') {
     const tokens = Object.fromEntries(nodeTokenNames.map(name => [name, randomBytes(32).toString('hex')]));
-    writePrivateTemplate(file, template(tokens, productionFields));
+    const overrides = mode === 'qualification' ? {
+      THESISTRACE_ENVIRONMENT: mode,
+      THESISTRACE_INTERNAL_API_ORIGIN: 'https://qualification.thesistrace.com',
+      THESISTRACE_S3_BUCKET: 'thesistrace-qualification-research',
+    } : {};
+    writePrivateTemplate(file, template({ ...tokens, ...overrides }, productionFields));
     return;
   }
   const generated = {};

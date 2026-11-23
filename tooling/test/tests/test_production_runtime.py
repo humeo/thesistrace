@@ -89,10 +89,7 @@ def test_production_runtime_rejects_non_root_or_non_0600_environment(
 
     assert completed.returncode == 2
     assert completed.stdout == ""
-    assert (
-        json.loads(completed.stderr)["code"]
-        == "PRODUCTION_ENV_FILE_PERMISSIONS_INVALID"
-    )
+    assert json.loads(completed.stderr)["code"] == "PRODUCTION_ENV_FILE_PERMISSIONS_INVALID"
 
 
 @pytest.mark.parametrize(
@@ -110,6 +107,7 @@ def test_production_runtime_rejects_non_root_or_non_0600_environment(
             "THESISTRACE_S3_ENDPOINT_URL=https://user:pass@bucket.example",
             "PRODUCTION_ORIGIN_INVALID",
         ),
+        ("THESISTRACE_TUSHARE_TOKEN=placeholder", "CONFIG_CREDENTIAL_INVALID"),
         (
             "THESISTRACE_DATA_NODE_TOKEN=short-test-token",
             "PRODUCTION_NODE_IDENTITIES_INVALID",
@@ -173,9 +171,7 @@ def test_production_runtime_rejects_relative_in_repository_and_duplicate_files(
     assert "PRODUCTION_ENV_FILE_PATH_INVALID" in repository.stderr
 
     duplicated = tmp_path / "duplicate.env"
-    duplicated.write_text(
-        VALID_ENVIRONMENT + "THESISTRACE_S3_ACCESS_KEY_ID=duplicate_fixture\n"
-    )
+    duplicated.write_text(VALID_ENVIRONMENT + "THESISTRACE_S3_ACCESS_KEY_ID=duplicate_fixture\n")
     duplicated.chmod(0o600)
     duplicate = _run(tmp_path, duplicated, "up", stat_result="0:600")
     assert duplicate.returncode == 2
@@ -198,15 +194,12 @@ def test_node_registration_is_private_repeatable_and_rejects_implicit_rotation(
     ):
         assert values[key] not in result.stdout
     with sqlite3.connect(":memory:") as db:
-        migration = next(
-            (ROOT / "apps/web/migrations").glob("*compute_lease*.sql")
-        ).read_text()
+        migration = next((ROOT / "apps/web/migrations").glob("*compute_lease*.sql")).read_text()
         db.execute(migration.split(";", 1)[0])
+        db.execute((ROOT / "apps/web/migrations/0015_compute_node_roles.sql").read_text())
         db.execute(result.stdout)
         db.execute(result.stdout)
-        expected = hashlib.sha256(
-            values["THESISTRACE_RESEARCH_NODE_A_TOKEN"].encode()
-        ).hexdigest()
+        expected = hashlib.sha256(values["THESISTRACE_RESEARCH_NODE_A_TOKEN"].encode()).hexdigest()
         assert db.execute(
             "SELECT token_sha256 FROM compute_nodes WHERE node_id='research-a'"
         ).fetchone() == (expected,)
@@ -219,7 +212,28 @@ def test_node_registration_is_private_repeatable_and_rejects_implicit_rotation(
         original = db.execute("SELECT * FROM compute_nodes ORDER BY node_id").fetchall()
         with pytest.raises(sqlite3.IntegrityError):
             db.execute(changed.stdout)
-        assert (
-            db.execute("SELECT * FROM compute_nodes ORDER BY node_id").fetchall()
-            == original
-        )
+        assert db.execute("SELECT * FROM compute_nodes ORDER BY node_id").fetchall() == original
+
+
+def test_qualification_compute_checks_the_environment_before_starting(tmp_path: Path) -> None:
+    config = tmp_path / "qualification.env"
+    config.write_text(
+        VALID_ENVIRONMENT.replace("ENVIRONMENT=production", "ENVIRONMENT=qualification")
+    )
+    config.chmod(0o600)
+    log = tmp_path / "docker.log"
+    command = ["node", ROOT / "tooling/dev/runtime.mjs", "qualification", "up"]
+    result = _run(tmp_path, config, "up", stat_result="0:600", command=command, command_log=log)
+    assert result.returncode == 2 and "QUALIFICATION_BINDINGS_INVALID" in result.stderr
+    assert not log.exists()
+    config.write_text(
+        config.read_text()
+        .replace("gateway.example.test", "qualification.thesistrace.com")
+        .replace("BUCKET=thesistrace-research", "BUCKET=thesistrace-qualification-research")
+    )
+    result = _run(tmp_path, config, "up", stat_result="0:600", command=command, command_log=log)
+    assert result.returncode == 0, result.stderr
+    assert all(
+        "--project-name thesistrace-qualification-compute " in line
+        for line in log.read_text().splitlines()
+    )

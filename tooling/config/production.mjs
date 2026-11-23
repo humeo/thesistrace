@@ -23,11 +23,11 @@ const defaults = {
 export const productionFields = Object.fromEntries(Object.entries(defaults).map(([name, value]) =>
   [name, { section: 'Contabo compute', default: value, required: true }]));
 
-export function validateProduction(values) {
+export function validateProduction(values, mode) {
   for (const name of Object.keys(productionFields)) {
     if (!values[name]) fail('CONFIG_VALUE_MISSING', name);
   }
-  if (values.THESISTRACE_ENVIRONMENT !== 'production') fail('CONFIG_ENVIRONMENT_INVALID', 'THESISTRACE_ENVIRONMENT');
+  if (values.THESISTRACE_ENVIRONMENT !== mode) fail('CONFIG_ENVIRONMENT_INVALID', 'THESISTRACE_ENVIRONMENT');
   if (!/(?:@sha256:[a-f0-9]{64}|:[a-f0-9]{7,40})$/.test(values.THESISTRACE_COMPUTE_IMAGE)) {
     fail('PRODUCTION_IMAGE_REVISION_REQUIRED', 'THESISTRACE_COMPUTE_IMAGE');
   }
@@ -36,6 +36,8 @@ export function validateProduction(values) {
     try { url = new URL(values[name]); } catch { fail('PRODUCTION_ORIGIN_INVALID', name); }
     if (url.protocol !== 'https:' || values[name] !== url.origin) fail('PRODUCTION_ORIGIN_INVALID', name);
   }
+  if (mode === 'qualification' && (values.THESISTRACE_INTERNAL_API_ORIGIN !== 'https://qualification.thesistrace.com' ||
+      values.THESISTRACE_S3_BUCKET !== 'thesistrace-qualification-research')) fail('QUALIFICATION_BINDINGS_INVALID');
   const tokens = nodeTokenNames.map(name => values[name]);
   if (tokens.some(token => !/^[A-Za-z0-9._~-]{32,256}$/.test(token)) || new Set(tokens).size !== tokens.length) {
     fail('PRODUCTION_NODE_IDENTITIES_INVALID', ...nodeTokenNames);
@@ -47,9 +49,10 @@ export function validateProduction(values) {
 export function nodeRegistrationSql(values) {
   const rows = Object.entries(computeIdentities).map(([id, envName]) => {
     const hash = createHash('sha256').update(values[envName]).digest('hex');
-    return "('" + id + "','" + hash + "')";
+    const role = id === 'dataset' ? 'dataset' : 'research';
+    return "('" + id + "','" + hash + "','" + role + "')";
   });
-  return 'INSERT INTO compute_nodes(node_id,token_sha256) VALUES\n' + rows.join(',\n') +
+  return 'INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES\n' + rows.join(',\n') +
     '\nON CONFLICT(node_id) DO UPDATE SET token_sha256=' +
-    'CASE WHEN compute_nodes.token_sha256=excluded.token_sha256 THEN excluded.token_sha256 ELSE NULL END;\n';
+    'CASE WHEN compute_nodes.token_sha256=excluded.token_sha256 AND (compute_nodes.role IS NULL OR compute_nodes.role=excluded.role) THEN excluded.token_sha256 ELSE NULL END, role=excluded.role;\n';
 }
