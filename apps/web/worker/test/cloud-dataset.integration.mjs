@@ -7,7 +7,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { promisify } from "node:util";
+import {unstable_splitSqlQuery} from "wrangler";
 import { nodeBridge } from "./cloud-node-bridge.mjs";
+import gateway from "../index.mjs";
+import schema from "../../../core/src/thesistrace/research-api.schema.json" with {type:"json"};
 import { workspaceClient } from "./workspace-client.mjs";
 
 const run=promisify(execFile);
@@ -15,7 +18,7 @@ const root=fileURLToPath(new URL("../../../../",import.meta.url));
 const fixtures=path.join(root,"tests/fixtures");
 
 test("operator publishes a recorded dataset, loses a source, then retries from a cold Contabo node",async t=>{
-  const {env,rest,restFor,subject}=await workspaceClient(t);
+  const {env,rest,restFor,subject,clientFor}=await workspaceClient(t);
   env.WORKOS_OPERATOR_ORGANIZATION_ID="org_operations";
   const operator=await restFor(subject,{org_id:"org_operations",permissions:["data:manage"]});
   const token=crypto.randomUUID();
@@ -29,15 +32,30 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
     assert.equal(response.status,200,await response.clone().text());
     return response.json();
   };
+  function python(cache,args) {
+    const machine={
+      AWS_EC2_METADATA_DISABLED:"true",THESISTRACE_INTERNAL_API_ORIGIN:origin,
+      THESISTRACE_COMPUTE_TOKEN:token,THESISTRACE_DATA_MOUNT:path.join(dir,cache),
+      THESISTRACE_S3_ENDPOINT_URL:origin,THESISTRACE_S3_BUCKET:"test-bucket",THESISTRACE_S3_REGION:"auto",
+      THESISTRACE_S3_ACCESS_KEY_ID:"fixture",THESISTRACE_S3_SECRET_ACCESS_KEY:"not-an-external-key"};
+    const image=process.env.THESISTRACE_TEST_COMPUTE_IMAGE;
+    if(!image) return run("uv",["run","--project","apps/core","python","-m",...args],{
+      cwd:root,env:{...process.env,...machine,PYTHONPATH:path.join(root,"apps/core/src")}});
+    const host=origin.replace("127.0.0.1","host.docker.internal");
+    const bindings={...machine,THESISTRACE_INTERNAL_API_ORIGIN:host,THESISTRACE_S3_ENDPOINT_URL:host,
+      THESISTRACE_DATA_MOUNT:"/case/"+cache};
+    const paths=args.slice(1).map(arg=>arg.replace(fixtures,"/fixtures").replace(dir,"/case"));
+    const binary=args[0]==="thesistrace.entrypoints.data_operator" ? ["thesistrace-data-operator"] :
+      args[0]==="thesistrace.entrypoints.worker" ? ["thesistrace-core-worker"] : ["python","-m",args[0]];
+    return run("docker",["run","--rm","--cpus=2","--memory=2g","-v",dir+":/case","-v",fixtures+":/fixtures:ro",
+      ...Object.keys(bindings).flatMap(key=>["--env",key]),image,...binary,...paths],{cwd:root,env:{...process.env,...bindings}});
+  }
   async function collect(cache,replay) {
-    const {stdout}=await run("uv",["run","--project","apps/core","python","-m","thesistrace.entrypoints.data_operator","worker","--once",
-      "--replay",replay,"--capability-report",path.join(fixtures,"tushare-financial-capability.json")],{
-      cwd:root,env:{...process.env,PYTHONPATH:path.join(root,"apps/core/src"),AWS_EC2_METADATA_DISABLED:"true",
-        THESISTRACE_INTERNAL_API_ORIGIN:origin,THESISTRACE_COMPUTE_TOKEN:token,THESISTRACE_DATA_MOUNT:path.join(dir,cache),
-        THESISTRACE_S3_ENDPOINT_URL:origin,THESISTRACE_S3_BUCKET:"test-bucket",THESISTRACE_S3_REGION:"auto",
-        THESISTRACE_S3_ACCESS_KEY_ID:"fixture",THESISTRACE_S3_SECRET_ACCESS_KEY:"not-an-external-key"}});
+    const {stdout}=await python(cache,["thesistrace.entrypoints.data_operator","worker","--once","--replay",replay,
+      "--capability-report",path.join(fixtures,"tushare-financial-capability.json")]);
     return JSON.parse(stdout);
   }
+  const compute=cache=>python(cache,["thesistrace.entrypoints.worker","--role","research","--once"]);
   const bootstrap=JSON.parse(await readFile(path.join(fixtures,"tushare-financial-product-replay.json")));
   const updatePath=path.join(fixtures,"tushare-financial-dataset-refresh-replay.json");
   const update=JSON.parse(await readFile(updatePath));
@@ -51,6 +69,33 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
   assert.ok(v1);
   const head=async()=>(await (await rest("/api/data")).json()).data_ref;
   assert.equal(await head(),v1);
+  // Pre-0006 published heads have no dataset-refresh receipt. Certify the original files, then attach the proof twice.
+  await env.DB.prepare("DELETE FROM dataset_inventories WHERE data_ref=?").bind(v1).run();
+  const upgrade=path.join(dir,"certify.sql");
+  await python("node-a",["thesistrace.migrations.cloud_dataset_inventory","--data-ref",v1,"--manifest-key","data/versions/"+v1+".json","--output-sql",upgrade]);
+  const sql=await readFile(upgrade,"utf8");
+  await env.DB.batch(unstable_splitSqlQuery(sql).map(statement=>env.DB.prepare(statement)));
+  await env.DB.batch(unstable_splitSqlQuery(sql).map(statement=>env.DB.prepare(statement)));
+  const catalog=(await (await rest("/api/data")).json()).catalog_ref;
+  const plan=structuredClone(schema["x-tools"].run_experiment["x-examples"][0].arguments.plan);
+  plan.catalog_ref=catalog;
+  plan.task.signal.universe_ref="top300";
+  const experiment={plan,run:{period:{decision_from:"2026-08-05",decision_to:"2026-08-05"},evidence_level:"standard"}};
+  const submit=async command=>{
+    const response=await rest("/api/experiments",{method:"POST",body:JSON.stringify(command)});
+    assert.equal(response.status,202,await response.clone().text());return response.json();
+  };
+  const experimentDetail=async id=>(await rest("/api/experiments/"+id)).json();
+  const read=async ref=>(await rest("/api/results/"+ref)).json();
+  const firstRun=await submit({...experiment,request_id:"first-price-run"});
+  await compute("initial-research-node");
+  const original=await experimentDetail(firstRun.experiment_id);
+  assert.equal(original.state,"succeeded",JSON.stringify(original));
+  const report=await read(original.result_ref);
+  assert.equal(report.data_ref,v1);
+  const stranded=await submit({...experiment,request_id:"interrupted-research"});
+  const claim=await gateway.fetch(new Request("https://product.example/internal/compute/claim",{method:"POST",headers:{Authorization:"Bearer "+token}}),env);
+  assert.equal((await claim.json()).experiment_id,stranded.experiment_id);
   const next={idempotency_key:"interrupted",as_of:"2026-08-11T10:00:00Z"};
   assert.equal((await post("dataset",next)).status,202);
   const brokenPath=path.join(dir,"failed-source.json");
@@ -69,10 +114,29 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
   assert.equal(final.base_ref,v1);
   assert.notEqual(final.data_ref,v1);
   assert.equal(await head(),final.data_ref);
+  const newCommand={...experiment,request_id:"new-data"};
+  const fresh=await submit(newCommand);
+  const client=await clientFor(subject,"research:read research:execute");
+  const retry=await client.callTool({name:"run_experiment",arguments:newCommand});
+  assert.deepEqual(retry.structuredContent,{...fresh,replayed:true});
+  await env.DB.prepare("UPDATE experiments SET lease_expires=0 WHERE experiment_id=?").bind(stranded.experiment_id).run();
+  await compute("restarted-research");
+  const resumed=await experimentDetail(stranded.experiment_id);
+  assert.equal(resumed.state,"succeeded");
+  assert.equal((await read(resumed.result_ref)).data_ref,v1);
+  await compute("latest-research");
+  const latest=await experimentDetail(fresh.experiment_id);
+  assert.equal(latest.state,"succeeded");
+  assert.equal((await read(latest.result_ref)).data_ref,final.data_ref);
+  assert.deepEqual(await read(original.result_ref),report);
   for(const family of ["financial","industry"]) {
     const res=await operator("/api/operator/data/refreshes/"+family+"?idempotency_key=recovered&observation_through_session=2026-08-11");
     assert.equal(res.status,200);
     assert.equal((await res.json()).status,"succeeded");
   }
   assert.equal((await env.REPORTS.head("data/versions/"+v1+".json"))!==null,true);
+  if(process.env.THESISTRACE_TEST_DESKTOP==="1") {
+    const {checkOperatorDataDesktop}=await import("./workspace-desktop.mjs");
+    await checkOperatorDataDesktop(t,operator);
+  }
 });

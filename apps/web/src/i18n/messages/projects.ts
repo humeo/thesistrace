@@ -1,5 +1,5 @@
 export const projectsEn = {
-  data:"Data",fieldSearch:"Search fields",moreFields:"More fields",fieldUnit:"Unit",fieldKnown:"Available at",
+  cancelUpdate:"Cancel update",moreUpdates:"Older updates",data:"Data",fieldSearch:"Search fields",moreFields:"More fields",fieldUnit:"Unit",fieldKnown:"Available at",
   fieldCoverage:"Observation dates",completeThrough:"Published through",knownGaps:"Known gaps",noGaps:"None",noCoverage:"No published data",noFields:"No matching fields",
   experiment:"Experiment", experimentState:{queued:"Queued",running:"Running",cancelling:"Cancelling",cancelled:"Cancelled",succeeded:"Succeeded",failed:"Failed"},
   period:"Decision period",snapshot:"Data snapshot",universe:"Stock universe",metrics:"Selected metrics",execution:"Execution time",
@@ -14,7 +14,7 @@ export const projectsEn = {
   working:"Preparing a reply…", loading:"Loading…", referenceAction:"Discuss in workspace",
 } as const;
 export const projectsZh = {
-  data:"数据",fieldSearch:"搜索字段",moreFields:"更多字段",fieldUnit:"单位",fieldKnown:"可见时点",
+  cancelUpdate:"取消更新",moreUpdates:"较早的更新",data:"数据",fieldSearch:"搜索字段",moreFields:"更多字段",fieldUnit:"单位",fieldKnown:"可见时点",
   fieldCoverage:"可用区间",completeThrough:"数据已齐至",knownGaps:"已知缺口",noGaps:"无",noCoverage:"暂无已发布数据",noFields:"没有匹配的字段",
   experiment:"实验", experimentState:{queued:"已受理",running:"运行中",cancelling:"取消中",cancelled:"已取消",succeeded:"已成功",failed:"已失败"},
   period:"决策区间",snapshot:"数据快照",universe:"股票池",metrics:"所选指标",execution:"成交时点",

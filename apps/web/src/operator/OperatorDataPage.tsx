@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { dataSnapshotQuery } from "../data/dataResources";
+import { useEffect,useRef,useState } from "react";
+import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { request, RequestFailure } from "../research/workspace-request";
 import { i18n, useTranslation } from "../i18n";
 import { formatNumber } from "../i18n/format";
 import { CalendarDateField } from "../components/layout/CalendarDateField";
@@ -11,9 +11,7 @@ import { Alert, AlertDescription } from "../components/ui/alert";
 import { operatorDataClasses as styles } from "./operatorDataClasses";
 
 import { OperatorConsoleNavigation } from "./OperatorConsoleNavigation";
-import { OperatorDatasetStatus } from "./OperatorDatasetStatus";
 import { OperatorDatasetRefreshDialog } from "./OperatorDatasetRefreshDialog";
-import { useDataRefresh } from "./useDataRefresh";
 import {
   isDatasetRefreshIdempotencyKey,
   type DatasetRefreshOperation,
@@ -30,85 +28,73 @@ const noFieldErrors: DatasetRefreshFieldErrors = {
   idempotencyKey: null,
 };
 
+type RefreshStage = {phase:string; status:string; observation_through_session:string; counts?:Record<string,number>};
+type PublishedOperation = {
+  idempotency_key:string; as_of:string; phase:string|null; status:string; base_ref:string|null;
+  data_ref:string|null; failure_code:string|null; stages:Record<string,RefreshStage>;
+};
+type OperationsPage = {head:{data_ref:string|null}; operations:PublishedOperation[]; next_cursor:string|null};
+
 export function OperatorDataPage() {
-  const { t } = useTranslation("operator");
-  const queryClient = useQueryClient();
-  const [asOf, setAsOf] = useState("");
-  const [notFound, setNotFound] = useState(false);
-  const [fieldErrors, setFieldErrors] = useState(noFieldErrors);
-  const [datasetStatusReloadGeneration, setDatasetStatusReloadGeneration] = useState(0);
-  const asOfInput = useRef<HTMLInputElement | null>(null);
-  const pendingFieldFocus = useRef<keyof DatasetRefreshFieldErrors | null>(null);
-  const trigger = useRef<HTMLButtonElement | null>(null);
-  const wasBusy = useRef(false);
-  const attributedFailure = useRef<unknown>(null);
-  const showNotFound = useCallback(() => setNotFound(true), []);
-  const notifyOperationAccepted = useCallback(
-    () => {
-      void queryClient.invalidateQueries({ queryKey: dataSnapshotQuery.queryKey, refetchType: "none" });
-      setDatasetStatusReloadGeneration((current) => current + 1);
-    },
-    [queryClient],
-  );
-
-  const refresh = useDataRefresh("dataset", { onAccessNotFound: showNotFound, onOperationAccepted: notifyOperationAccepted });
-  const { confirmation, pendingRequest: pendingSubmission, operation, pollError, submissionFailure } = refresh;
-  const submissionError = submissionFailure?.kind === "rejected" && (submissionFailure.code === "conflict"
-    || !isDatasetRefreshIdempotencyKey(submissionFailure.request.idempotencyKey)) ? "rejectedRequest"
-    : submissionFailure?.kind === "stopped" ? "stopped" : null;
-  useEffect(() => {
-    const busy = confirmation !== null || pendingSubmission !== null;
-    if (submissionFailure?.kind === "rejected" && attributedFailure.current !== submissionFailure) {
-      attributedFailure.current = submissionFailure;
-      if (submissionFailure.code === "request-invalid" && isDatasetRefreshIdempotencyKey(submissionFailure.request.idempotencyKey)) {
-        setFieldErrors({ asOf: "selectedAsOfInvalid", idempotencyKey: null });
+  const {t}=useTranslation("operator");
+  const {t:workspace}=useTranslation("projects");
+  const queries=useQueryClient();
+  const trigger=useRef<HTMLButtonElement>(null);
+  const restoreFocus=useRef(false);
+  const [asOf,setAsOf]=useState("");
+  const [confirmation,setConfirmation]=useState<DatasetRefreshRequest|null>(null);
+  const [fieldErrors,setFieldErrors]=useState(noFieldErrors);
+  const [retryKeys]=useState(()=>new Map<string,string>());
+  const history=useInfiniteQuery({
+    queryKey:["operational-data"],
+    initialPageParam:"",
+    queryFn:({pageParam,signal})=>request<OperationsPage>("/api/operator/data/status"+(pageParam?"?"+new URLSearchParams({cursor:pageParam}):""),signal),
+    getNextPageParam:page=>page.next_cursor ?? undefined,
+    refetchInterval:query=>query.state.data?.pages.some(page=>page.operations.some(item=>["accepted","running"].includes(item.status))) ? 5000:false,
+  });
+  const change=useMutation({
+    mutationFn:async({suffix,body}:{suffix:string;body:Record<string,string>})=>{
+      const path="/api/operator/data/refreshes/";
+      try {return await request<PublishedOperation>(path+suffix,undefined,"POST",body);}
+      catch(error){
+        if(error instanceof RequestFailure && error.status<500) throw error;
+        const key=body.new_idempotency_key ?? body.idempotency_key ?? body.source_idempotency_key;
+        const query=new URLSearchParams({idempotency_key:key,as_of:body.as_of ?? body.target});
+        const receipt=await request<PublishedOperation>(path+"dataset?"+query);
+        if(suffix==="cancel" && receipt.status!=="cancelled") throw error;
+        return receipt;
       }
-      pendingFieldFocus.current = "asOf";
+    },
+    onSuccess:async ()=>{
+      restoreFocus.current=confirmation!==null;
+      setConfirmation(null);
+      await Promise.all([queries.invalidateQueries({queryKey:["operational-data"]}),queries.invalidateQueries({queryKey:["data-overview"]})]);
+    },
+  });
+  useEffect(()=>{
+    if(restoreFocus.current && !confirmation && !change.isPending) {
+      restoreFocus.current=false;
+      trigger.current?.focus();
     }
-    if (!busy && pendingFieldFocus.current !== null) {
-      pendingFieldFocus.current = null;
-      asOfInput.current?.focus();
-    } else if (wasBusy.current && !busy) trigger.current?.focus();
-    wasBusy.current = busy;
-  }, [confirmation, fieldErrors, pendingSubmission, submissionFailure]);
-
-  if (notFound) {
-    return (
-      <section aria-label={t("data.common.notFound")} className="page-section state-section">
-        <h1>{t("data.common.notFound")}</h1>
-        <p>{t("data.common.notFoundDescription")}</p>
-      </section>
-    );
-  }
-
-  function reviewRefresh(): void {
-    if (confirmation !== null || pendingSubmission !== null) return;
-    const idempotencyKey = suggestDatasetRefreshKey(new Date());
-    const errors = datasetRefreshFieldErrors(asOf, idempotencyKey);
+  },[confirmation,change.isPending]);
+  function reviewRefresh(){
+    const idempotencyKey=suggestDatasetRefreshKey(new Date());
+    const errors=datasetRefreshFieldErrors(asOf,idempotencyKey);
     setFieldErrors(errors);
-    const invalid = errors.asOf !== null
-      ? "asOf"
-      : errors.idempotencyKey !== null
-        ? "idempotencyKey"
-        : null;
-    if (invalid !== null) {
-      pendingFieldFocus.current = invalid;
-      return;
-    }
-    refresh.review({
-      asOf: datasetRefreshAsOfForDate(asOf),
-      idempotencyKey,
-    });
+    if(!errors.asOf && !errors.idempotencyKey) setConfirmation({asOf:datasetRefreshAsOfForDate(asOf),idempotencyKey});
   }
-
-  return (
-    <>
-      <PageContent><Page role="region" aria-label={t("data.common.pageLabel")} className={`console-workspace ${styles.page}`}>
-        <PageHeader variant="console" title={t("data.common.title")} className="mb-0 max-[768px]:mb-0" />
-
-        <OperatorConsoleNavigation current="data" />
-
-
+  function action(suffix:"retry"|"cancel",operation:PublishedOperation){
+    const body:Record<string,string>={kind:"dataset",target:operation.as_of,source_idempotency_key:operation.idempotency_key};
+    if(suffix==="retry"){
+      if(!retryKeys.has(operation.idempotency_key))retryKeys.set(operation.idempotency_key,suggestDatasetRefreshKey(new Date()));
+      body.new_idempotency_key=retryKeys.get(operation.idempotency_key)!;
+    }
+    change.mutate({suffix,body});
+  }
+  if(history.error instanceof RequestFailure && [401,403].includes(history.error.status))return <p role="status">{t("data.common.notFound")}</p>;
+  return <PageContent><Page role="region" aria-label={t("data.common.pageLabel")} className={styles.page}>
+    <PageHeader variant="console" title={t("data.common.title")}/>
+    <OperatorConsoleNavigation current="data"/>
         <section aria-labelledby="operator-market-refresh-heading" className={styles.section}>
           <header className={styles.sectionHeader}>
             <div>
@@ -133,100 +119,43 @@ export function OperatorDataPage() {
               errorId="operator-market-as-of-error"
               help={t("data.dataset.asOfHelp")}
               helpId="operator-market-as-of-help"
-              disabled={confirmation !== null || pendingSubmission !== null}
-              inputRef={asOfInput}
+              disabled={confirmation !== null || change.isPending}
+
               required
               onChange={(value) => {
                 setAsOf(value);
-                setFieldErrors((current) => ({ ...current, asOf: null }));
+                setFieldErrors(noFieldErrors);
               }}
             />
-            {submissionError === null ? null : (
-              <Alert variant="destructive" role="alert"><AlertDescription>{t(`data.common.${submissionError}`)}</AlertDescription></Alert>
+            {!change.isError ? null : (
+              <Alert variant="destructive" role="alert"><AlertDescription>{t("data.common.unavailable")}</AlertDescription></Alert>
             )}
             <footer>
-              <Button disabled={confirmation !== null || pendingSubmission !== null} ref={trigger} type="submit">{t("data.common.reviewRefresh")}</Button>
+              <Button disabled={confirmation !== null || change.isPending} ref={trigger} type="submit">{t("data.common.reviewRefresh")}</Button>
             </footer>
           </form>
         </section>
 
-        {pendingSubmission === null ? null : (
-          <DatasetRefreshReconciliation
-            onRetry={refresh.retryExact}
-            onStop={refresh.stopChecking}
-            pollError={pollError}
-            request={pendingSubmission}
-          />
-        )}
-        {operation === null ? null : (
-          <DatasetRefreshReceipt operation={operation} pollError={pollError} />
-        )}
 
-        <OperatorDatasetStatus
-          onAccessNotFound={showNotFound}
-          reloadGeneration={datasetStatusReloadGeneration}
-          onActionCompleted={(receipt) => {
-            if (receipt.kind !== "dataset" || receipt.asOf === null) return;
-            refresh.track({ asOf: receipt.asOf, idempotencyKey: receipt.idempotencyKey,
-              kind: "dataset", status: receipt.status, phase: null, completedStages: [],
-              outcome: null, attemptCount: 0, dataThroughSession: null, lastRefreshAt: null,
-              failureCode: null, lastFailureCode: null });
-          }}
-        />
-      </Page></PageContent>
-      {confirmation === null ? null : (
-        <OperatorDatasetRefreshDialog
-          onDismiss={refresh.dismissConfirmation}
-          onSubmit={refresh.confirm}
-          submitting={confirmation.submitting}
-          error={confirmation.error}
-          request={confirmation.request}
-        />
-      )}
-    </>
-  );
-}
-
-function DatasetRefreshReconciliation({
-  onRetry,
-  onStop,
-  pollError,
-  request,
-}: Readonly<{
-  onRetry: () => void;
-  onStop: () => void;
-  pollError: boolean;
-  request: DatasetRefreshRequest;
-}>) {
-  const { t } = useTranslation("operator");
-  return (
-    <section
-      aria-labelledby="operator-market-refresh-reconciliation"
-      className={styles.receipt} data-tone="running"
-    >
-      <header aria-atomic="true" aria-live="polite" role="status">
-        <div>
-          <p className={styles.eyebrow}>{t("data.dataset.latest")}</p>
-          <h2 id="operator-market-refresh-reconciliation">{t("data.common.confirming")}</h2>
-        </div>
-        <Badge variant="secondary">{t("data.common.checking")}</Badge>
-      </header>
-      <p>
-        {t("data.common.pendingDescription")}
-      </p>
-      <dl>
-        <div><dt>{t("data.common.idempotencyKey")}</dt><dd><code>{request.idempotencyKey}</code></dd></div>
-        <div><dt>{t("data.dataset.requestedAsOf")}</dt><dd><time>{request.asOf}</time></dd></div>
-      </dl>
-      {pollError ? (
-        <Alert variant="destructive" role="alert"><AlertDescription>{t("data.common.receiptUnavailable")}</AlertDescription></Alert>
-      ) : null}
-      <footer className={styles.receiptActions}>
-        <Button variant="outline" onClick={onStop} type="button">{t("data.common.stopChecking")}</Button>
-        <Button onClick={onRetry} type="button">{t("data.common.retryExact")}</Button>
-      </footer>
-    </section>
-  );
+    {confirmation && <OperatorDatasetRefreshDialog request={confirmation} submitting={change.isPending}
+      error={change.error} onDismiss={()=>{if(!change.isPending)setConfirmation(null);}}
+      onSubmit={async()=>{try {await change.mutateAsync({suffix:"dataset",body:{as_of:confirmation.asOf,idempotency_key:confirmation.idempotencyKey}});}catch{/* The dialog displays the mutation error. */}}}/>}
+    {history.isError && <Alert variant="destructive"><AlertDescription>{t("data.common.unavailable")} <Button onClick={()=>void history.refetch()}>{workspace("retry")}</Button></AlertDescription></Alert>}
+    {history.data && <section className="space-y-3">
+      <p>{workspace("snapshot")} <code>{history.data.pages[0].head.data_ref ?? "—"}</code></p>
+      {history.data.pages.flatMap(page=>page.operations).map(op=><article key={op.idempotency_key} className={styles.section}>
+        <h2><time>{op.as_of}</time></h2><p><code>{op.idempotency_key}</code> · <span role="status">{op.status}</span></p>
+        {op.data_ref && <p>{workspace("snapshot")} <code>{op.data_ref}</code></p>}
+        {op.failure_code && <p role="alert">{op.failure_code}</p>}
+        {Object.values(op.stages).map(stage=><details key={stage.phase}><summary>{stage.phase} · {stage.status}</summary>
+          <p>{workspace("completeThrough")} {stage.observation_through_session}</p>
+          <dl>{Object.entries(stage.counts ?? {}).map(([name,count])=><div key={name}><dt>{name}</dt><dd>{formatNumber(count)}</dd></div>)}</dl></details>)}
+        {["accepted","running"].includes(op.status) && <Button disabled={change.isPending} onClick={()=>action("cancel",op)}>{workspace("cancelUpdate")}</Button>}
+        {["failed","cancelled"].includes(op.status) && <Button disabled={change.isPending} onClick={()=>action("retry",op)}>{workspace("retry")}</Button>}
+      </article>)}
+      {history.hasNextPage && <Button onClick={()=>void history.fetchNextPage()}>{workspace("moreUpdates")}</Button>}
+    </section>}
+  </Page></PageContent>;
 }
 
 export function DatasetRefreshReceipt({

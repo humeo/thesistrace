@@ -11,6 +11,7 @@ import { useTranslation } from "../i18n";
 import ProjectConversations from "./ProjectConversations";
 import {ExperimentSummary,useExperiment} from "./ExperimentSummary";
 const DataPage=React.lazy(()=>import("./PublishedData").then(({PublishedData})=>({default:PublishedData})));
+const OperatorData=React.lazy(()=>import("../operator/OperatorDataPage").then(({OperatorDataPage})=>({default:OperatorDataPage})));
 
 function Failed({ error, retry }: { error: Error; retry: () => void }) {
   const {t}=useTranslation("projects");
@@ -18,6 +19,7 @@ function Failed({ error, retry }: { error: Error; retry: () => void }) {
     const params = new URLSearchParams(window.location.search);
     if (window.location.pathname === "/workspace") params.set("page","workspace");
     if (window.location.pathname === "/data") params.set("page","data");
+    if (window.location.pathname === "/operator/data") params.set("page","operator-data");
     return <a href={"/auth/login" + (params.size ? "?" + params : "")}>{t("login")}</a>;
   }
   if (error instanceof RequestFailure && [403, 404].includes(error.status)) {
@@ -113,7 +115,8 @@ export default function Workspace() {
       <><header className="flex items-center justify-between"><strong>QAgentis</strong>
         <nav className="flex gap-4 text-sm"><a href="/workspace">{t("space")}</a><a href="/research">{t("records")}</a><a href="/data">{t("data")}</a></nav>
         <form action="/auth/logout" method="post"><Button type="submit" variant="ghost">退出登录</Button></form></header>
-      {window.location.pathname === "/workspace" ? <ProjectConversations /> : window.location.pathname === "/data" ?
+      {window.location.pathname === "/operator/data" ? <React.Suspense fallback={<p role="status">{t("loading")}</p>}><OperatorData/></React.Suspense> :
+      window.location.pathname === "/workspace" ? <ProjectConversations /> : window.location.pathname === "/data" ?
         <React.Suspense fallback={<p role="status">{t("loading")}</p>}><DataPage/></React.Suspense> : report ? <Report resultRef={report} /> :
         experiment ? <ExperimentDetails id={experiment} /> : <Records />}</>}
   </main>;

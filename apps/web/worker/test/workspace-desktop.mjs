@@ -108,3 +108,23 @@ export async function checkWorkspaceDesktop(t, firstDevice, secondDevice, result
   await expect(second.getByText(resultRef,{exact:true})).toBeVisible();
   await expect(second.getByText("0.9973303670745273",{exact:true})).toBeVisible();
 }
+
+export async function checkOperatorDataDesktop(t,operator) {
+  const {origin,device}=await desktop(t);
+  const page=await device(operator);
+  await page.goto(origin+"/operator/data");
+  await page.locator("#operator-market-as-of").fill("2026-08-12");
+  await page.locator("form").filter({has:page.locator("#operator-market-as-of")}).locator("button[type=submit]").click();
+  await page.getByRole("dialog").locator("button[type=submit]").click();
+  const target=page.getByRole("article").filter({hasText:"2026-08-12"});
+  await expect(target).toHaveCount(1);
+  await target.getByRole("button",{name:/Cancel update|取消更新/}).click();
+  await expect(target.getByRole("status")).toHaveText("cancelled");
+  await target.getByRole("button",{name:/Retry|重试/}).click();
+  await expect(target).toHaveCount(2);
+  const published=page.getByRole("article").filter({hasText:"recovered"});
+  await published.getByText("financial · succeeded",{exact:true}).click();
+  await expect(published.getByText("pending_reports",{exact:true})).toBeVisible();
+  if(process.env.THESISTRACE_DATA_EVIDENCE) await page.screenshot({path:process.env.THESISTRACE_DATA_EVIDENCE.replace("published-field","operator-update")});
+  await page.context().close();
+}
