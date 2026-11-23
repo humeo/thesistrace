@@ -25,6 +25,28 @@ export async function previousReceipt(db, owner, requestId, hash, authorizeSourc
   return checkReplay(row, hash, authorizeSources);
 }
 
+export async function ownerUsage(env, subject) {
+  const day = dayFormat.format(new Date());
+  const [research, tracking] = await env.DB.batch([
+    env.DB.prepare(`SELECT u.plan_tier, COUNT(e.experiment_id) FILTER (WHERE e.quota_state='reserved') reserved,
+      COUNT(e.experiment_id) FILTER (WHERE e.quota_state='consumed') actual FROM researchers u
+      LEFT JOIN experiments e ON e.researcher_id=u.id AND e.quota_day=?
+      WHERE u.workos_subject=? GROUP BY u.id`).bind(day, subject),
+    env.DB.prepare(`SELECT q.forward_test_id, q.selected FROM tracking_quota_members q
+      JOIN researchers u ON q.researcher_id=u.id WHERE u.workos_subject=? ORDER BY q.forward_test_id`).bind(subject),
+  ]);
+  const row = research.results[0];
+  if (!row) throw new ResearchError("NOT_FOUND", "Researcher was not found");
+  const plan = quotaPolicy.plans[row.plan_tier];
+  const selected = tracking.results.filter(track => track.selected).map(track => track.forward_test_id);
+  const resets = new Date(Date.parse(day + "T00:00:00+08:00") + 86_400_000).toISOString();
+  return { timezone: quotaPolicy.timezone, resets_at: resets,
+    research: { actual: row.actual, reserved: row.reserved, limit: plan.daily_run_limit,
+      remaining: Math.max(0, plan.daily_run_limit - row.actual - row.reserved) },
+    tracking: { limit: plan.active_daily_track_limit, selected_track_ids: selected,
+      selection_required: selected.length > plan.active_daily_track_limit, retained_count: tracking.results.length } };
+}
+
 // The transaction decides which caller reserved a run. A lost response, concurrent
 // request, or exhausted quota must still leave the original receipt available.
 export async function admitExperiment(db, owner, command, hash, frozen, authorizeSources) {

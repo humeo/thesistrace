@@ -1,9 +1,14 @@
 import { Hono } from "hono";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { applyAuthHeaders, createBrowserAuth, createDelegateVerifier, mountLogin, protectedResource } from "./identity.mjs";
 import { ResearchError } from "./errors.mjs";
+import { toolContract } from "./contract.mjs";
+import { getExperiment, submitExperiment } from "./experiments.mjs";
+import { ownerUsage } from "./experiment-store.mjs";
 import { bootstrap, publishedExperiments, readResult } from "./reports.mjs";
 
 const id = z.string().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._~-]*$/);
@@ -62,6 +67,22 @@ async function authenticate(c, next) {
 app.use("/api/*", authenticate);
 app.use("/mcp", authenticate);
 app.post("/api/researcher/bootstrap", async c => c.json(await bootstrap(c.env, c.get("actor").subject)));
+app.get("/api/billing/usage", async c => c.json(await ownerUsage(c.env, c.get("actor").subject)));
+app.post("/api/experiments", async c => {
+  let input;
+  try { input = await c.req.json(); }
+  catch { throw new ResearchError("INVALID_INPUT", "Expected JSON request body"); }
+  return c.json(await submitExperiment(c.env, c.get("actor"), input), 202);
+});
+app.get("/api/experiments/:id", async c => {
+  const params = c.req.query();
+  if (Object.hasOwn(params, "include_plan")) {
+    if (!["false", "true"].includes(params.include_plan)) throw new ResearchError("INVALID_INPUT", "Expected a Boolean", "/include_plan");
+    params.include_plan = params.include_plan === "true";
+  }
+  if (Object.hasOwn(params, "id")) throw new ResearchError("INVALID_INPUT", "Use the experiment path to select an ID");
+  return c.json(await getExperiment(c.env, c.get("actor"), { ...params, id: c.req.param("id") }));
+});
 app.get("/api/experiments", async c => {
   const page = await publishedExperiments(c.env, c.get("actor"));
   return c.json({ items: page.results.map(row => ({ ...row, state: "succeeded" })), next_cursor: null });
@@ -78,17 +99,32 @@ app.get("/api/results/:ref/tables/:table", async c => {
   })));
 });
 app.post("/mcp", async c => {
-  const server = new McpServer({ name: "thesistrace-research", version: "1.0.0" });
+  const server = new Server({ name: "thesistrace-research", version: "1.0.0" }, { capabilities: { tools: {} } });
   const actor = c.get("actor");
-  if (actor.scopes.has("research:read") || actor.scopes.has("tracking:read")) {
-    server.registerTool("read_result", { description: "读取已发布报告清单或结果表。", inputSchema: resultFields },
-      async args => {
-        let result;
-        try { result = await readResult(c.env, actor, validatedResult(args)); }
-        catch (error) { if (!(error instanceof ResearchError)) throw error; result = error.body; }
-        return { isError: !!result.error, structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
-      });
-  }
+  const commands = new Map([
+    ["get_experiment", { scopes: ["research:read"], execute: getExperiment }],
+    ["run_experiment", { scopes: ["research:execute"], execute: submitExperiment }],
+    ["read_result", { scopes: ["research:read", "tracking:read"],
+      execute: (env, actor, args) => readResult(env, actor, validatedResult(args)) }],
+  ]);
+  const allowed = command => command.scopes.some(scope => actor.scopes.has(scope));
+  server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: [...commands]
+    .filter(([, command]) => allowed(command)).map(([name]) => name === "read_result"
+      ? { name, description: "读取已发布报告清单或结果表。", inputSchema: toJsonSchemaCompat(resultInput) }
+      : toolContract(name).descriptor) }));
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    const command = commands.get(params.name);
+    if (!command) throw new McpError(ErrorCode.InvalidParams, "Unknown tool");
+    let result;
+    try {
+      if (!allowed(command)) throw new ResearchError("FORBIDDEN", "Delegated permission does not cover this operation");
+      result = await command.execute(c.env, actor, params.arguments ?? {});
+    } catch (error) {
+      if (!(error instanceof ResearchError)) throw error;
+      result = error.body;
+    }
+    return { isError: !!result.error, structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
+  });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   try { return await transport.handleRequest(c.req.raw); }
