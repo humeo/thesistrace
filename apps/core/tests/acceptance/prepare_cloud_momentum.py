@@ -9,6 +9,11 @@ from test_momentum_research import momentum_market
 from test_research_plans import momentum
 
 from thesistrace.alpha_language import alpha_language
+from thesistrace.benchmark.snapshot import (
+    BENCHMARK_START_SESSION,
+    BenchmarkLevel,
+    encode_benchmark_snapshot,
+)
 from thesistrace.data.cloud_publication import stage_dataset
 from thesistrace.data.generation_store import MountedGenerationStore
 
@@ -17,8 +22,13 @@ if __name__ == "__main__":
     mount = output / "data"
     mount.mkdir()
     store = MountedGenerationStore(mount)
+    market = momentum_market()
+    if "rotation" in sys.argv[3:]:
+        from test_rebalance_settlement import rotation_market
+
+        market = rotation_market("stage", False)
     generation = store.materialize(
-        momentum_market(),
+        market,
         prepared_at=datetime(2025, 10, 1, tzinfo=UTC),
         source_name="acceptance",
         source_lineage={"scenario": "20-day momentum"},
@@ -29,7 +39,17 @@ if __name__ == "__main__":
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
 
-    receipt = stage_dataset(store, generation.manifest_sha256, None, sys.argv[2], put, lambda: None)
+    benchmark = None
+    if "benchmark" in sys.argv[3:]:
+        sessions = store.open_admission(generation.manifest_sha256).research_calendar
+        levels = [BenchmarkLevel(BENCHMARK_START_SESSION, "100", "100")]
+        levels.extend(BenchmarkLevel(day, "99", str(80 + i)) for i, day in enumerate(sessions))
+        benchmark = encode_benchmark_snapshot(
+            levels, published_at=datetime(2025, 10, 1, tzinfo=UTC)
+        )
+    receipt = stage_dataset(
+        store, generation.manifest_sha256, benchmark, sys.argv[2], put, lambda: None
+    )
     (output / "release-receipt.json").write_text(json.dumps(receipt))
     version = receipt["data_ref"]
     admission = json.loads(
