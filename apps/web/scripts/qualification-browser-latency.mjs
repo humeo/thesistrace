@@ -1,5 +1,5 @@
 import {chromium} from "@playwright/test";
-import {readFileSync} from "node:fs";
+import {readFileSync,writeSync} from "node:fs";
 
 export async function measureBrowserSamples({input,report,first,second,count,origin}) {
   if (location.origin !== origin) throw Error("Wrong workspace origin");
@@ -21,16 +21,23 @@ export async function measureBrowserSamples({input,report,first,second,count,ori
   await checkLoad();
   for (let i=0; i<count; i++) {
     const requestId = crypto.randomUUID();
-    const [submission,read] = await Promise.all([
+    await globalThis.recordQualificationReceipt({event:"submitting",request_id:requestId});
+    const [submission,read] = await Promise.allSettled([
       timed("/api/experiments",{method:"POST",headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({...input,request_id:requestId})},202),
+        body:JSON.stringify({...input,request_id:requestId})},202).then(async response=>{
+          await globalThis.recordQualificationReceipt({event:"accepted",request_id:requestId,experiment_id:response.value.experiment_id});
+          return response;
+        }),
       timed("/api/results/"+report,{},200),
     ]);
-    if (read.value.result_ref !== report || !submission.value.experiment_id || submission.value.request_id !== requestId) {
+    if (submission.status === "rejected") throw submission.reason;
+    if (read.status === "rejected") throw read.reason;
+    const response=submission.value;
+    if (read.value.value.result_ref !== report || !response.value.experiment_id || response.value.request_id !== requestId) {
       throw Error("Unexpected experiment or published report in the response");
     }
     await checkLoad();
-    samples.push({experiment:submission.value.experiment_id,submit_ms:submission.ms,report_ms:read.ms});
+    samples.push({request_id:requestId,experiment:response.value.experiment_id,submit_ms:response.ms,report_ms:read.value.ms});
   }
   function p95(field) {
     const sorted = samples.map(row => row[field]).sort((a,b)=>a-b);
@@ -50,15 +57,18 @@ if (import.meta.main) {
     throw Error("Expected strategy-request.json report_id running_backtest_A running_backtest_B sample_count (1..100)");
   }
   const input = JSON.parse(readFileSync(inputFile, "utf8"));
-  if (input.plan?.task?.kind !== "strategy_backtest" && !input.plan_ref) throw Error("Expected a strategy submission");
+  if (input.plan?.task?.kind !== "strategy_backtest") throw Error("Expected an inline strategy_backtest plan");
   const browser = await chromium.launch({headless:false});
   try {
     const page = await browser.newPage({viewport:{width:1440,height:900}});
     await page.goto(origin + "/auth/login?page=workspace");
     console.error("Sign in to the qualification workspace in the opened browser.");
     await page.waitForURL(url => url.origin === origin && url.pathname === "/workspace", {timeout:300_000});
+    await page.exposeFunction("recordQualificationReceipt", ({event,request_id,experiment_id}) => {
+      writeSync(1,JSON.stringify({event,request_id,experiment_id})+"\n");
+    });
     const evidence = await page.evaluate(measureBrowserSamples,{input,report,first,second,count,origin});
-    console.log(JSON.stringify(evidence));
+    console.log(JSON.stringify({event:"browser_samples",...evidence}));
   } finally {
     await browser.close();
   }

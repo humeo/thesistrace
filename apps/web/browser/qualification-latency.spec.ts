@@ -4,6 +4,9 @@ import {measureBrowserSamples} from "../scripts/qualification-browser-latency.mj
 
 test("the load probe measures accepted submissions and discards a run whose background backtests finish",async ({page})=>{
   const origin = "https://qualification.thesistrace.com";
+  const receipts:Array<{event:string,request_id:string,experiment_id?:string}>=[];
+  await page.exposeFunction("recordQualificationReceipt", receipt=>{receipts.push(receipt);});
+  let reportStatus=200;
   let ended = false;
   let submitted = 0;
   await page.route(origin+"/**",async route=>{
@@ -13,7 +16,7 @@ test("the load probe measures accepted submissions and discards a run whose back
       submitted += 1;
       return route.fulfill({status:202,json:{experiment_id:"new-"+submitted,request_id:route.request().postDataJSON().request_id}});
     }
-    if (path === "/api/results/R1") return route.fulfill({json:{result_ref:"R1"}});
+    if (path === "/api/results/R1") return route.fulfill({status:reportStatus,json:{result_ref:"R1"}});
     return route.fulfill({json:{state:ended?"succeeded":"running",kind:"strategy_backtest"}});
   });
   await page.goto(origin);
@@ -28,4 +31,7 @@ test("the load probe measures accepted submissions and discards a run whose back
   ended = true;
   await expect(page.evaluate(measureBrowserSamples,args)).rejects.toThrow("Two distinct running backtests");
   expect(submitted).toBe(3);
+  ended=false; reportStatus=503;
+  await expect(page.evaluate(measureBrowserSamples,args)).rejects.toThrow("503");
+  expect(receipts.at(-1)).toEqual({event:"accepted",request_id:receipts.at(-2)?.request_id,experiment_id:"new-4"});
 });

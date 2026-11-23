@@ -25,17 +25,21 @@ test("the timing probe measures an actual lease, published report and two reads 
   const command = [
     "import sys,json",
     "from qualify_cloud_node import measure_cache,measure_claim,node_clients",
+    "events=[]",
     "with node_clients() as (gateway,s3,bucket,cache):",
-    " print(json.dumps([measure_claim(gateway,s3,bucket,cache),measure_cache(s3,bucket,cache,sys.argv[1])]))",
+    " print(json.dumps([measure_claim(gateway,s3,bucket,cache,expected=sys.argv[2],emit=events.append),measure_cache(s3,bucket,cache,sys.argv[1]),events]))",
   ].join("\n");
-  const {stdout} = await promisify(execFile)("uv",["run","--project","apps/core","python","-c",command,digest],{
+  const {stdout} = await promisify(execFile)("uv",["run","--project","apps/core","python","-c",command,digest,experiment],{
     cwd:root,env:{...process.env,PYTHONPATH:[join(root,"tooling/test"),join(root,"apps/core/src")].join(delimiter),
       AWS_EC2_METADATA_DISABLED:"true",THESISTRACE_INTERNAL_API_ORIGIN:bridge,THESISTRACE_COMPUTE_TOKEN:market.token,
       THESISTRACE_DATA_MOUNT:cache,THESISTRACE_S3_ENDPOINT_URL:bridge,THESISTRACE_S3_BUCKET:"test-bucket",
       THESISTRACE_S3_ACCESS_KEY_ID:"fixture",THESISTRACE_S3_SECRET_ACCESS_KEY:"fixture"},
   });
-  const [job,reads] = JSON.parse(stdout);
+  const [job,reads,events] = JSON.parse(stdout);
   assert.equal(job.task,experiment);
+  assert.deepEqual(events.map(e=>e.phase),["claim","renew","publish"]);
+  assert.ok(events[0].lease_expires && events[0].lease && events[0].task===experiment);
+  assert.ok(events.every(e=>e.node_fingerprint===job.node_fingerprint && Date.parse(e.end_utc)>=Date.parse(e.start_utc)));
   assert.equal(job.status,"published");
   assert.equal((await rest("/api/results/"+job.result_ref)).status,200);
   assert.deepEqual(job.requests.map(r=>r.phase),["claim","renew","publish"]);
