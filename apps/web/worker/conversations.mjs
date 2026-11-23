@@ -3,7 +3,7 @@ import { defineDoc, defineDocFamily, InboxDoc, LiveDoc } from "@earendil-works/p
 import { ResearchError } from "./errors.mjs";
 import { messageSessionTitle } from "@thesistrace/contracts/chat-title";
 import { experimentSurface } from "@thesistrace/contracts/research-a2ui";
-import { pendingExperiments } from "./chat-research.mjs";
+import { originDoc, pendingExperiments } from "./chat-research.mjs";
 
 const directory = defineDoc({kind:"workspace.projects",version:1,scope:"session",initial:() => ({items:[]})});
 const projectDoc = defineDocFamily({kind:"workspace.project",version:1,scope:"session",family:true,
@@ -15,7 +15,11 @@ function visibleText(content) {
   return (content ?? []).filter(part => part.type === "text").map(part => part.text).join("");
 }
 async function message(entry,chat,tx) {
-  if (entry.kind==="research.receipt" || entry.kind==="research.finished") {
+  if (entry.kind==="research.receipt") {
+    const origin=await tx.doc(originDoc,entry.data.request_id,{});
+    return experimentCard(entry.id,{...entry.data,result_ref:origin.result_ref ?? null});
+  }
+  if (entry.kind==="research.finished") {
     return experimentCard(entry.id,entry.data);
   }
   if (entry.kind === "research.report") return {id:entry.id,kind:"report",...entry.data};
@@ -75,8 +79,11 @@ export class Conversations {
   }
   async history(projectId,id,before) {
     const chat = await this.find(projectId,id);
-    const pending = before ? null : await this.harness.snapshot(pendingExperiments,chat.id,context);
-    const live = await this.harness.snapshot(LiveDoc,chat.id,context);
+    const activity = await chat.commit(async tx=>{
+      const live=await tx.doc(LiveDoc,chat.id);
+      const pending=before ? null : await tx.doc(pendingExperiments,chat.id);
+      return {running:!!live.run,partial:visibleText(live.generation?.message?.content),awaiting_completion:!!pending?.ids.length};
+    },context);
     // If a reply settles during the read, this page includes it or the client polls again.
     const page = await chat.entries(before ? {maxEntryId:before-1} : {},50,undefined,context);
     const rows = await chat.commit(tx=>Promise.all(page.items.map(entry => message(entry,chat,tx))),context);
@@ -84,9 +91,7 @@ export class Conversations {
     const queued = (inbox?.items ?? []).filter(item=>item.mode !== "write")
       .map(item=>item.entry?.kind==="research.finished" ? experimentCard(item.id,item.entry.data) :
         {id:item.id,kind:"user",text:visibleText(item.content)});
-    return {id,messages:rows.filter(Boolean).reverse(),queued,awaiting_completion:!!pending?.ids.length,
-      before:page.next ? page.items.at(-1).id : null,
-      running:!!live?.run,partial:visibleText(live?.generation?.message?.content)};
+    return {id,messages:rows.filter(Boolean).reverse(),queued,...activity,before:page.next ? page.items.at(-1).id : null};
   }
   async submit(projectId,id,input) {
     const chat = await this.find(projectId,id);

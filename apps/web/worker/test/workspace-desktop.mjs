@@ -36,7 +36,13 @@ export async function watchCompletionDesktop(t,session,project,chat,experiment,i
   await expect(page.getByText(new RegExp(input.plan.task.metrics[0]))).toBeVisible();
   return async ref=>{
     await expect(cards).toHaveCount(2,{timeout:10000});
-    const original=page.getByRole("link",{name:new RegExp(ref)}).first();
+    const rows=page.getByRole("listitem").filter({has:page.getByRole("link",{name:new RegExp(experiment)})});
+    const original=rows.first().getByRole("link",{name:new RegExp(ref)});
+    await expect(original).toBeVisible();
+    await expect(rows.first().getByText(input.run.data_ref,{exact:true})).toHaveCount(0);
+    await expect(rows.last().getByText(input.run.data_ref,{exact:true})).toBeVisible();
+    await page.reload();
+    await expect(cards).toHaveCount(2);
     await expect(original).toBeVisible();
     if (process.env.THESISTRACE_COMPLETION_EVIDENCE) await page.screenshot({path:process.env.THESISTRACE_COMPLETION_EVIDENCE});
     await original.click();

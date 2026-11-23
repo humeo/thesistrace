@@ -48,11 +48,11 @@ test("a Pi research tool returns its receipt immediately and admits each termina
   await send("解释一下因子研究方法");
   await after(h=>!h.running && h.messages.some(m=>m.kind==="assistant"));
   assert.equal(await count(),0);
-  async function experiment() {
+  async function experiment(peers=[]) {
     const before=receipts(await api(browser,origin)).length;
     const total=await count();
     const calls=await (await control("model-count")).json();
-    await scripts([{tool:"run_experiment",args}]);
+    await scripts([{tools:[...peers,{tool:"run_experiment",args}]}]);
     await send("请运行这次动量评估。");
     const history=await after(h=>!h.running && receipts(h).length===before+1);
     assert.equal(await count(),total+1);
@@ -69,14 +69,14 @@ test("a Pi research tool returns its receipt immediately and admits each termina
   const id=await experiment();
   const claim=await (await machine("claim")).json();
   assert.equal(claim.experiment_id,id);
+  const watch=process.env.THESISTRACE_TEST_DESKTOP==="1" ?
+    await (await import("./workspace-desktop.mjs")).watchCompletionDesktop(t,browser,project.id,origin.split("/").at(-1),id,input) : null;
   await scripts([{text:"它衡量因子排序与后续收益排序之间的关系。"}]);
   await send("Rank IC 是什么？");
   await after(h=>!h.running && h.messages.filter(m=>m.kind==="assistant").length===2);
   assert.equal((await api(rest,"/api/experiments/"+id)).state,"running");
   const fixture=await loadMomentumReport();
   const resultRef="result_"+claim.lease_id;
-  const watch=process.env.THESISTRACE_TEST_DESKTOP==="1" ?
-    await (await import("./workspace-desktop.mjs")).watchCompletionDesktop(t,browser,project.id,origin.split("/").at(-1),id,input) : null;
   Object.assign(fixture.manifest,{result_ref:resultRef,owner:{kind:"experiment",experiment_id:id},
     plan_ref:claim.frozen.plan_ref,data_ref:claim.frozen.run.data_ref});
   const files={},table_files={};
@@ -113,6 +113,7 @@ test("a Pi research tool returns its receipt immediately and admits each termina
   assert.ok((await delivery()).delivered_at);
   const success=await after(h=>!h.running && h.messages.some(m=>m.kind==="experiment" && m.state==="succeeded"));
   assert.deepEqual(success.messages.filter(m=>m.state==="succeeded").map(m=>m.result_ref),[resultRef]);
+  assert.equal(receipts(success).find(row=>row.experiment_id===id).result_ref,resultRef);
   assert.equal((await api(browser,elsewhere)).messages.length,0);
   await api(browser,elsewhere+"/reports",{result_ref:resultRef});
   if(watch) await watch(resultRef);
@@ -166,4 +167,5 @@ test("a Pi research tool returns its receipt immediately and admits each termina
   await send("继续讨论");
   await after(h=>!h.running && h.messages.filter(m=>m.experiment_id===interrupted).length===2);
   assert.ok(!(await api(browser,elsewhere)).messages.some(m=>m.kind==="experiment"));
+  await experiment([{tool:"get_experiment",args:{id}}]);
 });

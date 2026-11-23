@@ -5,7 +5,7 @@ import {
   createCatalog,
   useA2UI,
 } from "@copilotkit/a2ui-renderer";
-import { useId, useLayoutEffect, useMemo, useState } from "react";
+import { useContext, useId, useLayoutEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import "../i18n";
@@ -40,6 +40,7 @@ export function researchResourceIds(content: unknown): string[] {
     switch (component.component) {
       case "Row": case "Column": return (component.children as string[]).flatMap(visit);
       case "ResearchRun": return [component.runId as string];
+      case "Experiment": return [component.experiment_id as string];
       case "ResearchComparison": return component.runIds as string[];
       case "DailyTrack": return [component.trackId as string];
       default: return [];
@@ -83,16 +84,21 @@ const researchA2UICatalog = createCatalog(
 
 function ExperimentCard({experiment_id,state,result_ref}:z.infer<typeof researchA2UICatalogDefinitions.Experiment.props>) {
   const {t}=useTranslation("projects");
-  const detail=useExperiment(experiment_id);
-  const ref=result_ref ?? detail.data?.result_ref;
+  const selected=useContext(ResearchResourceDetailsContext);
   return <div role="list"><Listy items={[experiment_id]} rowKey={id=>id} virtual={false} classNames={{item:"chat-research-list-row"}}
     itemRender={id=><div role="listitem" className="space-y-2">
-      <a href={"/research?"+new URLSearchParams({experiment:id})}>{t("experiment")} <code>{id}</code></a>
-      <p>{t(`experimentState.${detail.data?.state ?? state}`)}</p>
-      {detail.data && <ExperimentSummary data={detail.data} />}
-      {detail.isError && <p role="alert">{t("recordError")}</p>}
-      {ref && <a href={"/research?"+new URLSearchParams({report:ref})}>{t("openReport")} <code>{ref}</code></a>}
+      <Typography.Link href={"/research?"+new URLSearchParams({experiment:id})}>{t("experiment")} <code>{id}</code></Typography.Link>
+      {(selected===null || selected.has(id)) && <LiveExperiment id={id} state={state} />}
+      {result_ref && <Typography.Link href={"/research?"+new URLSearchParams({report:result_ref})}>{t("openReport")} <code>{result_ref}</code></Typography.Link>}
     </div>} /></div>;
+}
+
+function LiveExperiment({id,state}:{id:string;state:z.infer<typeof researchA2UICatalogDefinitions.Experiment.props>["state"]}) {
+  const {t}=useTranslation("projects");
+  const detail=useExperiment(id);
+  return <><p>{t(`experimentState.${detail.data?.state ?? state}`)}</p>
+    {detail.data && <ExperimentSummary data={detail.data} />}
+    {detail.isError && <p role="alert">{t("recordError")}</p>}</>;
 }
 
 function AlphaProposalSurface({ props }: { props: z.infer<typeof researchA2UICatalogDefinitions.AlphaProposal.props> }) {

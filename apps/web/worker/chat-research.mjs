@@ -2,7 +2,7 @@ import { defineDoc, defineDocFamily, LiveDoc } from "@earendil-works/pi-durable"
 import { researchToolDescriptor } from "./research-mcp.mjs";
 import { ResearchError } from "./errors.mjs";
 
-const originDoc = defineDocFamily({kind:"research.request-origin",version:1,scope:"session",family:true,
+export const originDoc = defineDocFamily({kind:"research.request-origin",version:1,scope:"session",family:true,
   initial:origin=>({...origin,receipt:null,finished:false})});
 export const pendingExperiments = defineDoc({kind:"research.pending",version:1,scope:"conversation",initial:()=>({ids:[]})});
 
@@ -25,8 +25,8 @@ export function chatResearch(workspace,env) {
       if (!subject) throw new ResearchError("FORBIDDEN","Researcher access is unavailable");
       const write = name==="run_experiment" || name==="cancel_experiment";
       const requestId = write ? await api.memo("request_id",crypto.randomUUID(),context) : undefined;
+      const live = await api.snapshot(LiveDoc,api.conversationId,context);
       if (name==="run_experiment") {
-        const live = await api.snapshot(LiveDoc,api.conversationId,context);
         const source = await workspace.harness.submission(live.run.inputs.at(-1),context);
         const input = await source.status(context);
         await api.commit(async tx=>{
@@ -45,11 +45,12 @@ export function chatResearch(workspace,env) {
           if (!origin.finished) (await tx.doc(pendingExperiments,api.conversationId)).ids.push(requestId);
           const receipt = {experiment_id:origin.receipt.experiment_id,state:origin.receipt.state,result_ref:null};
           await workspace.conversations.recordExperiment(tx,origin.project_id,receipt);
-          await tx.appendEntry(api.conversationId,{kind:"research.receipt",data:receipt});
+          await tx.appendEntry(api.conversationId,{kind:"research.receipt",data:{...receipt,request_id:requestId}});
         },context);
       }
-      return {output:result.content,isError:result.isError===true,
-        ...(name==="run_experiment" && !result.isError && {control:{terminate:true}})};
+      // Pi ends a tool round when every slot agrees. Reads alone still need a model answer.
+      const terminate = name==="run_experiment" ? !result.isError : live.tools?.some(slot=>slot.name==="run_experiment");
+      return {output:result.content,isError:result.isError===true,...(terminate && {control:{terminate:true}})};
     },
   }));
   return {name:"thesistrace-research",tools};
@@ -66,7 +67,9 @@ export async function receiveCompletion(workspace,event,context) {
   const submission = await conversation.submit({requestId:event.event_id,type:"input",whenBusy:"followUp",
     content:JSON.stringify({type:"experiment.finished",...record}),entry:{kind:"research.finished",data:record}},context);
   await conversation.commit(async tx=>{
-    (await tx.doc(originDoc,event.request_id,{})).finished=true;
+    const request=await tx.doc(originDoc,event.request_id,{});
+    request.finished=true;
+    request.result_ref=event.result_ref;
     const pending = await tx.doc(pendingExperiments,conversation.id);
     pending.ids=pending.ids.filter(id=>id!==event.request_id);
     await workspace.conversations.recordExperiment(tx,origin.project_id,record);
