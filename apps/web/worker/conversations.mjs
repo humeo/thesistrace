@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { defineDoc, defineDocFamily, LiveDoc } from "@earendil-works/pi-durable";
+import { defineDoc, defineDocFamily, InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
 import { ResearchError } from "./errors.mjs";
 
 const directory = defineDoc({kind:"workspace.projects",version:1,scope:"session",initial:() => ({items:[]})});
@@ -11,13 +11,16 @@ function visibleText(content) {
   if (typeof content === "string") return content;
   return (content ?? []).filter(part => part.type === "text").map(part => part.text).join("");
 }
-function message(entry) {
+async function message(entry,chat,tx) {
   if (entry.kind === "research.report") return {id:entry.id,kind:"report",...entry.data};
-  if (!["pi.user","pi.assistant"].includes(entry.kind)) return null;
-  const contribution = entry.model?.find(item => item.role === (entry.kind === "pi.user" ? "user" : "assistant"));
+  if (!["research.input","pi.user","pi.assistant"].includes(entry.kind)) return null;
+  const contribution = entry.model?.find(item => item.role === (entry.kind === "pi.assistant" ? "assistant" : "user"));
   if (!contribution) return null;
+  if (["aborted","error"].includes(contribution.stopReason)) return null;
   const text = visibleText(contribution.content);
-  return text ? {id:entry.id,kind:contribution.role,text} : null;
+  if (!text) return null;
+  const input = entry.kind === "research.input" && await tx.submissionByRequest(chat.id,entry.data.request_id);
+  return {id:entry.id,kind:contribution.role,text,...(input?.status === "unanswered" && {failure:input.reason})};
 }
 
 export class Conversations {
@@ -42,7 +45,7 @@ export class Conversations {
     const conversations = project.conversations.map(({id,title}) => ({id,title}));
     return {id,title:project.title,conversations,reports:project.reports};
   }
-  async createConversation(projectId,title) {
+  async createConversation(projectId,title = null) {
     const project = await this.project(projectId);
     const conversation = {id:crypto.randomUUID(),title};
     await this.harness.createConversation({
@@ -64,13 +67,25 @@ export class Conversations {
     const live = await this.harness.snapshot(LiveDoc,chat.id,context);
     // If a reply settles during the read, this page includes it or the client polls again.
     const page = await chat.entries(before ? {maxEntryId:before-1} : {},50,undefined,context);
-    return {id,messages:page.items.map(message).filter(Boolean).reverse(),
+    const rows = await chat.commit(tx=>Promise.all(page.items.map(entry => message(entry,chat,tx))),context);
+    const inbox = before ? null : await this.harness.snapshot(InboxDoc,chat.id,context);
+    const queued = (inbox?.items ?? []).filter(item=>item.mode !== "write")
+      .map(item=>({id:item.id,text:visibleText(item.content)}));
+    return {id,messages:rows.filter(Boolean).reverse(),queued,
       before:page.next ? page.items.at(-1).id : null,
       running:!!live?.run,partial:visibleText(live?.generation?.message?.content)};
   }
   async submit(projectId,id,input) {
     const chat = await this.find(projectId,id);
-    const submission = await chat.submit({type:"input",content:input.text,requestId:input.request_id,whenBusy:"followUp"},context);
+    const submission = await chat.submit({type:"input",content:input.text,requestId:input.request_id,whenBusy:"followUp",
+      entry:{kind:"research.input",data:{request_id:input.request_id}}},context);
+    const project = await this.harness.snapshot(projectDoc,projectId,context);
+    if (project.conversations.find(item=>item.id===id)?.title === null) {
+      await this.harness.commit(async tx => {
+        const row = (await tx.doc(projectDoc,projectId,project.title)).conversations.find(item=>item.id===id);
+        row.title ??= Array.from(input.text).slice(0,48).join("");
+      },context);
+    }
     return {submission_id:submission.id};
   }
   async reference(projectId,id,report) {

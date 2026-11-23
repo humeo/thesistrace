@@ -1,4 +1,5 @@
 export const projectsEn = {
+  queued:"Queued for the next reply", paused:"Queued · send a message to resume", failed:"The assistant could not complete this reply.",
   space:"Research workspace", projects:"Projects", title:"Project name", create:"Create project",
   createChat:"New conversation", chat:"Conversation", chats:"Conversations", reports:"Referenced reports",
   records:"Research records", openReport:"Open report", reference:"Add report to this conversation",
@@ -8,6 +9,7 @@ export const projectsEn = {
   working:"Preparing a reply…", loading:"Loading…", referenceAction:"Discuss in workspace",
 } as const;
 export const projectsZh = {
+  queued:"已排队，等待回复", paused:"已排队，发送消息可继续", failed:"助手未能完成这次回复。",
   space:"研究工作区", projects:"项目", title:"项目名称", create:"创建项目",
   createChat:"新建对话", chat:"对话", chats:"对话", reports:"引用的报告",
   records:"研究记录", openReport:"打开报告", reference:"引用到当前对话",

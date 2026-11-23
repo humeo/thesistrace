@@ -12,8 +12,9 @@ import ProjectConversations from "./ProjectConversations";
 
 function Failed({ error, retry }: { error: Error; retry: () => void }) {
   if (error instanceof RequestFailure && error.status === 401) {
-    const report = new URLSearchParams(window.location.search).get("report");
-    return <a href={report ? "/auth/login?" + new URLSearchParams({ report }) : "/auth/login"}>登录研究工作区</a>;
+    const params = new URLSearchParams(window.location.search);
+    if (window.location.pathname === "/workspace") params.set("page","workspace");
+    return <a href={"/auth/login" + (params.size ? "?" + params : "")}>登录研究工作区</a>;
   }
   if (error instanceof RequestFailure && [403, 404].includes(error.status)) {
     return <p role="status">无法访问这份研究记录。</p>;
@@ -58,7 +59,7 @@ function Report({ resultRef }: { resultRef: string }) {
   const table = selected || tables[0]?.name;
   return <section className="space-y-4">
     <a href="/research">返回研究记录</a>
-    <a className="ml-4" href={"/workspace?" + new URLSearchParams({attach:resultRef})}>{t("referenceAction")}</a>
+    {report.data.owner.experiment_id && <a className="ml-4" href={"/workspace?" + new URLSearchParams({attach:resultRef})}>{t("referenceAction")}</a>}
     <h1 className="text-xl">研究报告</h1>
     <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
       <dt>编号</dt><dd>{report.data.owner.experiment_id ?? report.data.owner.forward_test_id}</dd>

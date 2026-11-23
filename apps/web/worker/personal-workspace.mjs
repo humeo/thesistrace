@@ -48,7 +48,7 @@ const thread = "/projects/:project/conversations/:id";
 api.get("/projects",async c => c.json({items:await service(c).list()}));
 api.post("/projects",async c => c.json(await service(c).createProject((await body(c,title)).title),201));
 api.get("/projects/:project",async c => c.json(await service(c).project(c.req.param("project"))));
-api.post("/projects/:project/conversations",async c => c.json(await service(c).createConversation(c.req.param("project"),(await body(c,title)).title),201));
+api.post("/projects/:project/conversations",async c => c.json(await service(c).createConversation(c.req.param("project"),(await body(c,title.partial())).title),201));
 api.get(thread,async c => {
   const before = c.req.query("before");
   if (before !== undefined && (!/^[1-9][0-9]*$/.test(before) || !Number.isSafeInteger(Number(before)))) {
@@ -96,8 +96,8 @@ export class PersonalWorkspace {
   }
   async alarm() {
     await this.ready;
-    const {tasks,submissions} = await this.harness.inspect(context);
-    if (tasks.length || submissions.length) {
+    const {tasks} = await this.harness.inspect(context);
+    if (tasks.length) {
       await this.arm();
       this.harness.resume();
       this.state.waitUntil(this.harness.waitForIdle(context));

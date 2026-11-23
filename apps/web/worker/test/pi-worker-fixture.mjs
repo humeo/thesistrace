@@ -7,6 +7,18 @@ export class TestWorkspace extends PersonalWorkspace {
   async fetch(request) {
     const path = new URL(request.url).pathname;
     if (path === "/fixture/instance") return Response.json(this.instance);
+    if (path === "/fixture/hold-failure") {
+      this.hold = Promise.withResolvers();
+      return new Response(null,{status:204});
+    }
+    if (path === "/fixture/release") {
+      this.hold.resolve();
+      return new Response(null,{status:204});
+    }
+    if (path === "/fixture/slow-reply") {
+      this.slow = true;
+      return new Response(null,{status:204});
+    }
     if (path === "/fixture/restart") {
       await this.state.storage.sync();
       this.state.abort("Acceptance restart");
@@ -14,8 +26,15 @@ export class TestWorkspace extends PersonalWorkspace {
     return super.fetch(request);
   }
   agent() {
-    const model = fauxProvider();
-    model.setResponses(Array.from({length:12},() => fauxAssistantMessage("回复已保存。")));
+    const model = fauxProvider({tokensPerSecond:48,tokenSize:{min:1,max:1}});
+    model.setResponses(Array.from({length:24},() => async () => {
+      if (this.hold) {
+        await this.hold.promise;
+        this.hold = undefined;
+        return fauxAssistantMessage("",{stopReason:"error",errorMessage:"Fixture provider declined"});
+      }
+      return fauxAssistantMessage(this.slow ? "A streamed response for restart verification. ".repeat(45) : "回复已保存。");
+    }));
     const models = createModels();
     models.setProvider(model.provider);
     return {models,model:{provider:"faux",modelId:"faux-1"}};

@@ -1,17 +1,19 @@
 import React from "react";
+import { Bubble, Sender } from "@ant-design/x";
+import XMarkdown from "@ant-design/x-markdown";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "../i18n";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { Textarea } from "../components/ui/textarea";
+import { ChatUiProvider } from "../chat/ChatUiProvider";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { request } from "./workspace-request";
 
 type Named = {id:string;title:string};
 type Reference = {experiment_id:string;result_ref:string};
-type Project = Named & {conversations:Named[];reports:Reference[]};
-type Message = {id:number;kind:"user" | "assistant";text:string} | ({id:number;kind:"report"} & Reference);
-type History = {messages:Message[];before:number | null;running:boolean;partial:string};
+type Project = Named & {conversations:{id:string;title:string|null}[];reports:Reference[]};
+type Message = {id:number;kind:"user" | "assistant";text:string;failure?:string} | ({id:number;kind:"report"} & Reference);
+type History = {messages:Message[];before:number | null;running:boolean;partial:string;queued:{id:number;text:string}[]};
 const projects = "/api/workspace/projects";
 const reportLink = (ref:string) => "/research?" + new URLSearchParams({report:ref});
 function locationFor(project?:string,chat?:string,ref?:string) {
@@ -44,7 +46,7 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
       if (submitted.current?.text !== text) submitted.current = {text,request_id:crypto.randomUUID()};
       return request(url + "/messages",undefined,"POST",submitted.current);
     },
-    onSuccess:async () => {submitted.current = null;setDraft("");await refresh();},
+    onSuccess:async () => {submitted.current = null;setDraft("");await Promise.all([refresh(),cache.invalidateQueries({queryKey:["project",projectKey]})]);},
   });
   const records = useQuery({queryKey:["experiments"],queryFn:({signal}) =>
     request<{items:{experiment_id:string;name:string;result_ref:string|null}[]}>("/api/experiments",signal)});
@@ -53,19 +55,20 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
     onSuccess:async () => {setRef("");await Promise.all([refresh(),cache.invalidateQueries({queryKey:["project",projectKey]})]);},
   });
   const latest = history.data?.pages[0];
-  return <div className="flex min-h-[30rem] flex-col gap-5">
+  const items = history.data?.pages.slice().reverse().flatMap(page => page.messages) ?? [];
+  return <ChatUiProvider appearance={document.documentElement.classList.contains("dark") ? "dark" : "light"}><div className="mx-auto flex min-h-[30rem] max-w-[808px] flex-col gap-5">
     {history.isError && <Notice retry={() => void history.refetch()} />}
     {history.isPending && <p role="status">{t("loading")}</p>}
     {history.hasNextPage && <Button variant="ghost" size="sm" disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>{t("older")}</Button>}
-    <ol aria-live="polite" className="flex flex-1 flex-col gap-5">
-      {history.data?.pages.slice().reverse().flatMap(page => page.messages).map(item => <li key={item.id}>
-        {item.kind === "report" ? <a className="block rounded-lg border bg-card p-3 text-sm" href={reportLink(item.result_ref)}>
-          {t("openReport")} <span className="ml-2 font-mono text-xs text-muted-foreground">{item.result_ref}</span></a> :
-          <><div className="mb-1 text-xs text-muted-foreground">{item.kind === "user" ? t("you") : t("assistant")}</div>
-          <p className="whitespace-pre-wrap text-reading">{item.text}</p></>}
-      </li>)}
-    </ol>
+    <Bubble.List aria-live="polite" className="flex-1" items={items.map(item => ({
+      key:item.id, role:item.kind === "user" ? "user" : "ai",
+      placement:item.kind === "user" ? "end" : "start", variant:item.kind === "user" ? "filled" : "borderless",
+      content:item.kind === "report" ? <a href={reportLink(item.result_ref)}>{t("openReport")} <code>{item.result_ref}</code></a> :
+        item.kind === "assistant" ? <div aria-label={t("assistant")}><XMarkdown content={item.text} /></div> :
+        <><p className="whitespace-pre-wrap">{item.text}</p>{item.failure && <p role="alert">{t("failed")} <code>{item.failure}</code></p>}</>,
+    }))} />
     {latest?.running && <p role="status" className="whitespace-pre-wrap text-sm text-muted-foreground">{latest.partial || t("working")}</p>}
+    {latest?.queued.map(item=><p key={item.id} role="status">{t(latest.running ? "queued" : "paused")} · {item.text}</p>)}
     <div className="flex items-center gap-2">
       <Select value={ref} onValueChange={value => setRef(value ?? "")}>
         <SelectTrigger aria-label={t("chooseReport")}><SelectValue placeholder={t("chooseReport")} /></SelectTrigger>
@@ -75,13 +78,12 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
       <Button size="sm" variant="outline" disabled={!ref || attach.isPending} onClick={()=>attach.mutate()}>{t("reference")}</Button>
     </div>
     {attach.isError && <Notice />}
-    <form className="space-y-2" onSubmit={event=>{event.preventDefault();if(draft.trim() && !send.isPending) send.mutate(draft.trim());}}>
-      <Textarea aria-label={t("message")} placeholder={t("message")} maxLength={32000} value={draft}
-        disabled={send.isPending} onChange={event=>setDraft(event.target.value)} />
-      <Button type="submit" disabled={!draft.trim() || send.isPending}>{t("send")}</Button>
-      {send.isError && <Notice />}
-    </form>
-  </div>;
+    <Sender aria-label={t("message")} placeholder={t("message")} value={draft}
+      disabled={send.isPending} onChange={text=>setDraft(text.slice(0,32000))}
+      onSubmit={text=>{if (text.trim() && !send.isPending) send.mutate(text.trim());}}
+      suffix={(_, {components:{SendButton}})=><SendButton aria-label={t("send")} disabled={!draft.trim() || send.isPending} />} />
+    {send.isError && <Notice />}
+  </div></ChatUiProvider>;
 }
 
 export default function ProjectConversations() {
@@ -94,7 +96,7 @@ export default function ProjectConversations() {
   const project = useQuery({queryKey:["project",id],enabled:!!id,queryFn:({signal})=>request<Project>(base,signal)});
   const createProject = useMutation({mutationFn:()=>request<Named>(projects,undefined,"POST",{title:name.trim()}),
     onSuccess:p=>window.location.assign(locationFor(p.id,undefined,ref))});
-  const createChat = useMutation({mutationFn:()=>request<Named>(base + "/conversations",undefined,"POST",{title:t("chat") + " " + ((project.data?.conversations.length ?? 0)+1)}),
+  const createChat = useMutation({mutationFn:()=>request<{id:string}>(base + "/conversations",undefined,"POST",{}),
     onSuccess:c=>window.location.assign(locationFor(id,c.id,ref))});
   return <div className="grid min-h-[68vh] grid-cols-[15rem_minmax(0,1fr)] border-t">
     <aside className="space-y-5 border-r py-5 pr-4">
@@ -110,7 +112,7 @@ export default function ProjectConversations() {
       {createProject.isError && <Notice />}
       {project.data && <><h2 className="text-sm font-medium">{t("chats")}</h2><ul className="space-y-1">{project.data.conversations.map(c=>
         <li key={c.id}><a aria-current={c.id===chat ? "page" : undefined} className="block rounded-md px-2 py-1.5 text-sm hover:bg-muted aria-[current=page]:bg-muted"
-          href={locationFor(id,c.id,ref)}>{c.title}</a></li>)}</ul>
+          href={locationFor(id,c.id,ref)}>{c.title ?? t("chat")}</a></li>)}</ul>
         <Button variant="outline" size="sm" disabled={createChat.isPending} onClick={()=>createChat.mutate()}>{t("createChat")}</Button>
         {createChat.isError && <Notice />}</>}
     </aside>

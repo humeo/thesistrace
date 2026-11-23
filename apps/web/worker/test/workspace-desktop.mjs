@@ -29,7 +29,10 @@ export async function checkWorkspaceDesktop(t, firstDevice, secondDevice, result
   await first.getByRole("button",{name:/New conversation|新建对话/}).click();
   await first.getByRole("textbox",{name:/Ask a research question|输入研究问题/}).fill("请解释这份动量报告");
   await first.getByRole("button",{name:/^Send$|^发送$/}).click();
-  await expect(first.getByText("回复已保存。",{exact:true})).toBeVisible();
+  const reply = first.getByLabel(/Research Agent|研究助手/);
+  await expect(reply).toBeVisible();
+  const savedReply = await reply.innerText();
+  assert.ok(savedReply.trim());
   await first.getByRole("button",{name:/Add report to this conversation|引用到当前对话/}).click();
   const reportCard = {name:/Open report|打开报告/};
   await expect(first.getByRole("link",reportCard)).toBeVisible();
@@ -40,8 +43,8 @@ export async function checkWorkspaceDesktop(t, firstDevice, secondDevice, result
   const second = await device(secondDevice);
   await second.goto(location.href);
   await expect(second.getByRole("heading",{name:"桌面验收项目"})).toBeVisible();
-  await expect(second.getByText("请解释这份动量报告",{exact:true})).toBeVisible();
-  await expect(second.getByText("回复已保存。",{exact:true})).toBeVisible();
+  await expect(second.getByRole("paragraph").filter({hasText:"请解释这份动量报告"})).toBeVisible();
+  await expect(second.getByLabel(/Research Agent|研究助手/)).toHaveText(savedReply);
   if (process.env.THESISTRACE_DESKTOP_EVIDENCE) await second.screenshot({path:process.env.THESISTRACE_DESKTOP_EVIDENCE});
   await second.getByRole("link",reportCard).click();
   await expect(second.getByRole("heading",{name:"研究报告"})).toBeVisible();
