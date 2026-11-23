@@ -40,6 +40,7 @@ const ref = fixture.manifest.result_ref;
 const experimentId = fixture.manifest.owner.experiment_id;
 const rankIC = fixture.daily.rows[0].values.rank_ic;
 let preparedFor;
+let admissibleCommand;
 let researcherTag;
 const pseudonym = value => createHash("sha256").update(value).digest("hex").slice(0,16);
 async function seedFor(subject) {
@@ -47,7 +48,7 @@ async function seedFor(subject) {
   if (preparedFor) throw Error("Restart with an empty acceptance database for a different researcher");
   const user = await bootstrap(env,subject);
   await publishMomentumFixture(env,user.researcher_id,fixture);
-  await seedReaderBoundaries(env,user.researcher_id);
+  admissibleCommand=await seedReaderBoundaries(env,user.researcher_id);
   researcherTag = pseudonym(user.researcher_id);
   preparedFor = subject;
 }
@@ -60,8 +61,8 @@ async function verifyReader(code, state) {
   const authHeader = "Bearer " + access_token;
   const actor = await createDelegateVerifier(env)(authHeader);
   assert.ok(actor);
-  assert.ok(actor.scopes.has("research:read"));
-  assert.ok(!actor.scopes.has("research:execute"));
+  const grantedResearchScopes=discovered.scopes_supported.filter(scope=>actor.scopes.has(scope));
+  assert.deepEqual(grantedResearchScopes,["research:read"],"Consent must grant exactly one product scope");
   await seedFor(actor.subject);
   const client = new Client({name:"thesistrace-staging-reader",version:"1"});
   await client.connect(new StreamableHTTPClientTransport(resource,{requestInit:{headers:{Authorization:authHeader}},fetch:gateway}));
@@ -73,7 +74,7 @@ async function verifyReader(code, state) {
     assert.equal(report.result_ref,ref);
     assert.equal(rows.result_ref,report.result_ref);
     assert.equal(rows.rows[0].values.rank_ic,rankIC);
-    const checks=await verifyReaderBoundaries(client,env.DB);
+    const checks=await verifyReaderBoundaries(client,env,admissibleCommand);
     console.info(JSON.stringify({via:"mcp",client_id:clientId,scopes:[...actor.scopes],researcher:researcherTag,
       result_ref:report.result_ref,experiment_id:report.owner.experiment_id,rank_ic:rows.rows[0].values.rank_ic,checks}));
   } finally { await client.close(); }

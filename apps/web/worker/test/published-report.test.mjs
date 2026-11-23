@@ -43,8 +43,19 @@ test("an AuthKit session and an independently authorized MCP client read the sam
   const fromRest = await (await rest("/api/results/R1/tables/factor_daily_stats?" + params)).json();
   assert.deepEqual(fromMcp,fromRest);
   assert.deepEqual(fromMcp.rows,page.rows);
-  await seedReaderBoundaries(env,account.researcher_id);
-  await verifyReaderBoundaries(reader,env.DB);
+  const admissibleCommand=await seedReaderBoundaries(env,account.researcher_id);
+  await verifyReaderBoundaries(reader,env,admissibleCommand);
+  const foreignOwner=await clientFor("user_qualification_other_owner","research:read");
+  const tracker=await clientFor(subject,"tracking:read");
+  for (const [allowed,result_ref] of [[foreignOwner,"R2"],[tracker,"FR16"]]) {
+    const response=await call(allowed,{result_ref,table:"portfolio_summary"});
+    assert.equal(response.isError,false);
+    assert.equal(response.structuredContent.rows[0].values.value,0);
+  }
+  const writer=await clientFor(subject,"research:execute");
+  const admitted=await writer.callTool({name:"run_experiment",arguments:admissibleCommand});
+  assert.equal(admitted.isError,false);
+  assert.ok(admitted.structuredContent.experiment_id);
   assert.equal((await call(await clientFor("user_other","research:read"),{result_ref:"R1"})).structuredContent.error.code,"NOT_FOUND");
   assert.equal((await call(await clientFor(subject,"tracking:read"),{result_ref:"R1"})).structuredContent.error.code,"FORBIDDEN");
   await assert.rejects(() => clientFor(subject,"research:read","https://other.example/mcp"));
