@@ -48,16 +48,17 @@ export function firstSession(days,now){
 
 export function readyInterval(track,frozen,manifest,{days,coverage},now){
   const start=track.decision_through?days.indexOf(track.decision_through)+1:days.indexOf(track.first_session);
-  if(start<0 || (track.decision_through && !start))throw new ResearchError("DATA_REF_UNAVAILABLE","The published calendar does not cover the preceding account");
+  if(start<0)throw new ResearchError("DATA_REF_UNAVAILABLE","The published calendar does not cover the registration day");
   const through=manifest.data_coverage.published_through,end=days.findLastIndex(day=>day<=through && Date.parse(day+"T15:00:00+08:00")<=now.valueOf());
   const target={data_ref:manifest.data_ref,from_session:days[start],through_session:null};
   function result(reason=null){return {target:target.through_session?target:null,reason,through};}
   function missing(session,catalog_id){
     return result({code:"INPUT_NOT_READY",message:"A required daily input is unavailable",retryable:true,missing_input:{session,catalog_id}});
   }
+  const actual=new Set(manifest.research_sessions);
+  if(track.decision_through && (!start || !actual.has(track.decision_through)))return missing(track.decision_through,"close");
   if(start>end)return result();
   if(start<frozen.warmup)return missing(days[start],"close");
-  const actual=new Set(manifest.research_sessions);
   const phases=frozen.dependencies;
   const fields=new Set(phases.flatMap(p=>p.fields));
   const universes=new Map(phases.filter(p=>p.stage==="signal" || p.stage==="decision").flatMap(p=>p.rule_refs).map(

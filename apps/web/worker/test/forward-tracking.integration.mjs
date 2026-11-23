@@ -5,13 +5,22 @@ import app from "../index.mjs";
 import {workspaceClient} from "./workspace-client.mjs";
 import {prepareComputeMarket} from "./compute-market.mjs";
 import {nodeBridge} from "./cloud-node-bridge.mjs";
-import {firstSession} from "../forward-inputs.mjs";
+import {firstSession,readyInterval} from "../forward-inputs.mjs";
 
 test("registration uses the first exchange close strictly after the request",()=>{
   const sessions=["2025-08-29","2025-09-01","2025-09-02"];
   for(const [time,expected] of [["2025-08-29T14:59:59","2025-08-29"],["2025-08-29T15:00:00","2025-09-01"],
     ["2025-08-29T15:01:00","2025-09-01"],["2025-08-31T09:00:00","2025-09-01"]])
     assert.equal(firstSession(sessions,new Date(time+"+08:00")),expected);
+});
+
+test("an empty cash account also requires its prior published day in the new generation",()=>{
+  const days=["2025-09-01","2025-09-02","2025-09-03"];
+  const result=readyInterval({first_session:days[0],decision_through:days[1]},{warmup:0},
+    {research_sessions:[days[0],days[2]],data_coverage:{published_through:days[2]},data_ref:"new"},
+    {days,coverage:{}},new Date(days[2]+"T16:00:00+08:00"));
+  assert.equal(result.target,null);
+  assert.deepEqual(result.reason.missing_input,{session:days[1],catalog_id:"close"});
 });
 
 test("manual progression keeps the closing account, historical reports and delegated visibility",async t=>{
