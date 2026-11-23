@@ -131,6 +131,18 @@ export async function checkPublishedDataDesktop(t,session,version,coverage) {
   await page.context().close();
 }
 
+export async function checkTrackingDesktop(t,session,id,through){
+  const {origin,device}=await desktop(t),page=await device(session);
+  await page.goto(origin+"/daily-tracks");await page.getByRole("link",{name:new RegExp(id)}).click();
+  for(let i=0;i<2;i++){
+    await expect(page.getByRole("link",{name:through,exact:true})).toBeVisible();
+    await page.reload();
+  }
+  await page.getByRole("link",{name:through,exact:true}).click();
+  await expect(page.getByRole("combobox")).toBeVisible();
+  await page.screenshot({path:".local/issue-13/published-track.png"});
+}
+
 export async function checkFactorBacktestDesktop(t,session,reference,other,derived,thread){
   const {origin,device}=await desktop(t);
   const page=await device(session);

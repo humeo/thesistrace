@@ -1,3 +1,4 @@
+import {ForwardTracking} from "./ForwardTracking";
 import {ResearchBatchCard} from "./ResearchBatchCard";
 import {PrepareFactorBacktest} from "./FactorBacktestActions";
 import React from "react";
@@ -24,6 +25,7 @@ function Failed({ error, retry }: { error: Error; retry: () => void }) {
   if (error instanceof RequestFailure && error.status === 401) {
     const params = new URLSearchParams(window.location.search);
     if (window.location.pathname === "/workspace") params.set("page","workspace");
+    if (window.location.pathname === "/daily-tracks") params.set("page","daily-tracks");
     if (window.location.pathname === "/data") params.set("page","data");
     if (window.location.pathname === "/operator/data") params.set("page","operator-data");
     return <a href={"/auth/login" + (params.size ? "?" + params : "")}>{t("login")}</a>;
@@ -119,7 +121,7 @@ function Report({ resultRef }: { resultRef: string }) {
   const tables = report.data.tables;
   const table = tables.find(t=>t.name===selected)??tables[0];
   return <section className="space-y-4">
-    <a href="/research">返回研究记录</a>
+    {report.data.owner.forward_test_id?<a href={"/daily-tracks?"+new URLSearchParams({track:report.data.owner.forward_test_id})}>{t("tracking")}</a>:<a href="/research">返回研究记录</a>}
     {report.data.owner.experiment_id && <a className="ml-4" href={"/workspace?" + new URLSearchParams({attach:resultRef})}>{t("referenceAction")}</a>}
     <h1 className="text-xl">研究报告</h1>
     {report.data.kind==="factor_evaluation" && report.data.owner.experiment_id && <PrepareFactorBacktest key={resultRef} resultRef={resultRef}/>}
@@ -156,10 +158,10 @@ export default function Workspace() {
     {account.isPending ? <p role="status">正在打开工作区…</p> : account.isError ?
       <Failed error={account.error} retry={() => void account.refetch()} /> :
       <><header className="flex items-center justify-between"><strong>QAgentis</strong>
-        <nav className="flex gap-4 text-sm"><a href="/workspace">{t("space")}</a><a href="/research">{t("records")}</a><a href="/data">{t("data")}</a></nav>
+        <nav className="flex gap-4 text-sm"><a href="/workspace">{t("space")}</a><a href="/research">{t("records")}</a><a href="/daily-tracks">{t("tracking")}</a><a href="/data">{t("data")}</a></nav>
         <form action="/auth/logout" method="post"><Button type="submit" variant="ghost">退出登录</Button></form></header>
       {window.location.pathname === "/operator/data" ? <React.Suspense fallback={<p role="status">{t("loading")}</p>}><OperatorData/></React.Suspense> :
-      window.location.pathname === "/workspace" ? <ProjectConversations /> : window.location.pathname === "/data" ?
+      window.location.pathname === "/daily-tracks" ? <ForwardTracking/> : window.location.pathname === "/workspace" ? <ProjectConversations /> : window.location.pathname === "/data" ?
         <React.Suspense fallback={<p role="status">{t("loading")}</p>}><DataPage/></React.Suspense> : report ? <Report resultRef={report} /> :
         batch ? <ResearchBatchCard id={batch}/> : experiment ? <ExperimentDetails id={experiment} /> : <ResearchRecords />}</>}
   </main>;

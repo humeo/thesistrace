@@ -1,4 +1,6 @@
 export const projectsEn = {
+  tracking:"Daily tracking",trackFrom:"Tracking since",trackThrough:"Calculated through",trackVersions:"Published reports",refreshTracking:"Refresh tracking",stopTracking:"Stop tracking",
+  trackState:{active:"Active",blocked:"Waiting for inputs",stopping:"Stopping",stopped:"Stopped"},
   sourceReport:"Source report",weighting:"Portfolio construction",topEqual:"Equally weighted top holdings",initialAccount:"Starting account",
   factorBacktest:"Backtest this factor",backtestProject:"Choose the project for the new conversation.",backtestSource:"Factor selected for backtest",
   sampleExpired:"These stock-level scores have expired.",samplesAbsent:"Stock-level scores were not collected for this experiment.",
@@ -29,6 +31,8 @@ export const projectsEn = {
   working:"Preparing a reply…", loading:"Loading…", referenceAction:"Discuss in workspace",
 } as const;
 export const projectsZh = {
+  tracking:"每日跟踪",trackFrom:"跟踪起始日",trackThrough:"已算到",trackVersions:"已发布报告",refreshTracking:"刷新跟踪",stopTracking:"停止跟踪",
+  trackState:{active:"跟踪中",blocked:"等待输入",stopping:"正在停止",stopped:"已停止"},
   sourceReport:"来源报告",weighting:"组合构建",topEqual:"排名靠前的证券等权",initialAccount:"起始账户",
   factorBacktest:"用这个因子回测",backtestProject:"选择新对话所在的项目",backtestSource:"已选回测因子",
   sampleExpired:"逐股评分已过期。",samplesAbsent:"本次实验未采集逐股评分。",expires:"可读取至",
