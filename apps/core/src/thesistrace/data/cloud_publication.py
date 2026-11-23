@@ -2,12 +2,20 @@
 
 import base64
 import hashlib
+import json
+import re
 from collections.abc import Callable
 from itertools import batched
 
 from botocore.exceptions import ClientError
 
-from thesistrace.data.generation_store import MountedGenerationStore
+from thesistrace.benchmark.snapshot import decode_snapshot
+from thesistrace.data.daily_basic_evidence import (
+    MARKET_SOURCE_RECEIPT_DIRECTORY,
+    DailyBasicCheckpoint,
+)
+from thesistrace.data.generation_files import AddressedFileStore
+from thesistrace.data.generation_store import GenerationFileRef, MountedGenerationStore
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_authoring.edge_catalog import admission_manifest, catalog_document
 
@@ -19,6 +27,8 @@ def stage_dataset(
     lease: str,
     put: Callable[[str, bytes, str], None],
     check: Callable[[], None],
+    *,
+    industry_source_sha256: str | None = None,
 ) -> dict:
     """The inventory is derived from the validated generation graph, never a directory listing."""
     page_digests = []
@@ -42,12 +52,36 @@ def stage_dataset(
         return digest
 
     def members():
-        for reference in sorted(generations.referenced_files(generation)):
+        references = set(generations.referenced_files(generation))
+        if industry_source_sha256 is not None:
+            references.add(GenerationFileRef("raw_industry", industry_source_sha256))
+        evidence_paths = set()
+        verified = set()
+        evidence_root = generations.root / MARKET_SOURCE_RECEIPT_DIRECTORY
+        for reference in sorted(references):
             check()
             path, content = generations.read_file(reference)
             key = "data/" + path
             put(key, content, reference.sha256)
             yield {"key": key, "sha256": reference.sha256, "bytes": len(content)}
+            if reference.kind == "manifest":
+                for observation in json.loads(content).get("source_evidence", ()):
+                    if observation["sha256"] not in verified:
+                        checkpoint = DailyBasicCheckpoint(
+                            evidence_root, collection_key=observation["collection_key"]
+                        )
+                        checkpoint.verify_evidence(
+                            {"path": observation["path"], "sha256": observation["sha256"]},
+                            files=evidence_paths,
+                        )
+                        verified.add(observation["sha256"])
+        files = AddressedFileStore(evidence_root)
+        for relative in sorted(evidence_paths):
+            check()
+            key = "data/" + MARKET_SOURCE_RECEIPT_DIRECTORY + "/" + relative.as_posix()
+            content = files.read(evidence_root / relative, relative.stem)
+            put(key, content, relative.stem)
+            yield {"key": key, "sha256": relative.stem, "bytes": len(content)}
         if benchmark is not None:
             key = f"data/benchmarks/{benchmark_hash}.json"
             check()
@@ -74,8 +108,84 @@ def stage_dataset(
     }
 
 
+def restore_dataset(generations, claim, read, check):
+    """Restore only the inventory certified for this claim's published predecessor."""
+    if claim["base_ref"] is None:
+        return None, None
+    inventory = claim["base_inventory"]
+    if not inventory or not re.fullmatch(r"[A-Za-z0-9_-]+", inventory["lease_id"]):
+        raise ValueError("Published dataset has no certified inventory")
+    prefix = "data-refresh/" + inventory["lease_id"] + "/"
+
+    def verified(key, digest):
+        check()
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("Invalid dataset checksum")
+        body = read(key)
+        if hashlib.sha256(body).hexdigest() != digest:
+            raise ValueError("Published dataset checksum mismatch")
+        return body
+
+    release = json.loads(verified(prefix + "release.json", inventory["release_sha256"]))
+    if release["data_ref"] != claim["base_ref"]:
+        raise ValueError("Published inventory belongs to a different dataset")
+    files = AddressedFileStore(generations.root)
+    root_found = False
+    benchmark = None
+    for page in release["pages"]:
+        for member in json.loads(verified(prefix + "pages/" + page + ".json", page)):
+            check()
+            digest = member["sha256"]
+            key = member["key"]
+            if not re.fullmatch("[0-9a-f]{64}", digest):
+                raise ValueError("Invalid file checksum")
+            if key == f"data/benchmarks/{digest}.json" and digest == release["benchmark_sha256"]:
+                benchmark = decode_snapshot(verified(key, digest))
+                continue
+            shard = "sha256/" + digest[:2] + "/" + digest
+            allowed = {
+                f"data/{directory}/{shard}.json"
+                for directory in ("manifests", "financial/raw", "industry/raw")
+            }
+            allowed.add(f"data/objects/{shard}.parquet")
+            raw_prefix = re.escape("data/" + MARKET_SOURCE_RECEIPT_DIRECTORY + "/")
+            if key not in allowed and not re.fullmatch(
+                raw_prefix + r"[a-f0-9]{64}/(?:evidence/sha256|[a-f0-9]{64})/" + digest + r"\.json",
+                key,
+            ):
+                raise ValueError("Invalid published dataset file address")
+            destination = generations.root / key.removeprefix("data/")
+            if destination.exists():
+                files.read(destination, digest, expected_byte_count=member["bytes"])
+            else:
+                body = verified(key, digest)
+                if len(body) != member["bytes"]:
+                    raise ValueError("Published dataset file size mismatch")
+                files.store(destination, digest, body)
+            root_found |= (
+                key == f"data/manifests/{shard}.json" and digest == release["generation_sha256"]
+            )
+    if not root_found or (release["benchmark_sha256"] is not None and benchmark is None):
+        raise ValueError("Incomplete published inventory")
+    return release["generation_sha256"], benchmark
+
+
 def put_immutable(s3, bucket: str, key: str, body: bytes, digest: str) -> None:
     """R2 enforces the checksum on upload and create-only semantics on reuse."""
+    def verify_existing(saved):
+        if saved["ContentLength"] != len(body) or saved["Metadata"].get("sha256") != digest:
+            raise ValueError("Conflicting immutable dataset file")
+
+    # A new snapshot normally reuses most historical partitions. Avoid sending them again.
+    if key.startswith("data/"):
+        try:
+            existing = s3.head_object(Bucket=bucket, Key=key)
+        except ClientError as error:
+            if error.response["ResponseMetadata"]["HTTPStatusCode"] != 404:
+                raise
+        else:
+            verify_existing(existing)
+            return
     try:
         s3.put_object(
             Bucket=bucket,
@@ -90,6 +200,4 @@ def put_immutable(s3, bucket: str, key: str, body: bytes, digest: str) -> None:
     except ClientError as error:
         if error.response["ResponseMetadata"]["HTTPStatusCode"] != 412:
             raise
-        saved = s3.head_object(Bucket=bucket, Key=key)
-        if saved["ContentLength"] != len(body) or saved["Metadata"].get("sha256") != digest:
-            raise ValueError("Conflicting immutable dataset file") from error
+        verify_existing(s3.head_object(Bucket=bucket, Key=key))

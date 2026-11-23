@@ -129,7 +129,7 @@ class BenchmarkSnapshotStore:
                 raise BenchmarkSnapshotError("BENCHMARK_SNAPSHOT_CHANGED_DURING_READ")
         finally:
             os.close(descriptor)
-        snapshot = _decode_snapshot(bytes(content))
+        snapshot = decode_snapshot(bytes(content))
         self._discard_recovery_links()
         return snapshot
 
@@ -147,7 +147,7 @@ class BenchmarkSnapshotStore:
             if current is not None:
                 _require_append_only_publication(current.levels, normalized_levels)
             content = encode_benchmark_snapshot(normalized_levels, published_at=published_at)
-            snapshot = _decode_snapshot(content)
+            snapshot = decode_snapshot(content)
             self._atomic_replace(content)
             return snapshot
 
@@ -369,11 +369,11 @@ def encode_benchmark_snapshot(levels: Sequence[BenchmarkLevel], *, published_at:
     content = _canonical_json_bytes(payload)
     if len(content) > _SNAPSHOT_MAX_BYTES:
         raise BenchmarkSnapshotError("BENCHMARK_SNAPSHOT_TOO_LARGE")
-    _decode_snapshot(content)
+    decode_snapshot(content)
     return content
 
 
-def _decode_snapshot(content: bytes) -> BenchmarkSnapshot:
+def decode_snapshot(content: bytes) -> BenchmarkSnapshot:
     try:
         value = json.loads(content)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:

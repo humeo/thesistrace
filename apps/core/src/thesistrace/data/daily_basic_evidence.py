@@ -152,10 +152,14 @@ class DailyBasicCheckpoint:
                 "invalid_source_data", detail_code="DAILY_BASIC_EVIDENCE_INVALID",
             ) from error
 
-    def verify_evidence(self, reference: Mapping[str, str]) -> tuple[str, ...]:
+    def verify_evidence(
+        self, reference: Mapping[str, str], *, files: set[Path] | None = None,
+    ) -> tuple[str, ...]:
         """Reopen the evidence and checksum every raw observation it references."""
         try:
             manifest = self._read_evidence(reference)
+            if files is not None:
+                files.add(Path(reference["path"]))
             if (
                 set(manifest) != {"collection_key", "sessions", "pages"}
                 or manifest["collection_key"] != self._collection_key
@@ -171,6 +175,8 @@ class DailyBasicCheckpoint:
             seen: set[str] = set()
             for page_ref in manifest["pages"]:
                 page = self._read_evidence(page_ref)
+                if files is not None:
+                    files.add(Path(page_ref["path"]))
                 receipts = page.get("receipts")
                 if set(page) != {"receipts"} or not isinstance(receipts, list) or not (
                     1 <= len(receipts) <= 256
@@ -186,6 +192,8 @@ class DailyBasicCheckpoint:
                     if self._request_directory(payload["request"]) != path.parent:
                         raise ValueError("Receipt request address differs")
                     observed.add(payload["request"]["params"]["trade_date"])
+                    if files is not None:
+                        files.add(path.relative_to(self._root))
                     seen.add(str(path))
             if observed != expected:
                 raise ValueError("Evidence dates differ from completed dates")

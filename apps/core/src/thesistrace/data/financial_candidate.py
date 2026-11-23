@@ -1596,6 +1596,20 @@ class FinancialCandidateStore:
         _require_sha256(source)
         return str(source)
 
+    def first_observed_batches(self, digest: str) -> dict[str, str]:
+        manifest = self._read_family(digest)
+        entries = self._read_daily_parent_evidence_index(manifest["raw_evidence"])
+        first = {}
+        for row in entries:
+            checksum, observed = row["batch_sha256"], row["first_observed_at"]
+            first[checksum] = min(first.get(checksum, observed), observed)
+        return first
+
+    def collected_instruments(self, digest: str) -> set[str]:
+        manifest = self._read_family(digest)
+        entries = self._read_daily_parent_evidence_index(manifest["raw_evidence"])
+        return {row["instrument_id"] for row in entries}
+
     def collection_contract(
         self,
         manifest_sha256: str,

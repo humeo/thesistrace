@@ -26,8 +26,8 @@ from thesistrace.data.financial_collection import (
     FinancialRawSource,
     FinancialShardCheckpoint,
     RawFinancialBatchStore,
-    _raw_batch_content,
     _source_failure_code,
+    validated_raw_batch_content,
 )
 from thesistrace.data.financial_composition import FinancialComposition
 from thesistrace.data.financial_disclosures import (
@@ -2304,7 +2304,7 @@ class DailyFinancialStatementCollector:
                         params=parameters,
                         fields=dict(contract.endpoint_fields)[endpoint],
                     )
-                    content, payload_sha256, extent = _raw_batch_content(
+                    content, payload_sha256, extent = validated_raw_batch_content(
                         checkpoint=checkpoint,
                         parameters=parameters,
                         expected_fields=dict(contract.endpoint_fields)[endpoint],

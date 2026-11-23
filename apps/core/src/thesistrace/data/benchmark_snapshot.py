@@ -11,7 +11,7 @@ from thesistrace.benchmark.snapshot import (
     BenchmarkLevel,
     BenchmarkSnapshot,
     BenchmarkSnapshotError,
-    _decode_snapshot,
+    decode_snapshot,
     encode_benchmark_snapshot,
     validate_independent_benchmark_mount,
 )
@@ -34,7 +34,7 @@ class PreparedBenchmarkSnapshots:
         digest = hashlib.sha256(content).hexdigest()
         self._root.mkdir(parents=True, exist_ok=True)
         self._files.store(self._path(digest), digest, content)
-        return _decode_snapshot(content)
+        return decode_snapshot(content)
 
     def read(self, digest: str) -> BenchmarkSnapshot:
         from thesistrace.data.generation_files import AddressedFileError
@@ -45,7 +45,7 @@ class PreparedBenchmarkSnapshots:
             content = self._files.read(self._path(digest), digest, max_byte_count=8 * 1024 * 1024)
         except AddressedFileError as error:
             raise BenchmarkSnapshotError("BENCHMARK_SNAPSHOT_UNREADABLE") from error
-        return _decode_snapshot(content)
+        return decode_snapshot(content)
 
     def _path(self, digest: str) -> Path:
         return self._root / "snapshots" / f"{digest}.json"

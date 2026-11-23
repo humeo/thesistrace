@@ -27,6 +27,56 @@ from thesistrace.data.lifecycle import mounted_data_mutation_lock
 from thesistrace.publication.serialization import canonical_json_bytes
 
 
+def collect_indicator_evidence(root, provider, clock, *, collection_key, identity, start_date,
+                               end_date, checked_through):
+    raw = RawFinancialBatchStore(root)
+    checkpoint = FinancialIndicatorCheckpoint(
+        root,
+        collection_key=collection_key,
+        provider=provider,
+        clock=clock,
+    )
+    source = FinancialIndicatorSource(checkpoint)
+    for _shard in source.collect_report_range(
+        ts_code=identity.ts_code, start_date=start_date, end_date=end_date
+    ):
+        pass
+    observations = checkpoint.observations()
+    references = tuple(
+        sorted(
+            {
+                hashlib.sha256(canonical_json_bytes(observation)).hexdigest()
+                for observation in observations
+            }
+        )
+    )
+    evidence = raw.store(
+        canonical_json_bytes(
+            {
+                "source": "fina_indicator",
+                "collection_key": collection_key,
+                "instrument_id": identity.instrument_id,
+                "ts_code": identity.ts_code,
+                "start_date": start_date,
+                "end_date": end_date,
+                "checked_through": checked_through,
+                "completed_requests": checkpoint.completed_requests(),
+            }
+        )
+    )
+    validate_indicator_collection_evidence(raw, evidence)
+    # Receipt does not require a later research session. The same version rules
+    # still reject conflicting observations, including those outside the calendar.
+    reports = received_indicator_reports(
+        indicator_versions(
+            observations, instrument_ids={identity.ts_code: identity.instrument_id},
+            sessions=(),
+        ),
+        through=checked_through,
+    )
+    return evidence, references, reports
+
+
 @dataclass(frozen=True)
 class CompletedIndicatorCollection:
     evidence_sha256: str
@@ -45,7 +95,6 @@ class FinancialIndicatorCollector:
     ) -> None:
         self._database, self._root, self._provider, self._clock = database, root, provider, clock
         self._progress = FinancialIndicatorProgressStore(database)
-        self._raw = RawFinancialBatchStore(root)
 
     def collect(
         self,
@@ -75,49 +124,10 @@ class FinancialIndicatorCollector:
                 self._progress.require_report(
                     identity.instrument_id, report_period=period, announced_on=announced
                 )
-            checkpoint = FinancialIndicatorCheckpoint(
-                self._root,
-                collection_key=collection_key,
-                provider=self._provider,
-                clock=self._clock,
-            )
-            source = FinancialIndicatorSource(checkpoint)
-            for _shard in source.collect_report_range(
-                ts_code=identity.ts_code, start_date=start_date, end_date=end_date
-            ):
-                pass
-            observations = checkpoint.observations()
-            references = tuple(
-                sorted(
-                    {
-                        hashlib.sha256(canonical_json_bytes(observation)).hexdigest()
-                        for observation in observations
-                    }
-                )
-            )
-            evidence = self._raw.store(
-                canonical_json_bytes(
-                    {
-                        "source": "fina_indicator",
-                        "collection_key": collection_key,
-                        "instrument_id": identity.instrument_id,
-                        "ts_code": identity.ts_code,
-                        "start_date": start_date,
-                        "end_date": end_date,
-                        "checked_through": checked_through,
-                        "completed_requests": checkpoint.completed_requests(),
-                    }
-                )
-            )
-            validate_indicator_collection_evidence(self._raw, evidence)
-            # Receipt does not require a later research session. The same version rules
-            # still reject conflicting observations, including those outside the calendar.
-            reports = received_indicator_reports(
-                indicator_versions(
-                    observations, instrument_ids={identity.ts_code: identity.instrument_id},
-                    sessions=(),
-                ),
-                through=checked_through,
+            evidence, references, reports = collect_indicator_evidence(
+                self._root, self._provider, self._clock, collection_key=collection_key,
+                identity=identity, start_date=start_date, end_date=end_date,
+                checked_through=checked_through,
             )
             self._progress.record_reconciliation(
                 identity.instrument_id,

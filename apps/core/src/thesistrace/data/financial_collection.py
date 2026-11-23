@@ -596,7 +596,7 @@ class FinancialCollectionService:
                     )
                     raise failure from error
                 try:
-                    batch_content, payload_sha256, extent = _raw_batch_content(
+                    batch_content, payload_sha256, extent = validated_raw_batch_content(
                         checkpoint=checkpoint,
                         parameters=parameters,
                         expected_fields=fields,
@@ -1368,7 +1368,7 @@ def _shard_by_name(
     return matches[0]
 
 
-def _raw_batch_content(
+def validated_raw_batch_content(
     *,
     checkpoint: FinancialShardCheckpoint,
     parameters: Mapping[str, object],

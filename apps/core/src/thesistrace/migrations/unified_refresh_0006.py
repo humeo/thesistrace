@@ -13,7 +13,7 @@ from pathlib import Path
 
 from thesistrace._postgres import PostgresDatabase
 from thesistrace._postgres.schema import _fingerprint
-from thesistrace.benchmark.snapshot import BENCHMARK_SNAPSHOT_FILENAME, _decode_snapshot
+from thesistrace.benchmark.snapshot import BENCHMARK_SNAPSHOT_FILENAME, decode_snapshot
 from thesistrace.data.benchmark_snapshot import PreparedBenchmarkSnapshots
 from thesistrace.data.generation_files import AddressedFileStore
 from thesistrace.data.head_store import (
@@ -148,7 +148,7 @@ def migrate_head(
             raise ValueError("Unsupported Dataset Head source")
         snapshot_path = benchmark_root / BENCHMARK_SNAPSHOT_FILENAME
         snapshot_bytes = snapshot_path.read_bytes() if snapshot_path.exists() else None
-        snapshot = None if snapshot_bytes is None else _decode_snapshot(snapshot_bytes)
+        snapshot = None if snapshot_bytes is None else decode_snapshot(snapshot_bytes)
         updated = canonical_json_bytes(
             old
             | {

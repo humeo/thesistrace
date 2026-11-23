@@ -195,7 +195,7 @@ class DataOperator:
                 expanded = (
                     batch
                     if isinstance(batch, CanonicalBootstrapStream)
-                    else _apply_bootstrap_expansion(batch)
+                    else expand_bootstrap_batch(batch)
                 )
                 if isinstance(expanded, CanonicalSourceBatch):
                     validate_bootstrap_batch(expanded)
@@ -547,7 +547,7 @@ class DataOperator:
             )
 
 
-def _apply_bootstrap_expansion(batch: CanonicalSourceBatch) -> CanonicalSourceBatch:
+def expand_bootstrap_batch(batch: CanonicalSourceBatch) -> CanonicalSourceBatch:
     canonical = copy.deepcopy(batch.canonical)
     sessions = canonical.get("research_calendar")
     base_pool = canonical.get("base_pool")
