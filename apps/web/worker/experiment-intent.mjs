@@ -1,5 +1,6 @@
 import { ResearchError } from "./errors.mjs";
 import { validateInput } from "./contract.mjs";
+import {sha256} from "./sha256.mjs";
 
 // Object keys in the public contract are identifiers. Arrays retain their order
 // except for the factor horizons and requested metrics, which are sets.
@@ -8,8 +9,7 @@ export async function contentHash(value) {
     if (node === null || typeof node !== "object" || Array.isArray(node)) return node;
     return Object.fromEntries(Object.keys(node).sort().map(key => [key, node[key]]));
   });
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  return sha256(new TextEncoder().encode(canonical));
 }
 
 function marketInstant(value) {

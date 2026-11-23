@@ -38,28 +38,45 @@ async function objectRequest(bucket, req, res, key, corrupt) {
 }
 
 test("offline admission to direct R2 computation to published 5-session Rank IC", async t => {
-  const { env, rest, subject, clientFor } = await workspaceClient(t);
+  const { env, rest, restFor, subject, clientFor } = await workspaceClient(t);
   const tmp = await mkdtemp(path.join(tmpdir(), "thesistrace-cloud-factor-"));
   t.after(() => rm(tmp,{force:true,recursive:true}));
   const vars = { ...process.env, PYTHONPATH: [path.join(root,"apps/core/src"),path.join(root,"apps/core/tests/acceptance")].join(path.delimiter) };
-  await run("uv",[...python,"apps/core/tests/acceptance/prepare_cloud_momentum.py",tmp], { cwd:root, env:vars });
+  env.WORKOS_OPERATOR_ORGANIZATION_ID="org_operations";
+  const operator=await restFor(subject,{org_id:"org_operations",permissions:["data:manage"]});
+  const releaseCommand={idempotency_key:"prepare-momentum",as_of:"2025-10-01T00:00:00Z"};
+  assert.equal((await operator("/api/operator/data/refreshes/dataset",{method:"POST",body:JSON.stringify(releaseCommand)})).status,202);
+  const token = randomBytes(32).toString("hex");
+  await env.DB.prepare("INSERT INTO compute_nodes VALUES (?,?)").bind("test-node",createHash("sha256").update(token).digest("hex")).run();
+  const appRequest = (route,options) => app.fetch(new Request("https://product.example" + route,options),env);
+  const dataset=(suffix,body)=>appRequest("/internal/compute/datasets/"+suffix,{method:"POST",
+    headers:{Authorization:"Bearer "+token},body:body && JSON.stringify(body)});
+  const {lease_id}=await (await dataset("claim")).json();
+  const attempt=(suffix,body)=>dataset("leases/"+lease_id+"/"+suffix,body);
+  await run("uv",[...python,"apps/core/tests/acceptance/prepare_cloud_momentum.py",tmp,lease_id], { cwd:root, env:vars });
   const input = JSON.parse(await readFile(path.join(tmp,"request.json"),"utf8"));
-  const manifest = JSON.parse(await readFile(path.join(tmp,"admission.json"),"utf8"));
+  const upload=path.join(tmp,"upload");
+  const release=JSON.parse(await readFile(path.join(tmp,"release-receipt.json"),"utf8"));
+  const manifest = JSON.parse(await readFile(path.join(upload,"data","versions",release.data_ref+".json"),"utf8"));
   const formulas = JSON.parse(await readFile(path.join(tmp,"formula-parity.json"),"utf8"));
   for (const [source, valid] of Object.entries(formulas)) {
     if (valid) assert.doesNotThrow(() => signalRequirements(source,manifest),source);
     else assert.throws(() => signalRequirements(source,manifest),ResearchError,source);
   }
-  const manifestKey = "data/versions/" + manifest.data_ref + ".json";
-  await env.REPORTS.put(manifestKey,JSON.stringify(manifest));
-  await env.REPORTS.put("data/catalogs/"+manifest.catalog_ref+".json",await readFile(path.join(tmp,"catalog.json")));
-  for (const entry of await readdir(path.join(tmp,"data"),{recursive:true,withFileTypes:true})) {
+  for (const entry of await readdir(upload,{recursive:true,withFileTypes:true})) {
     if (!entry.isFile()) continue;
     const file = path.join(entry.parentPath,entry.name);
-    await env.REPORTS.put(path.relative(tmp,file).split(path.sep).join("/"),await readFile(file));
+    const bytes=await readFile(file);
+    await env.REPORTS.put(path.relative(upload,file).split(path.sep).join("/"),bytes,
+      {customMetadata:{sha256:createHash("sha256").update(bytes).digest("hex")}});
   }
-  await env.DB.prepare("INSERT INTO data_versions VALUES (?,?,?,?)")
-    .bind(manifest.data_ref,manifest.catalog_ref,manifestKey,new Date().toISOString()).run();
+  for(const phase of ["market","benchmark","financial","industry"]) {
+    assert.equal((await attempt("progress",{phase,status:"succeeded",observation_through_session:manifest.data_coverage.published_through})).status,204);
+  }
+  for(let index=0;index<release.page_count;index++) {
+    assert.equal((await attempt("verify-page",{index,release_sha256:release.release_sha256})).status,200);
+  }
+  assert.deepEqual(await (await attempt("publish")).json(),{data_ref:manifest.data_ref,outcome:"published"});
   const research = await clientFor(subject,"research:read research:execute");
   const tools = await research.listTools();
   assert.ok(tools.tools.some(t => t.name === "get_experiment"));
@@ -93,9 +110,6 @@ test("offline admission to direct R2 computation to published 5-session Rank IC"
   const receipt = await call("run_experiment",input);
   const detail = () => rest("/api/experiments/" + receipt.experiment_id).then(r => r.json());
   assert.equal((await detail()).result_ref,null);
-  const token = randomBytes(32).toString("hex");
-  await env.DB.prepare("INSERT INTO compute_nodes VALUES (?,?)").bind("test-node",createHash("sha256").update(token).digest("hex")).run();
-  const appRequest = (route,options) => app.fetch(new Request("https://product.example" + route,options),env);
   assert.equal((await appRequest("/internal/compute/claim",{method:"POST"})).status,401);
   let claimed, damageNextManifest = true;
   const server = createServer(async (req,res) => {

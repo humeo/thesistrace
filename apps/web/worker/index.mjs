@@ -6,6 +6,7 @@ import { ResearchError } from "./errors.mjs";
 import { cancelExperiment, getExperiment, submitExperiment, validatePlan } from "./experiments.mjs";
 import { ownerUsage } from "./experiment-store.mjs";
 import {dataOverview,lookupCatalog} from "./catalog.mjs";
+import {mountDataOperations} from "./operator-data.mjs";
 import { mountCompute } from "./compute.mjs";
 import { mountWorkspace } from "./personal-workspace.mjs";
 export { PersonalWorkspace } from "./personal-workspace.mjs";
@@ -49,7 +50,9 @@ async function authenticate(c, next) {
         (claims.aud !== undefined && !audiences.includes(c.env.WORKOS_CLIENT_ID))) return c.body(null, 401);
     if (refreshedSessionData) applyAuthHeaders(c, (await auth.saveSession(undefined, refreshedSessionData)).headers);
     if (!["GET", "HEAD"].includes(c.req.method) && c.req.header("Origin") !== c.env.THESISTRACE_PUBLIC_ORIGIN) return c.body(null, 403);
-    c.set("actor", { subject: session.user.id, owner: true });
+    const dataOperator=Boolean(c.env.WORKOS_OPERATOR_ORGANIZATION_ID) &&
+      session.organizationId===c.env.WORKOS_OPERATOR_ORGANIZATION_ID && session.permissions?.includes("data:manage")===true;
+    c.set("actor", { subject: session.user.id, owner: true, dataOperator });
   }
   await next();
 }
@@ -57,6 +60,7 @@ async function authenticate(c, next) {
 app.use("/api/*", authenticate);
 app.use("/mcp", authenticate);
 mountWorkspace(app);
+mountDataOperations(app);
 app.get("/api/data",async c=>c.json(await dataOverview(c.env,c.get("actor"))));
 app.get("/api/catalog/entries",async c=>{
   const query=c.req.query();

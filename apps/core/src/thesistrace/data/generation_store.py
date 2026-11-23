@@ -2713,17 +2713,23 @@ class MountedGenerationStore:
         )
         return frozenset(references)
 
-    def delete_file(self, reference: GenerationFileRef) -> bool:
+    def _reference_path(self, reference: GenerationFileRef) -> Path:
         if reference.kind == "manifest":
-            target = self._manifest_path(reference.sha256)
-        elif reference.kind == "object":
-            target = self._object_path(reference.sha256)
-        elif reference.kind == "raw_financial":
-            target = self._raw_financial_path(reference.sha256)
-        elif reference.kind == "raw_industry":
-            target = self._raw_industry_path(reference.sha256)
-        else:
-            raise GenerationStoreError("Generation file kind is invalid")
+            return self._manifest_path(reference.sha256)
+        if reference.kind == "object":
+            return self._object_path(reference.sha256)
+        if reference.kind == "raw_financial":
+            return self._raw_financial_path(reference.sha256)
+        if reference.kind == "raw_industry":
+            return self._raw_industry_path(reference.sha256)
+        raise GenerationStoreError("Generation file kind is invalid")
+
+    def read_file(self, reference: GenerationFileRef) -> tuple[str, bytes]:
+        path = self._reference_path(reference)
+        return path.relative_to(self._root).as_posix(), self._files.read(path, reference.sha256)
+
+    def delete_file(self, reference: GenerationFileRef) -> bool:
+        target = self._reference_path(reference)
         try:
             return self._files.delete(target)
         except AddressedFileError as error:

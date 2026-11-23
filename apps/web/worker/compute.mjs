@@ -1,6 +1,8 @@
 import { ResearchError } from "./errors.mjs";
 import { validateResponse } from "./contract.mjs";
 import { notifyExperiment } from "./completion-events.mjs";
+import {mountDatasetCompute} from "./dataset-publication.mjs";
+import {sha256} from "./sha256.mjs";
 
 const leaseSeconds = 120;
 const leaseConflict = () => new ResearchError("STATE_CONFLICT", "This node does not hold the current experiment lease");
@@ -9,8 +11,7 @@ const missingFile = () => new ResearchError("TEMPORARILY_UNAVAILABLE", "Attempt 
 async function machineIdentity(c, next) {
   const token = /^Bearer ([A-Za-z0-9._~-]{32,256})$/.exec(c.req.header("Authorization") ?? "")?.[1];
   if (!token) return c.body(null, 401);
-  const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))),
-    b => b.toString(16).padStart(2, "0")).join("");
+  const hash = await sha256(new TextEncoder().encode(token));
   const node = await c.env.DB.prepare("SELECT node_id FROM compute_nodes WHERE token_sha256=?").bind(hash).first("node_id");
   if (!node) return c.body(null, 401);
   c.set("node", node);
@@ -86,6 +87,7 @@ async function publish(c) {
 
 export function mountCompute(app) {
   app.use("/internal/compute/*", machineIdentity);
+  mountDatasetCompute(app);
   app.post("/internal/compute/claim", claim);
   const base = "/internal/compute/experiments/:experiment/leases/:lease";
   app.post(base + "/renew", async c => {

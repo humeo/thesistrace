@@ -49,8 +49,8 @@ export async function workspaceClient(t,bindings) {
   });
   const signed = (claims, iss, aud, sub) => new SignJWT(claims).setIssuer(iss).setAudience(aud)
     .setSubject(sub).setIssuedAt().setExpirationTime("10m").setProtectedHeader({ alg: "RS256", kid: "fixture" }).sign(privateKey);
-  async function restFor(user) {
-    const token = await signed({ sid: crypto.randomUUID(), auth_time: Math.floor(Date.now()/1000) }, sessionIssuer, env.WORKOS_CLIENT_ID, user);
+  async function restFor(user, organizationClaims={}) {
+    const token = await signed({ sid: crypto.randomUUID(), auth_time: Math.floor(Date.now()/1000), ...organizationClaims }, sessionIssuer, env.WORKOS_CLIENT_ID, user);
     const seal = await sessionEncryption.sealData({ user: { id: user }, accessToken: token, refreshToken: "test" }, {
       password: env.WORKOS_COOKIE_PASSWORD, ttl: 0,
     });
