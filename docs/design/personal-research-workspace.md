@@ -152,3 +152,15 @@ D1 批处理会在 SQL 报错时整体回滚，条件更新命中零行本身是
 - 从全局入口打开新对话且未选项目时的归属。
 - 新对话仅给出简称时，查找候选实验的默认范围。有歧义时通过 `ask_user` 选择。
 - 主对话忙碌时普通发送的默认方式，以及首版是否提供独立的 Side chat 入口。
+
+### 已有 D1 快照升级到清单版本 0007
+
+升级前用 Wrangler 导出 D1，保留 R2 原始对象和原行情代的挂载备份。应用 0007 时，数据库从已成功发布的更新回执建立快照与文件清单的对应关系。对于 0006 以前已经登记、尚无清单回执的版本，用下列查询找出原引用和原清单路径。
+
+```sql
+SELECT v.data_ref, v.manifest_key FROM data_versions v
+LEFT JOIN dataset_inventories i USING (data_ref)
+WHERE i.data_ref IS NULL;
+```
+
+在带有原行情代备份的计算节点上执行 `python -m thesistrace.migrations.cloud_dataset_inventory --data-ref <原引用> --manifest-key <原清单路径> --output-sql <登记文件>`。工具读取指定版本，上传缺少的不可变文件，并在空目录从 R2 恢复、核验整个数据代，成功后才生成 SQL。用 Wrangler 对已备份的同一 D1 执行该文件。登记语句核对原引用、目录和清单路径，可重复执行。遇到文件哈希错误或坐标冲突时，修复备份后重试。重新查询确认待登记列表为空，再开放运营更新。

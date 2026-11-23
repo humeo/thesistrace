@@ -72,4 +72,15 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   await apply();
   assert.equal((await query("SELECT name FROM d1_migrations")).length,6);
   assert.equal((await query("SELECT manifest_key FROM published_results"))[0].manifest_key,"fixture/report.json");
+  const inventory="0007_dataset_inventory.sql";
+  await invoke("export","DB","--output","before-inventory.sql");
+  assert.match(await readFile(path.join(dir,"before-inventory.sql"),"utf8"),/fixture\/report\.json/);
+  await writeFile(path.join(migrations,inventory),(await readFile(new URL(inventory,source),"utf8"))+"\nDROP TABLE deliberately_missing;");
+  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("deliberately_missing"));
+  assert.equal((await query("SELECT 1 FROM sqlite_master WHERE name='dataset_inventories'")).length,0);
+  await install(inventory);
+  await apply();
+  await apply();
+  assert.equal((await query("SELECT name FROM d1_migrations")).length,7);
+  assert.equal((await query("SELECT manifest_key FROM published_results"))[0].manifest_key,"fixture/report.json");
 });

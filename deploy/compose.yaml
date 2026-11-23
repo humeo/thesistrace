@@ -381,14 +381,17 @@ services:
       - thesistrace-data-operator
       - worker
     environment:
-      <<: *core-environment
+      THESISTRACE_INTERNAL_API_ORIGIN:
+      THESISTRACE_COMPUTE_TOKEN:
+      THESISTRACE_S3_ENDPOINT_URL:
+      THESISTRACE_S3_ACCESS_KEY_ID:
+      THESISTRACE_S3_SECRET_ACCESS_KEY:
+      THESISTRACE_S3_BUCKET:
+      THESISTRACE_S3_REGION: auto
+      THESISTRACE_DATA_MOUNT: /var/lib/thesistrace/compute-cache
       THESISTRACE_TUSHARE_TOKEN: ${THESISTRACE_TUSHARE_TOKEN:?THESISTRACE_TUSHARE_TOKEN is required}
     volumes:
-      - canonical-data:/var/lib/thesistrace/canonical-data
-      - benchmark-data:/var/lib/thesistrace/benchmark-data
-    depends_on:
-      initialize:
-        condition: service_completed_successfully
+      - dataset-compute-cache:/var/lib/thesistrace/compute-cache
     restart: unless-stopped
 
   web:
@@ -410,6 +413,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  dataset-compute-cache:
   compute-cache:
   model-settlements:
   batch-attempt-control:

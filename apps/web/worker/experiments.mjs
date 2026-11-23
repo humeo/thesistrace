@@ -61,12 +61,12 @@ function validateFactor(task, run, manifest, definition) {
   if (!manifest.universes.includes(definition.universe_ref)) invalid("Unknown stock universe", "/plan/task/signal/universe_ref");
   if (!task.metrics.every(metric => manifest.metrics.includes(metric))) invalid("Unknown factor metric", "/plan/task/metrics");
   const period = run.period;
+  const { lookback, families, fields, industryWarmup } = signalRequirements(definition.expression, manifest);
   const first = manifest.research_sessions.indexOf(period.decision_from);
   const last = manifest.research_sessions.indexOf(period.decision_to);
   if (period.decision_to < period.decision_from) invalid("Decision dates must be ordered","/run/period");
   if (first < 0 || last < 0) throw new SnapshotCoverageError("Expected trading sessions in this data version","/run/period");
   if (period.observe_through !== period.decision_to + "T15:00:00+08:00") invalid("Factor observation ends at the final decision close", "/run/period/observe_through");
-  const { lookback, families, fields, industryWarmup } = signalRequirements(definition.expression, manifest);
   if (first < lookback) throw new SnapshotCoverageError("Insufficient warmup sessions","/run/period/decision_from");
   if (definition.neutralization === "industry") families.add("equity.industry_membership");
   if (families.has("equity.industry_membership")) fields.add("industry_membership");
@@ -96,7 +96,7 @@ async function compileHistorical(env,owner,input,run,useScope) {
   if (task.kind !== "factor_evaluation") invalid("A strategy requires portfolio admission", "/plan/task/kind");
   normalizeResearch(plan,run);
   const subject = await resolveSignal(env.DB, owner, plan.catalog_ref, task.signal, useScope);
-  const {row:version,value:assessment}=await selectResearchData(env,run.data_ref,plan.catalog_ref,
+  const {row:version,value:assessment}=await selectResearchData(env,run.data_ref,plan.catalog_ref,run.period,
     manifest=>validateFactor(task,run,manifest,subject.definition));
   run.data_ref=version.data_ref;
   task.signal = { signal_ref: subject.signal_ref };

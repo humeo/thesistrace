@@ -45,6 +45,8 @@ if __name__ == "__main__":
     (output / "request.json").write_text(json.dumps(command))
     sources = (
         "pct_change(close,20)",
+        "ｃｌｏｓｅ",
+        "(" * 201 + "close" + ")" * 201,
         "pct_change(close,0x14)",
         "pct_change(close,020)",
         "close + 1_000",

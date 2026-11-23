@@ -74,27 +74,33 @@ test("a missing shard, a cancelled lease and a lost publication response preserv
     assert.equal(detail.counts.matched,2);
   }
   const families=["equity.eod_price","equity.financial_pit","equity.financial_indicator","equity.industry_membership"];
-  const generation=Buffer.from(JSON.stringify({data_through_session:stage.observation_through_session,
-    families:families.map(family_id=>({family_id}))}));
-  const benchmark=Buffer.from("benchmark");
-  const benchmarkHash=hash(benchmark),benchmarkKey="data/benchmarks/"+benchmarkHash+".json";
   const shard=Buffer.from("partition");
+  const family=Buffer.from(JSON.stringify({objects:[{sha256:hash(shard)}]}));
+  const familyHash=hash(family);
+  const familyKey="data/manifests/sha256/"+familyHash.slice(0,2)+"/"+familyHash+".json";
+  const generation=Buffer.from(JSON.stringify({data_through_session:stage.observation_through_session,
+    families:families.map(family_id=>({family_id,manifest_sha256:familyHash}))}));
+  const benchmark=Buffer.from(JSON.stringify({format:"thesistrace-benchmark-snapshot",benchmark:{id:"csi300-price-index-open"},
+    coverage:{end_session:stage.observation_through_session,session_count:1},
+    levels:[{session:stage.observation_through_session,open_level:"100",close_level:"101"}]}));
+  const benchmarkHash=hash(benchmark),benchmarkKey="data/benchmarks/"+benchmarkHash+".json";
   const rootHash=hash(generation),shardHash=hash(shard);
   const rootKey="data/manifests/sha256/"+rootHash.slice(0,2)+"/"+rootHash+".json";
   const shardKey="data/objects/sha256/"+shardHash.slice(0,2)+"/"+shardHash+".parquet";
   const put=(key,bytes)=>env.REPORTS.put(key,bytes,{customMetadata:{sha256:hash(bytes)}});
-  const admission={...manifest,data_ref:"D2",benchmark_sha256:benchmarkHash,generation_sha256:rootHash,data_coverage:{published_through:"2025-09-30"},field_coverage:{}};
+  const admission={...manifest,data_ref:"D2",research_sessions:[stage.observation_through_session],benchmark_sha256:benchmarkHash,generation_sha256:rootHash,data_coverage:{published_through:"2025-09-30"},field_coverage:{}};
   const admissionBody=JSON.stringify(admission);
   await put("data/versions/D2.json",admissionBody);
   const catalogBody=JSON.stringify({catalog_ref:manifest.catalog_ref,entries:[{id:"close",kind:"field"}]});
   await put("data/catalogs/"+manifest.catalog_ref+".json",catalogBody);
-  const tableBody=JSON.stringify([{key:rootKey,sha256:rootHash,bytes:generation.length},{key:benchmarkKey,sha256:benchmarkHash,bytes:benchmark.length},{key:shardKey,sha256:shardHash,bytes:shard.length}]);
+  const tableBody=JSON.stringify([{key:rootKey,sha256:rootHash,bytes:generation.length},{key:benchmarkKey,sha256:benchmarkHash,bytes:benchmark.length},{key:shardKey,sha256:shardHash,bytes:shard.length},{key:familyKey,sha256:familyHash,bytes:family.length}]);
   const prefix="data-refresh/"+job.lease_id+"/";
   await put(prefix+"pages/"+hash(tableBody)+".json",tableBody);
   const releaseBody=JSON.stringify({data_ref:"D2",catalog_ref:manifest.catalog_ref,generation_sha256:rootHash,benchmark_sha256:benchmarkHash,
     admission_sha256:hash(admissionBody),catalog_sha256:hash(catalogBody),pages:[hash(tableBody)]});
   await put(prefix+"release.json",releaseBody);
   await put(rootKey,generation);
+  await put(familyKey,family);
   await put(benchmarkKey,benchmark);
   const verify={index:0,release_sha256:hash(releaseBody)};
   assert.equal((await node("verify-page",verify)).status,503);
@@ -110,4 +116,16 @@ test("a missing shard, a cancelled lease and a lost publication response preserv
   }
   assert.equal(await head(),"D2");
   assert.equal(await env.DB.prepare("SELECT COUNT(*) FROM data_versions").first("COUNT(*)"),2);
+  await post("dataset",{...command,idempotency_key:"omitted-member"});
+  const incomplete=await (await machine("claim")).json();
+  const verifyIncomplete=(suffix,body)=>machine("leases/"+incomplete.lease_id+"/"+suffix,body);
+  const nested=JSON.stringify(JSON.parse(tableBody).filter(member=>member.key!==shardKey));
+  const nextPrefix="data-refresh/"+incomplete.lease_id+"/";
+  const metadata=JSON.stringify({...JSON.parse(releaseBody),pages:[hash(nested)]});
+  await put(nextPrefix+"pages/"+hash(nested)+".json",nested);
+  await put(nextPrefix+"release.json",metadata);
+  for(const phase of ["market","benchmark","financial","industry"]) await verifyIncomplete("progress",{...stage,phase});
+  assert.equal((await verifyIncomplete("verify-page",{index:0,release_sha256:hash(metadata)})).status,200);
+  assert.equal((await verifyIncomplete("publish")).status,503);
+  assert.equal(await head(),"D2");
 });

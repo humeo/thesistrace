@@ -14,7 +14,7 @@ from thesistrace.data.daily_basic_evidence import (
     MARKET_SOURCE_RECEIPT_DIRECTORY,
     DailyBasicCheckpoint,
 )
-from thesistrace.data.generation_files import AddressedFileStore
+from thesistrace.data.generation_files import AddressedFileError, AddressedFileStore
 from thesistrace.data.generation_store import GenerationFileRef, MountedGenerationStore
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_authoring.edge_catalog import admission_manifest, catalog_document
@@ -31,8 +31,6 @@ def stage_dataset(
     industry_source_sha256: str | None = None,
 ) -> dict:
     """The inventory is derived from the validated generation graph, never a directory listing."""
-    page_digests = []
-    prefix = f"data-refresh/{lease}/"
     catalog = catalog_document()
     benchmark_hash = hashlib.sha256(benchmark).hexdigest() if benchmark is not None else None
     identity = {
@@ -44,12 +42,45 @@ def stage_dataset(
     admission = admission_manifest(data_ref, generations.open_admission(generation))
     admission["benchmark_sha256"] = benchmark_hash
 
-    def write_json(key: str, document: dict) -> str:
-        content = canonical_json_bytes(document)
-        digest = hashlib.sha256(content).hexdigest()
-        check()
-        put(key, content, digest)
-        return digest
+    pages = stage_inventory(
+        generations,
+        generation,
+        benchmark,
+        lease,
+        put,
+        check,
+        industry_source_sha256=industry_source_sha256,
+    )
+    release = {
+        **identity,
+        "data_ref": data_ref,
+        "pages": pages,
+        "admission_sha256": write_json(f"data/versions/{data_ref}.json", admission, put, check),
+        "catalog_sha256": write_json(
+            f"data/catalogs/{catalog['catalog_ref']}.json", catalog, put, check
+        ),
+    }
+    return {
+        "release_sha256": write_json(f"data-refresh/{lease}/release.json", release, put, check),
+        "page_count": len(pages),
+        "data_ref": data_ref,
+    }
+
+
+def write_json(key, document, put, check):
+    content = canonical_json_bytes(document)
+    digest = hashlib.sha256(content).hexdigest()
+    check()
+    put(key, content, digest)
+    return digest
+
+
+def stage_inventory(
+    generations, generation, benchmark, lease, put, check, *, industry_source_sha256=None
+):
+    page_digests = []
+    prefix = f"data-refresh/{lease}/"
+    benchmark_hash = hashlib.sha256(benchmark).hexdigest() if benchmark is not None else None
 
     def members():
         references = set(generations.referenced_files(generation))
@@ -94,18 +125,7 @@ def stage_dataset(
         check()
         put(f"{prefix}pages/{digest}.json", raw, digest)
         page_digests.append(digest)
-    release = {
-        **identity,
-        "data_ref": data_ref,
-        "pages": page_digests,
-        "admission_sha256": write_json(f"data/versions/{data_ref}.json", admission),
-        "catalog_sha256": write_json(f"data/catalogs/{catalog['catalog_ref']}.json", catalog),
-    }
-    return {
-        "release_sha256": write_json(prefix + "release.json", release),
-        "page_count": len(page_digests),
-        "data_ref": data_ref,
-    }
+    return page_digests
 
 
 def restore_dataset(generations, claim, read, check):
@@ -155,12 +175,18 @@ def restore_dataset(generations, claim, read, check):
             ):
                 raise ValueError("Invalid published dataset file address")
             destination = generations.root / key.removeprefix("data/")
-            if destination.exists():
-                files.read(destination, digest, expected_byte_count=member["bytes"])
-            else:
+            needs_copy = not destination.exists()
+            if not needs_copy:
+                try:
+                    files.read(destination, digest, expected_byte_count=member["bytes"])
+                except AddressedFileError:
+                    needs_copy = True
+            if needs_copy:
                 body = verified(key, digest)
                 if len(body) != member["bytes"]:
                     raise ValueError("Published dataset file size mismatch")
+                if destination.exists():
+                    files.delete(destination)
                 files.store(destination, digest, body)
             root_found |= (
                 key == f"data/manifests/{shard}.json" and digest == release["generation_sha256"]
@@ -172,6 +198,7 @@ def restore_dataset(generations, claim, read, check):
 
 def put_immutable(s3, bucket: str, key: str, body: bytes, digest: str) -> None:
     """R2 enforces the checksum on upload and create-only semantics on reuse."""
+
     def verify_existing(saved):
         if saved["ContentLength"] != len(body) or saved["Metadata"].get("sha256") != digest:
             raise ValueError("Conflicting immutable dataset file")

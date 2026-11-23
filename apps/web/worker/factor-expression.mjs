@@ -38,7 +38,12 @@ export function signalRequirements(source, manifest) {
   source = source.replace(/(?<![\w.])(\d(?:_?\d)*)\.(?=[eE][+-]?\d|[^\w.]|$)/g, "$1.0");
   const text = node => source.slice(node.from, node.to);
   const tree = parser.parse(source);
-  tree.iterate({ enter(node) { if (node.type.isError) reject("Invalid signal syntax"); } });
+  let parentheses=0;
+  tree.iterate({ enter(node) {
+    if (node.type.isError) reject("Invalid signal syntax");
+    if (node.name==="(" && ++parentheses>200) reject("Too many nested parentheses");
+    if (node.name===")") parentheses--;
+  } });
   const [statement, extra] = children(tree.topNode);
   if (extra || statement?.name !== "ExpressionStatement" || children(statement).length !== 1) reject("Expected one expression");
   const families = new Set(["equity.eod_price"]);
@@ -62,8 +67,9 @@ export function signalRequirements(source, manifest) {
       return { type: "number", lookback: 0, integer: integer ? Number(literal) : null };
     }
     if (node.name === "VariableName") {
-      const name = text(node);
-      if (!Object.hasOwn(manifest.fields, name)) throw new SnapshotCoverageError("Unavailable signal field: " + name,path);
+      const name = text(node).normalize("NFKC");
+      if (manifest.catalog_fields && !Object.hasOwn(manifest.catalog_fields,name)) reject("Unknown signal field: "+name);
+      if (!Object.hasOwn(manifest.fields, name)) throw new SnapshotCoverageError("Unavailable signal field: " + name,path,name);
       families.add(manifest.fields[name]);
       fields.add(name);
       return { type: "numeric_series", lookback: 0 };
@@ -86,7 +92,7 @@ export function signalRequirements(source, manifest) {
     let callee = items[0];
     while (callee.name === "ParenthesizedExpression") callee = children(callee)[1];
     if (callee.name !== "VariableName") reject("Expected a named signal operator");
-    const name = text(callee);
+    const name = text(callee).normalize("NFKC");
     if (!Object.hasOwn(manifest.operators, name)) reject("Unknown signal operator: " + name);
     const op = manifest.operators[name];
     const argumentsList = children(items[1]).filter(n => !["(", ")", ","].includes(n.name));

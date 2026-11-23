@@ -55,6 +55,9 @@ def admission_manifest(data_ref: str, snapshot: MountedGenerationAdmission) -> d
             sorted(set(gaps.values())),
         ),
         "field_coverage": field_coverage,
+        "catalog_fields": {
+            field.alpha.identifier: field.family_id for field in alpha_field_catalog()
+        },
         "family_coverage": {key: bounds.model_dump(mode="json") for key, bounds in covered.items()},
         "fields": {
             field.alpha.identifier: field.family_id

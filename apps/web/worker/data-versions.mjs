@@ -1,7 +1,7 @@
 import {ResearchError} from "./errors.mjs";
 
 export class SnapshotCoverageError extends ResearchError {
-  constructor(message,path) { super("INVALID_PLAN",message,path); }
+  constructor(message,path,field=null) { super("INVALID_PLAN",message,path); this.field=field; }
 }
 
 export async function readPublishedData(env,row) {
@@ -25,23 +25,34 @@ export async function catalogVersion(env,dataRef,catalogRef) {
 }
 
 // Published rows are immutable. Seek backwards only when an input is missing from a newer snapshot.
-export async function selectResearchData(env,dataRef,catalogRef,inspect) {
+export async function selectResearchData(env,dataRef,catalogRef,period,inspect) {
   const db=env.DB;
-  let previous,coverage;
-  for (;;) {
-    const row=dataRef ? await db.prepare("SELECT * FROM data_versions WHERE data_ref=?").bind(dataRef).first() :
-      previous ? await db.prepare(`SELECT * FROM data_versions WHERE catalog_ref=? AND (published_at,data_ref)<(?,?)
-        ORDER BY published_at DESC,data_ref DESC LIMIT 1`).bind(catalogRef,previous.published_at,previous.data_ref).first() :
-        await db.prepare("SELECT * FROM data_versions WHERE catalog_ref=? ORDER BY published_at DESC,data_ref DESC LIMIT 1")
-          .bind(catalogRef).first();
-    if (!row) throw coverage ?? new ResearchError("DATA_REF_UNAVAILABLE","No published data version is available","/run/data_ref");
-    if (catalogRef!==row.catalog_ref) throw new ResearchError("INVALID_PLAN","Catalog does not match the selected data","/plan/catalog_ref");
-    const manifest=await readPublishedData(env,row);
-    try { return {row,manifest,value:inspect(manifest)}; }
-    catch (error) {
-      if (dataRef || !(error instanceof SnapshotCoverageError)) throw error;
-      coverage ??= error;
-      previous=row;
+  let row=dataRef ? await db.prepare("SELECT * FROM data_versions WHERE data_ref=?").bind(dataRef).first() :
+    await db.prepare("SELECT * FROM data_versions WHERE catalog_ref=? ORDER BY published_at DESC,data_ref DESC LIMIT 1").bind(catalogRef).first();
+  if(!row) throw new ResearchError("DATA_REF_UNAVAILABLE","No published data version is available","/run/data_ref");
+  if(row.catalog_ref!==catalogRef) throw new ResearchError("INVALID_PLAN","Catalog does not match the selected data","/plan/catalog_ref");
+  let manifest=await readPublishedData(env,row);
+  let firstError;
+  const missingFields=new Set();
+  let candidates=[];
+  for(;;){
+    try {return {row,manifest,value:inspect(manifest)};}
+    catch(error){
+      if(dataRef || !(error instanceof SnapshotCoverageError)) throw error;
+      firstError??=error;
+      if(error.field && !missingFields.has(error.field)) {missingFields.add(error.field);candidates=[];}
     }
+    if(!candidates.length){
+      const matches=await db.prepare(`SELECT v.* FROM data_versions v LEFT JOIN dataset_search_bounds b USING(data_ref)
+        WHERE v.catalog_ref=? AND (v.published_at,v.data_ref)<(?,?) AND (
+          b.data_ref IS NULL OR (b.first_session<=? AND b.last_session>=? AND NOT EXISTS(
+            SELECT 1 FROM json_each(?) needed WHERE needed.value NOT IN(SELECT value FROM json_each(b.fields_json)))))
+        ORDER BY v.published_at DESC,v.data_ref DESC LIMIT 32`)
+        .bind(catalogRef,row.published_at,row.data_ref,period.decision_from,period.decision_to,JSON.stringify([...missingFields])).all();
+      candidates=matches.results;
+      if(!candidates.length)throw firstError;
+    }
+    row=candidates.shift();
+    manifest=await readPublishedData(env,row);
   }
 }

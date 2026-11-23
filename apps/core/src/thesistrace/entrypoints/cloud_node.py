@@ -39,23 +39,29 @@ def active_lease(gateway, base):
 
 
 @contextmanager
-def node_clients():
+def node_storage():
     cache = Path(os.environ["THESISTRACE_DATA_MOUNT"])
     cache.mkdir(parents=True, exist_ok=True)
+    with closing(
+        boto3.client(
+            "s3",
+            endpoint_url=os.environ["THESISTRACE_S3_ENDPOINT_URL"],
+            region_name=os.environ.get("THESISTRACE_S3_REGION", "auto"),
+            aws_access_key_id=os.environ["THESISTRACE_S3_ACCESS_KEY_ID"],
+            aws_secret_access_key=os.environ["THESISTRACE_S3_SECRET_ACCESS_KEY"],
+        )
+    ) as s3:
+        yield s3, os.environ["THESISTRACE_S3_BUCKET"], cache
+
+
+@contextmanager
+def node_clients():
     with (
         httpx.Client(
             base_url=os.environ["THESISTRACE_INTERNAL_API_ORIGIN"],
             headers={"Authorization": "Bearer " + os.environ["THESISTRACE_COMPUTE_TOKEN"]},
             timeout=30,
         ) as gateway,
-        closing(
-            boto3.client(
-                "s3",
-                endpoint_url=os.environ["THESISTRACE_S3_ENDPOINT_URL"],
-                region_name=os.environ.get("THESISTRACE_S3_REGION", "auto"),
-                aws_access_key_id=os.environ["THESISTRACE_S3_ACCESS_KEY_ID"],
-                aws_secret_access_key=os.environ["THESISTRACE_S3_SECRET_ACCESS_KEY"],
-            )
-        ) as s3,
+        node_storage() as (s3, bucket, cache),
     ):
-        yield gateway, s3, os.environ["THESISTRACE_S3_BUCKET"], cache
+        yield gateway, s3, bucket, cache

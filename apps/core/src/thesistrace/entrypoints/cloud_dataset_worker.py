@@ -19,10 +19,23 @@ from thesistrace.data.cloud_refresh import prepare_benchmark, prepare_industry, 
 from thesistrace.data.daily_basic_evidence import MARKET_SOURCE_RECEIPT_DIRECTORY
 from thesistrace.data.financial_candidate import FinancialCandidateError
 from thesistrace.data.financial_collection import FinancialCollectionError
+from thesistrace.data.generation_files import AddressedFileError
 from thesistrace.data.generation_store import GenerationStoreError, MountedGenerationStore
 from thesistrace.data.industry_source import IndustrySourceError
 from thesistrace.data.source import DataSourceError, RawSourceError
 from thesistrace.entrypoints.cloud_node import LeaseLost, active_lease, node_clients
+
+DATASET_ERRORS = (
+    AddressedFileError,
+    ValueError,
+    DataSourceError,
+    RawSourceError,
+    GenerationStoreError,
+    FinancialCandidateError,
+    FinancialCollectionError,
+    IndustrySourceError,
+)
+POLL_ERRORS = (*DATASET_ERRORS, httpx.HTTPError, BotoCoreError, ClientError, LeaseLost)
 
 
 def run_dataset_claim(gateway, s3, bucket, cache, provider, financial_source, bootstrap_contract):
@@ -120,15 +133,7 @@ def run_dataset_claim(gateway, s3, bucket, cache, provider, financial_source, bo
                 ).raise_for_status()
             check()
             gateway.post(base + "/publish").raise_for_status()
-        except (
-            ValueError,
-            DataSourceError,
-            RawSourceError,
-            GenerationStoreError,
-            FinancialCandidateError,
-            FinancialCollectionError,
-            IndustrySourceError,
-        ) as error:
+        except DATASET_ERRORS as error:
             check()
             logging.warning("Dataset update %s failed (%s)", key, type(error).__name__)
             gateway.post(base + "/fail").raise_for_status()
@@ -144,19 +149,7 @@ def run_dataset_worker(*, once, stop, provider, financial_source, bootstrap_cont
                 worked = run_dataset_claim(
                     gateway, s3, bucket, cache, provider, financial_source, bootstrap_contract
                 )
-            except (
-                ValueError,
-                DataSourceError,
-                RawSourceError,
-                GenerationStoreError,
-                FinancialCandidateError,
-                FinancialCollectionError,
-                IndustrySourceError,
-                httpx.HTTPError,
-                BotoCoreError,
-                ClientError,
-                LeaseLost,
-            ) as error:
+            except POLL_ERRORS as error:
                 if once:
                     raise
                 logging.warning("Dataset poll deferred (%s)", type(error).__name__)

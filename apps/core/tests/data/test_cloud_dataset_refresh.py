@@ -101,6 +101,10 @@ def test_recorded_sources_extend_one_complete_market_and_financial_generation(tm
         )
     previous, benchmark = restore_dataset(store, claim, objects.__getitem__, guard)
     assert previous == one.manifest_sha256
+    corrupted = store.root / raw_key.removeprefix("data/")
+    corrupted.write_bytes(b"damaged SSD copy")
+    restore_dataset(store, claim, objects.__getitem__, guard)
+    assert corrupted.read_bytes() == objects[raw_key]
     update = ReplayTushareRefreshBundle(
         [FIXTURES / "tushare-financial-dataset-refresh-replay.json"]
     )
