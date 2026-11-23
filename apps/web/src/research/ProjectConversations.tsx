@@ -1,6 +1,6 @@
 import React from "react";
 import { Bubble, Sender } from "@ant-design/x";
-import XMarkdown from "@ant-design/x-markdown";
+const AssistantMarkdown = React.lazy(() => import("../chat/AssistantMarkdown").then(({AssistantMarkdown})=>({default:AssistantMarkdown})));
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "../i18n";
 import { Button } from "../components/ui/button";
@@ -56,7 +56,7 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
   });
   const latest = history.data?.pages[0];
   const items = history.data?.pages.slice().reverse().flatMap(page => page.messages) ?? [];
-  return <ChatUiProvider appearance={document.documentElement.classList.contains("dark") ? "dark" : "light"}><div className="mx-auto flex min-h-[30rem] max-w-[808px] flex-col gap-5">
+  return <ChatUiProvider><div className="mx-auto flex min-h-[30rem] max-w-[808px] flex-col gap-5">
     {history.isError && <Notice retry={() => void history.refetch()} />}
     {history.isPending && <p role="status">{t("loading")}</p>}
     {history.hasNextPage && <Button variant="ghost" size="sm" disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>{t("older")}</Button>}
@@ -64,7 +64,7 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
       key:item.id, role:item.kind === "user" ? "user" : "ai",
       placement:item.kind === "user" ? "end" : "start", variant:item.kind === "user" ? "filled" : "borderless",
       content:item.kind === "report" ? <a href={reportLink(item.result_ref)}>{t("openReport")} <code>{item.result_ref}</code></a> :
-        item.kind === "assistant" ? <div aria-label={t("assistant")}><XMarkdown content={item.text} /></div> :
+        item.kind === "assistant" ? <div aria-label={t("assistant")}><React.Suspense fallback={<p>{item.text}</p>}><AssistantMarkdown content={item.text} /></React.Suspense></div> :
         <><p className="whitespace-pre-wrap">{item.text}</p>{item.failure && <p role="alert">{t("failed")} <code>{item.failure}</code></p>}</>,
     }))} />
     {latest?.running && <p role="status" className="whitespace-pre-wrap text-sm text-muted-foreground">{latest.partial || t("working")}</p>}
@@ -73,7 +73,7 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
       <Select value={ref} onValueChange={value => setRef(value ?? "")}>
         <SelectTrigger aria-label={t("chooseReport")}><SelectValue placeholder={t("chooseReport")} /></SelectTrigger>
         <SelectContent>{records.data?.items.filter(item=>item.result_ref).map(item =>
-          <SelectItem key={item.experiment_id} value={item.result_ref!}>{item.name || item.experiment_id}</SelectItem>)}</SelectContent>
+          <SelectItem key={item.result_ref} value={item.result_ref!}>{item.name || item.experiment_id} · {item.result_ref}</SelectItem>)}</SelectContent>
       </Select>
       <Button size="sm" variant="outline" disabled={!ref || attach.isPending} onClick={()=>attach.mutate()}>{t("reference")}</Button>
     </div>

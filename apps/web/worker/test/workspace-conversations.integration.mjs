@@ -114,14 +114,14 @@ test("a researcher's projects, independent Pi transcripts and report references 
   assert.equal((await other("/api/results/" + result_ref)).status,404);
   assert.equal((await device("/api/results/" + result_ref)).status,200);
   assert.equal((await runtime.listDurableObjectIds("TestWorkspace")).length,2);
-  if (process.env.THESISTRACE_TEST_DESKTOP === "1") {
-    const {checkWorkspaceDesktop} = await import("./workspace-desktop.mjs");
-    await checkWorkspaceDesktop(t,rest,device,result_ref);
-  }
   const followupVersion = structuredClone(fixture);
   const newer = "R2";
   for (const document of [followupVersion.manifest,followupVersion.daily,followupVersion.summary]) document.result_ref = newer;
   await publishMomentumFixture(env,account.researcher_id,followupVersion);
+  if (process.env.THESISTRACE_TEST_DESKTOP === "1") {
+    const {checkWorkspaceDesktop} = await import("./workspace-desktop.mjs");
+    await checkWorkspaceDesktop(t,rest,device,result_ref,newer);
+  }
   await send(rest,second + "/reports",{result_ref:newer});
   assert.deepEqual((await send(device,endpoint + "/" + a.id)).reports,[{experiment_id,result_ref:newer}]);
   assert.ok((await send(device,first)).messages.filter(m=>m.kind==="report").every(m=>m.result_ref===result_ref));

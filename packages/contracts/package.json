@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./chat-title": {
+      "types": "./chat-title.d.mts",
+      "import": "./chat-title.mjs"
+    },
     "./chat-events": {
       "types": "./chat-events.d.mts",
       "import": "./chat-events.mjs"
@@ -30,6 +34,8 @@
     }
   },
   "files": [
+    "chat-title.mjs",
+    "chat-title.d.mts",
     "chat-events.mjs",
     "chat-events.d.mts",
     "context-window.mjs",

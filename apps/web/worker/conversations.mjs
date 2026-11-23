@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { defineDoc, defineDocFamily, InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
 import { ResearchError } from "./errors.mjs";
+import { messageSessionTitle } from "@thesistrace/contracts/chat-title";
 
 const directory = defineDoc({kind:"workspace.projects",version:1,scope:"session",initial:() => ({items:[]})});
 const projectDoc = defineDocFamily({kind:"workspace.project",version:1,scope:"session",family:true,
@@ -83,7 +84,7 @@ export class Conversations {
     if (project.conversations.find(item=>item.id===id)?.title === null) {
       await this.harness.commit(async tx => {
         const row = (await tx.doc(projectDoc,projectId,project.title)).conversations.find(item=>item.id===id);
-        row.title ??= Array.from(input.text).slice(0,48).join("");
+        row.title ??= messageSessionTitle(input.text);
       },context);
     }
     return {submission_id:submission.id};

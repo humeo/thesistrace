@@ -4,7 +4,7 @@ import { chromium, expect } from "@playwright/test";
 import { preview } from "vite";
 
 // Use the production bundle with an independently sealed Gateway session per browser context.
-export async function checkWorkspaceDesktop(t, firstDevice, secondDevice, resultRef) {
+export async function checkWorkspaceDesktop(t, firstDevice, secondDevice, resultRef,newerRef) {
   const root = fileURLToPath(new URL("../../",import.meta.url));
   const server = await preview({root,configFile:false,preview:{host:"127.0.0.1",port:0},logLevel:"error"});
   t.after(() => server.close());
@@ -46,7 +46,13 @@ export async function checkWorkspaceDesktop(t, firstDevice, secondDevice, result
   await expect(second.getByRole("paragraph").filter({hasText:"请解释这份动量报告"})).toBeVisible();
   await expect(second.getByLabel(/Research Agent|研究助手/)).toHaveText(savedReply);
   if (process.env.THESISTRACE_DESKTOP_EVIDENCE) await second.screenshot({path:process.env.THESISTRACE_DESKTOP_EVIDENCE});
-  await second.getByRole("link",reportCard).click();
+  await second.getByRole("combobox",{name:/Choose a published report|选择已发布的报告/}).click();
+  await expect(second.getByRole("option",{name:"20 日动量 · " + resultRef})).toBeVisible();
+  await second.getByRole("option",{name:"20 日动量 · " + newerRef}).click();
+  await second.getByRole("button",{name:/Add report to this conversation|引用到当前对话/}).click();
+  await expect(second.getByRole("link",reportCard)).toHaveCount(2);
+  await expect(second.getByRole("link",reportCard).last()).toHaveAttribute("href","/research?report=" + newerRef);
+  await second.getByRole("link",reportCard).first().click();
   await expect(second.getByRole("heading",{name:"研究报告"})).toBeVisible();
   await expect(second.getByText(resultRef,{exact:true})).toBeVisible();
   await expect(second.getByText("0.9973303670745273",{exact:true})).toBeVisible();
