@@ -189,4 +189,12 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   await install(recovery);await apply();await apply();
   assert.equal((await query("SELECT name FROM d1_migrations")).length,13);
   assert.deepEqual(await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref"),retained);
+  const imported="0014_retained_research.sql";
+  await invoke("export","DB","--output","before-retained.sql");
+  await writeFile(path.join(migrations,imported),(await readFile(new URL(imported,source),"utf8"))+"\nDROP TABLE deliberately_missing;\n");
+  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("deliberately_missing"));
+  assert.equal((await query("SELECT name FROM sqlite_master WHERE name='retained_workspace_import'")).length,0);
+  await install(imported);await apply();await apply();
+  assert.equal((await query("SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1"))[0].name,imported);
+  assert.deepEqual(await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref"),retained);
 });
