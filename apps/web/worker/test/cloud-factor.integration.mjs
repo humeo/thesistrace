@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
-import { createServer } from "node:http";
+import { nodeBridge } from "./cloud-node-bridge.mjs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,43 +17,15 @@ const run = promisify(execFile);
 const root = fileURLToPath(new URL("../../../../", import.meta.url));
 const python = ["run", "--project", "apps/core", "python"];
 
-// Expose Miniflare's same private R2 bucket to the unmodified boto3 client
-// on loopback. Staging deployment separately qualifies Cloudflare's S3 authorization.
-async function objectRequest(bucket, req, res, key, corrupt) {
-  if (req.method === "PUT") {
-    const body = [];
-    for await (const chunk of req) body.push(chunk);
-    assert.equal(req.headers["if-none-match"], "*");
-    const object = await bucket.put(key, Buffer.concat(body), {onlyIf:{etagDoesNotMatch:"*"}});
-    res.writeHead(object ? 200 : 412, object ? { ETag: object.httpEtag } : {}).end();
-    return;
-  }
-  const object = req.method === "HEAD" ? await bucket.head(key) : await bucket.get(key);
-  if (!object) { res.writeHead(404).end(); return; }
-  res.writeHead(200,{"Content-Length":object.size,ETag:object.httpEtag});
-  if (req.method === "HEAD") return res.end();
-  const bytes = Buffer.from(await object.arrayBuffer());
-  if (corrupt) bytes[0] ^= 1;
-  res.end(bytes);
-}
-
 test("offline admission to direct R2 computation to published 5-session Rank IC", async t => {
-  const { env, rest, restFor, subject, clientFor } = await workspaceClient(t);
+  const { env, rest, subject, clientFor } = await workspaceClient(t);
   const tmp = await mkdtemp(path.join(tmpdir(), "thesistrace-cloud-factor-"));
   t.after(() => rm(tmp,{force:true,recursive:true}));
   const vars = { ...process.env, PYTHONPATH: [path.join(root,"apps/core/src"),path.join(root,"apps/core/tests/acceptance")].join(path.delimiter) };
-  env.WORKOS_OPERATOR_ORGANIZATION_ID="org_operations";
-  const operator=await restFor(subject,{org_id:"org_operations",permissions:["data:manage"]});
-  const releaseCommand={idempotency_key:"prepare-momentum",as_of:"2025-10-01T00:00:00Z"};
-  assert.equal((await operator("/api/operator/data/refreshes/dataset",{method:"POST",body:JSON.stringify(releaseCommand)})).status,202);
   const token = randomBytes(32).toString("hex");
   await env.DB.prepare("INSERT INTO compute_nodes VALUES (?,?)").bind("test-node",createHash("sha256").update(token).digest("hex")).run();
   const appRequest = (route,options) => app.fetch(new Request("https://product.example" + route,options),env);
-  const dataset=(suffix,body)=>appRequest("/internal/compute/datasets/"+suffix,{method:"POST",
-    headers:{Authorization:"Bearer "+token},body:body && JSON.stringify(body)});
-  const {lease_id}=await (await dataset("claim")).json();
-  const attempt=(suffix,body)=>dataset("leases/"+lease_id+"/"+suffix,body);
-  await run("uv",[...python,"apps/core/tests/acceptance/prepare_cloud_momentum.py",tmp,lease_id], { cwd:root, env:vars });
+  await run("uv",[...python,"apps/core/tests/acceptance/prepare_cloud_momentum.py",tmp,"factor-fixture"], { cwd:root, env:vars });
   const input = JSON.parse(await readFile(path.join(tmp,"request.json"),"utf8"));
   const upload=path.join(tmp,"upload");
   const release=JSON.parse(await readFile(path.join(tmp,"release-receipt.json"),"utf8"));
@@ -70,13 +42,9 @@ test("offline admission to direct R2 computation to published 5-session Rank IC"
     await env.REPORTS.put(path.relative(upload,file).split(path.sep).join("/"),bytes,
       {customMetadata:{sha256:createHash("sha256").update(bytes).digest("hex")}});
   }
-  for(const phase of ["market","benchmark","financial","industry"]) {
-    assert.equal((await attempt("progress",{phase,status:"succeeded",observation_through_session:manifest.data_coverage.published_through})).status,204);
-  }
-  for(let index=0;index<release.page_count;index++) {
-    assert.equal((await attempt("verify-page",{index,release_sha256:release.release_sha256})).status,200);
-  }
-  assert.deepEqual(await (await attempt("publish")).json(),{data_ref:manifest.data_ref,outcome:"published"});
+  // This price-only fixture exercises factor execution. The full operator workflow has a recorded multi-family dataset.
+  await env.DB.prepare("INSERT INTO data_versions(data_ref,catalog_ref,manifest_key,published_at) VALUES(?,?,?,?)")
+    .bind(manifest.data_ref,manifest.catalog_ref,"data/versions/"+manifest.data_ref+".json",new Date().toISOString()).run();
   const research = await clientFor(subject,"research:read research:execute");
   const tools = await research.listTools();
   assert.ok(tools.tools.some(t => t.name === "get_experiment"));
@@ -112,23 +80,16 @@ test("offline admission to direct R2 computation to published 5-session Rank IC"
   assert.equal((await detail()).result_ref,null);
   assert.equal((await appRequest("/internal/compute/claim",{method:"POST"})).status,401);
   let claimed, damageNextManifest = true;
-  const server = createServer(async (req,res) => {
-    try {
-      const url = new URL(req.url,"http://localhost");
-      if (url.pathname.startsWith("/test-bucket/")) {
-        const key = decodeURIComponent(url.pathname.slice("/test-bucket/".length));
-        const corrupt = damageNextManifest && req.method === "GET" && key.startsWith("data/manifests/");
-        if (corrupt) damageNextManifest = false;
-        return await objectRequest(env.REPORTS,req,res,key,corrupt);
-      }
-      const response = await appRequest(url.pathname,{method:req.method,headers:req.headers});
-      if (url.pathname.endsWith("/claim") && response.status === 200) claimed = await response.clone().json();
-      res.writeHead(response.status,Object.fromEntries(response.headers)).end(Buffer.from(await response.arrayBuffer()));
-    } catch (error) { res.writeHead(500).end(error.message); }
+  const origin=await nodeBridge(t,env,{
+    corrupt(key) {
+      if(!damageNextManifest || !key.startsWith("data/manifests/")) return false;
+      damageNextManifest=false;
+      return true;
+    },
+    async observe(path,response) {
+      if(path.endsWith("/claim") && response.status===200) claimed=await response.json();
+    },
   });
-  await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
-  t.after(() => new Promise(resolve => server.close(resolve)));
-  const origin = "http://127.0.0.1:" + server.address().port;
   const workerEnv = { ...vars, AWS_EC2_METADATA_DISABLED:"true", THESISTRACE_INTERNAL_API_ORIGIN:origin,
     THESISTRACE_COMPUTE_TOKEN:token, THESISTRACE_DATA_MOUNT:path.join(tmp,"node-cache"), THESISTRACE_S3_ENDPOINT_URL:origin,
     THESISTRACE_S3_BUCKET:"test-bucket", THESISTRACE_S3_REGION:"auto", THESISTRACE_S3_ACCESS_KEY_ID:"fixture",

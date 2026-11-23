@@ -97,6 +97,10 @@ class ReplayTushareProvider:
             else "refresh"
         )
 
+    @property
+    def bootstrap_start_date(self) -> date | None:
+        return self._request_start if self._kind == "bootstrap" else None
+
     def collect_bootstrap_snapshot(
         self,
         *,

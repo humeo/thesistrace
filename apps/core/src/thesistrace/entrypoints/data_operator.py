@@ -15,16 +15,12 @@ from threading import Event
 from types import FrameType
 from typing import NoReturn
 
-from thesistrace._memory import release_unused_memory
 from thesistrace._postgres import PostgresDatabase
 from thesistrace.adapters.tushare_benchmark import TushareBenchmarkSource
 from thesistrace.adapters.tushare_data import TushareDataSource
-from thesistrace.adapters.tushare_disclosures import TushareDisclosureSource
 from thesistrace.adapters.tushare_financial import TushareFinancialSource
-from thesistrace.adapters.tushare_financial_indicator import TushareFinancialIndicatorProvider
 from thesistrace.adapters.tushare_industry import (
     IndustrySourceError,
-    TushareIndustrySource,
 )
 from thesistrace.adapters.tushare_provider import (
     HttpTushareTransport,
@@ -45,7 +41,6 @@ from thesistrace.data import (
     DataOperatorError,
     DataRefreshError,
     DataRefreshService,
-    DataRefreshWorkerLease,
     DataSourceError,
     FinancialCandidateError,
     FinancialCapabilityReport,
@@ -64,6 +59,7 @@ from thesistrace.data import (
 )
 from thesistrace.data.daily_basic_evidence import MARKET_SOURCE_RECEIPT_DIRECTORY
 from thesistrace.data.generation_store import GenerationStoreError, MountedGenerationStore
+from thesistrace.entrypoints.cloud_dataset_worker import run_dataset_worker
 from thesistrace.entrypoints.schema import verify_core_schema
 from thesistrace.operational_events import (
     emit_operational_event_data,
@@ -135,6 +131,7 @@ def _run(
     worker = subcommands.add_parser("worker")
     worker.add_argument("--once", action="store_true")
     worker.add_argument("--replay", action="append", type=Path)
+    worker.add_argument("--capability-report", type=Path)
     collect = subcommands.add_parser("collect")
     collect.add_argument("--idempotency-key", required=True)
     financial_probe = subcommands.add_parser("probe-financial")
@@ -179,13 +176,6 @@ def _run(
             "data_through_session": checked.data_through_session,
         }
 
-    if parsed.command == "worker" and parsed.once and parsed.replay is None:
-        raise DataRefreshError("WORKER_REPLAY_REQUIRED")
-
-    worker_tushare_token: str | None = None
-    if parsed.command == "worker" and parsed.replay is None:
-        worker_tushare_token = _live_worker_tushare_token()
-
     market_request: tuple[str, datetime] | None = None
     if parsed.command == "refresh":
         market_request = validate_market_refresh_request(
@@ -196,6 +186,34 @@ def _run(
     transport: HttpTushareTransport | None = None
     database: PostgresDatabase | None = None
     try:
+        if parsed.command == "worker":
+            if parsed.once and not parsed.replay:
+                raise DataRefreshError("WORKER_REPLAY_REQUIRED")
+            if parsed.replay:
+                provider = (
+                    ReplayTushareProvider(parsed.replay[0])
+                    if len(parsed.replay) == 1 else ReplayTushareRefreshBundle(parsed.replay)
+                )
+                financial_source = provider
+            else:
+                transport, provider = _create_live_tushare_provider(
+                    rate_limit_events={}, bootstrap_checkpoint=None, operational_progress=None,
+                    token=_live_worker_tushare_token(),
+                )
+                financial_source = TushareFinancialSource(provider)
+            with _stop_worker_on_sigterm() as stop:
+                contract = (
+                    FinancialCollectionContract.from_capability(
+                        _load_financial_capability(parsed.capability_report)
+                    ) if parsed.capability_report else None
+                )
+                return run_dataset_worker(
+                    once=parsed.once,
+                    stop=stop,
+                    provider=provider,
+                    financial_source=financial_source,
+                    bootstrap_contract=contract,
+                )
         if parsed.command == "probe-financial":
             rate_limit_events: dict[str, list[float]] = {}
             transport, live_provider = _create_live_tushare_provider(
@@ -279,20 +297,9 @@ def _run(
         replay = getattr(parsed, "replay", None)
         rate_limit_events: dict[str, list[float]] = {}
         live_provider: TushareAdapter | None = None
-        financial_source_window_selector: Callable[[str, str], None] | None = None
-        industry_source_target_selector: Callable[[str], None] | None = None
         if replay is not None:
-            provider = (
-                ReplayTushareRefreshBundle(replay)
-                if parsed.command == "worker"
-                else ReplayTushareProvider(replay)
-            )
+            provider = ReplayTushareProvider(replay)
             financial_source = provider
-            financial_disclosure_source = TushareDisclosureSource(provider)
-            if isinstance(provider, ReplayTushareRefreshBundle):
-                financial_source_window_selector = provider.select_financial_window
-                industry_source_target_selector = provider.select_industry_target
-            industry_source = TushareIndustrySource(provider)
         else:
             transport, live_provider = _create_live_tushare_provider(
                 rate_limit_events=rate_limit_events,
@@ -301,15 +308,10 @@ def _run(
                     if parsed.command == "bootstrap"
                     else None
                 ),
-                operational_progress=(None if parsed.command == "worker" else _progress),
-                token=worker_tushare_token,
+                operational_progress=_progress,
             )
             provider = live_provider
             financial_source = TushareFinancialSource(live_provider)
-            financial_disclosure_source = (
-                TushareDisclosureSource(live_provider) if parsed.command == "worker" else None
-            )
-            industry_source = TushareIndustrySource(live_provider)
         if parsed.command in {"collect-financial", "bootstrap-financial"}:
             if live_provider is None and replay is None:
                 raise FinancialCollectionError("LIVE_FINANCIAL_COLLECTION_REQUIRED")
@@ -385,48 +387,7 @@ def _run(
                         }
                     )
             return outcome
-        refresh_service = DataRefreshService(
-            database,
-            mount_root,
-            benchmark_mount_root=benchmark_mount,
-            lifecycle_event=_progress,
-        )
-        benchmark_source = TushareBenchmarkSource(provider)
-        with _stop_worker_on_sigterm() as worker_stop:
-            with DataRefreshWorkerLease(database).maintain() as worker_owner:
-                while not worker_stop.is_set():
-                    worker_owner.assert_owned()
-                    processed = False
-                    failed = False
-                    try:
-                        processed = refresh_service.process_next(
-                            source,
-                            benchmark_source=benchmark_source,
-                            financial_disclosure_source=financial_disclosure_source,
-                            financial_source=financial_source,
-                            indicator_provider=TushareFinancialIndicatorProvider(provider),
-                            financial_source_window_selector=financial_source_window_selector,
-                            industry_source=industry_source,
-                            industry_source_target_selector=industry_source_target_selector,
-                        )
-                    except DataRefreshError:
-                        failed = True
-                        if parsed.once:
-                            raise
-                    finally:
-                        # The operation and any handled exception frames have
-                        # ended before reclaiming their temporary allocations.
-                        if processed or failed:
-                            release_unused_memory()
-                    if failed:
-                        worker_stop.wait(5)
-                        continue
-                    worker_owner.assert_owned()
-                    if parsed.once:
-                        return {"status": "processed" if processed else "idle"}
-                    if not processed:
-                        worker_stop.wait(5)
-        return {"status": "stopped"}
+        raise ValueError("Unknown data operator command")
     finally:
         if database is not None:
             database.close()

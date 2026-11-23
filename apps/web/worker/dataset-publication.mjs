@@ -5,7 +5,7 @@ import {sha256} from "./sha256.mjs";
 const digest=z.string().regex(/^[0-9a-f]{64}$/);
 const identifier=z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/);
 const release=z.object({
-  data_ref:identifier,catalog_ref:identifier,generation_sha256:digest,benchmark_sha256:digest.nullable(),
+  data_ref:identifier,catalog_ref:identifier,generation_sha256:digest,benchmark_sha256:digest,
   admission_sha256:digest,catalog_sha256:digest,pages:z.array(digest).min(1).max(16384),
 }).strict();
 const page=z.array(z.object({key:z.string().max(260),sha256:digest,bytes:z.number().int().positive()}).strict()).min(1).max(32);
@@ -57,7 +57,8 @@ async function verifyPage(c) {
   for (const member of members) {
     const keys=["data/manifests","data/financial/raw","data/industry/raw"].map(dir=>keyFor(dir,member.sha256)+".json");
     keys.push(keyFor("data/objects",member.sha256)+".parquet","data/benchmarks/"+member.sha256+".json");
-    if(!keys.includes(member.key)) throw incomplete();
+    const raw=/^data\/\.operator\/market-source-receipts\/[a-f0-9]{64}\/(?:evidence\/sha256|[a-f0-9]{64})\/([a-f0-9]{64})\.json$/.exec(member.key);
+    if(!keys.includes(member.key) && raw?.[1]!==member.sha256) throw incomplete();
     const object=await bucket.head(member.key);
     if(!object || object.size!==member.bytes || object.customMetadata?.sha256!==member.sha256) throw incomplete();
   }
@@ -89,8 +90,14 @@ async function publish(c) {
     (admission.benchmark_sha256 ?? null)!==metadata.benchmark_sha256 || !admission.research_sessions?.length ||
     !admission.data_coverage?.published_through || !admission.field_coverage) throw incomplete();
   const rootKey=keyFor("data/manifests",metadata.generation_sha256)+".json";
-  if((await bucket.head(rootKey))?.customMetadata?.sha256!==metadata.generation_sha256) throw incomplete();
-  if(metadata.benchmark_sha256 && (await bucket.head("data/benchmarks/"+metadata.benchmark_sha256+".json"))?.customMetadata?.sha256!==metadata.benchmark_sha256) throw incomplete();
+  const generation=await hashedJson(bucket,rootKey,metadata.generation_sha256,4*1024*1024);
+  const through=admission.data_coverage.published_through;
+  if(generation.data_through_session!==through ||
+    ["market","benchmark","financial","industry"].some(name=>stages[name].observation_through_session!==through) ||
+    !Array.isArray(generation.families) ||
+    ["equity.eod_price","equity.financial_pit","equity.financial_indicator","equity.industry_membership"]
+      .some(name=>!generation.families.some(family=>family.family_id===name))) throw incomplete();
+  if( (await bucket.head("data/benchmarks/"+metadata.benchmark_sha256+".json"))?.customMetadata?.sha256!==metadata.benchmark_sha256) throw incomplete();
   // The guarded insertion and its receipt commit in one D1 transaction. A different head or an expired lease admits nothing.
   const [,updated]=await db.batch([
     db.prepare(`INSERT INTO data_versions(data_ref,catalog_ref,manifest_key,published_at)
@@ -115,7 +122,11 @@ export function mountDatasetCompute(app) {
         (status='running' AND lease_expires<=unixepoch()) ORDER BY created_at,idempotency_key LIMIT 1)
       AND NOT EXISTS(SELECT 1 FROM dataset_refreshes WHERE status='running' AND lease_expires>unixepoch())
       RETURNING idempotency_key,lease_id,as_of,base_ref`).bind(c.get("node"),crypto.randomUUID()).first();
-    return row ? c.json(row) : c.body(null,204);
+    if(!row) return c.body(null,204);
+    const base_inventory=row.base_ref ? await c.env.DB.prepare(
+      "SELECT lease_id,release_sha256 FROM dataset_refreshes WHERE published_ref=? AND outcome='published' AND status='succeeded' LIMIT 1"
+    ).bind(row.base_ref).first() : null;
+    return c.json({...row,base_inventory});
   });
   const attempt=base+"/leases/:lease";
   app.post(attempt+"/renew",async c=>{

@@ -158,82 +158,34 @@ def test_long_running_worker_releases_attempt_memory_and_lease_on_sigterm(
     class AttemptPayload:
         pass
 
-    class FakeDatabase:
-        def __init__(self, _url: str) -> None:
-            pass
+    from contextlib import contextmanager
 
-        def open(self) -> None:
-            lifecycle.append("database-opened")
+    from thesistrace.entrypoints import cloud_dataset_worker
 
-        def close(self) -> None:
-            lifecycle.append("database-closed")
+    @contextmanager
+    def clients():
+        lifecycle.append("connected")
+        try:
+            yield object(), object(), "bucket", tmp_path
+        finally:
+            lifecycle.append("closed")
 
-    class FakeOwner:
-        @staticmethod
-        def assert_owned() -> None:
-            lifecycle.append("lease-owned")
+    def claim(*_args):
+        if operation_outcome != "idle":
+            payload = AttemptPayload()
+            payload.cycle = payload
+            payloads.append(weakref.ref(payload))
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler)
+        handler(signal.SIGTERM, None)
+        lifecycle.append("stop-requested")
+        if operation_outcome == "failed":
+            raise ValueError("Invalid data")
+        return operation_outcome == "succeeded"
 
-    class FakeLeaseContext:
-        def __enter__(self) -> FakeOwner:
-            lifecycle.append("lease-acquired")
-            return FakeOwner()
-
-        def __exit__(self, *_error: object) -> None:
-            lifecycle.append("lease-released")
-
-    class FakeLease:
-        def __init__(self, _database: object) -> None:
-            pass
-
-        @staticmethod
-        def maintain() -> FakeLeaseContext:
-            return FakeLeaseContext()
-
-    class FakeRefreshService:
-        def __init__(self, *_arguments: object, **_keywords: object) -> None:
-            pass
-
-        @staticmethod
-        def process_next(*_arguments: object, **_keywords: object) -> bool:
-            if operation_outcome != "idle":
-                payload = AttemptPayload()
-                payload.cycle = payload
-                payloads.append(weakref.ref(payload))
-            handler = signal.getsignal(signal.SIGTERM)
-            assert callable(handler)
-            handler(signal.SIGTERM, None)
-            lifecycle.append("stop-requested")
-            if operation_outcome == "failed":
-                raise DataRefreshError("TEST_REFRESH_FAILURE")
-            return operation_outcome == "succeeded"
-
-    class FakeReplayBundle:
-        def __init__(self, _paths: list[Path]) -> None:
-            pass
-
-        @staticmethod
-        def select_financial_window(_start: str, _end: str) -> None:
-            pass
-
-        @staticmethod
-        def select_industry_target(_target: str) -> None:
-            pass
-
-    data_mount = tmp_path / "data"
-    benchmark_mount = tmp_path / "benchmark"
-    data_mount.mkdir()
-    benchmark_mount.mkdir()
-    monkeypatch.setenv("THESISTRACE_DATABASE_URL", "postgresql://unused")
-    monkeypatch.setenv("THESISTRACE_DATA_MOUNT", str(data_mount))
-    monkeypatch.setenv("THESISTRACE_BENCHMARK_MOUNT", str(benchmark_mount))
-    monkeypatch.setattr(data_operator, "PostgresDatabase", FakeDatabase)
-    monkeypatch.setattr(data_operator, "verify_core_schema", lambda _database: None)
-    monkeypatch.setattr(data_operator, "DataRefreshWorkerLease", FakeLease)
-    monkeypatch.setattr(data_operator, "DataRefreshService", FakeRefreshService)
-    monkeypatch.setattr(data_operator, "ReplayTushareRefreshBundle", FakeReplayBundle)
-    monkeypatch.setattr(data_operator, "TushareIndustrySource", lambda provider: provider)
-    monkeypatch.setattr(data_operator, "TushareDataSource", lambda **_keywords: object())
-    monkeypatch.setattr(data_operator, "TushareBenchmarkSource", lambda _provider: object())
+    monkeypatch.setattr(cloud_dataset_worker, "node_clients", clients)
+    monkeypatch.setattr(cloud_dataset_worker, "run_dataset_claim", claim)
+    monkeypatch.setattr(data_operator, "ReplayTushareProvider", lambda _path: object())
 
     was_enabled = gc.isenabled()
     gc.disable()
@@ -246,15 +198,7 @@ def test_long_running_worker_releases_attempt_memory_and_lease_on_sigterm(
         gc.collect()
 
     assert json.loads(capsys.readouterr().out) == {"status": "stopped"}
-    assert lifecycle == [
-        "database-opened",
-        "lease-acquired",
-        "lease-owned",
-        "stop-requested",
-        *(["lease-owned"] if operation_outcome != "failed" else []),
-        "lease-released",
-        "database-closed",
-    ]
+    assert lifecycle == ["connected", "stop-requested", "closed"]
     assert signal.getsignal(signal.SIGTERM) is original_handler
 
 
