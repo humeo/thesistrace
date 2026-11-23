@@ -30,13 +30,19 @@ def run_claim(gateway: httpx.Client, s3, bucket: str, cache: Path) -> bool:
             check()
             s3.download_fileobj(bucket, key, output)
 
-        def write(key: str, value: dict) -> dict:
+        def write(key: str, value) -> dict:
             check()
-            body = canonical_json_bytes(value)
+            if isinstance(value, dict):
+                body = canonical_json_bytes(value)
+                size = len(body)
+            else:
+                size = value.seek(0, 2)
+                value.seek(0)
+                body = value
             result = s3.put_object(
                 Bucket=bucket, Key=key, Body=body, ContentType="application/json", IfNoneMatch="*"
             )
-            return {"bytes": len(body), "etag": result["ETag"].strip('"')}
+            return {"bytes": size, "etag": result["ETag"].strip('"')}
 
         try:
             obj = s3.get_object(Bucket=bucket, Key=claim["frozen"]["data_manifest_key"])

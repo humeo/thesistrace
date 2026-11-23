@@ -8,10 +8,11 @@ import { ownerUsage } from "./experiment-store.mjs";
 import {dataOverview,lookupCatalog} from "./catalog.mjs";
 import {mountDataOperations} from "./operator-data.mjs";
 import {mountOrganization} from "./research-organization.mjs";
+import {validateInput} from "./contract.mjs";
 import { mountCompute } from "./compute.mjs";
 import { mountWorkspace } from "./personal-workspace.mjs";
 export { PersonalWorkspace } from "./personal-workspace.mjs";
-import { bootstrap, readResult } from "./reports.mjs";
+import { bootstrap,purgeExpiredSamples,readResult } from "./reports.mjs";
 import {listExperiments,listResearchFolders} from "./research-lists.mjs";
 
 const app = new Hono();
@@ -111,6 +112,8 @@ app.get("/api/research-folders",async c=>c.json(await listResearchFolders(c.env,
 app.get("/api/results/:ref", async c => c.json(await readResult(c.env, c.get("actor"), validatedResult({
   ...c.req.query(), result_ref: c.req.param("ref"),
 }))));
+app.get("/api/evidence/:ref",async c=>c.json(await readResult(c.env,c.get("actor"),
+  validateInput("read_evidence",{...listQuery(c),evidence_ref:c.req.param("ref")}))));
 app.get("/api/results/:ref/tables/:table", async c => {
   const query = listQuery(c);
   return c.json(await readResult(c.env, c.get("actor"), validatedResult({
@@ -123,4 +126,7 @@ app.onError((err, c) => {
   if (err instanceof ResearchError) return c.json(err.body, err.status);
   return c.json({ error: { code: "TEMPORARILY_UNAVAILABLE", message: "Workspace service unavailable", retryable: true } }, 503);
 });
-export default {fetch:app.fetch,scheduled:(_controller,env,context)=>context.waitUntil(deliverDue(env))};
+export default {fetch:app.fetch,scheduled:(_controller,env,context)=>{
+  context.waitUntil(deliverDue(env));
+  context.waitUntil(purgeExpiredSamples(env));
+}};

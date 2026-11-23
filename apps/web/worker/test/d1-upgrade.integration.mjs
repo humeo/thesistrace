@@ -99,4 +99,19 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   assert.equal((await query("SELECT name FROM d1_migrations")).length,8);
   assert.deepEqual(await query("SELECT id,json_extract(fields,'$.result_ref') AS ref FROM research_list_revisions WHERE resource='experiment'"),
     [{id:"exp",ref:"result"}]);
+  await query("INSERT INTO data_versions VALUES('D1','catalog','fixture/data.json','2025-09-01')");
+  await query("INSERT INTO research_folders VALUES('owner','folder_default','Default','default')");
+  await query(`INSERT INTO experiments(experiment_id,researcher_id,request_id,request_hash,data_ref,folder_id,kind,name,plan_ref,
+    frozen_json,state,result_ref,total_sessions,quota_day,created_at,lease_id) VALUES('exp','owner','req','intent','D1','folder_default',
+    'factor_evaluation','Momentum','plan','{"run":{"evidence_level":"detailed"}}','succeeded','result',1,'2025-09-01','2025-09-01','lease1')`);
+  const evidence="0009_report_evidence.sql";
+  await invoke("export","DB","--output","before-evidence.sql");
+  assert.match(await readFile(path.join(dir,"before-evidence.sql"),"utf8"),/lease1/);
+  await writeFile(path.join(migrations,evidence),(await readFile(new URL(evidence,source),"utf8"))+"\nDROP TABLE deliberately_missing;");
+  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("deliberately_missing"));
+  assert.equal((await query("SELECT name FROM sqlite_master WHERE name='report_evidence'")).length,0);
+  await install(evidence);await apply();await apply();
+  assert.deepEqual(await query("SELECT evidence_ref,availability,object_key FROM report_evidence"),[
+    {evidence_ref:"factor_samples.result",availability:"available",object_key:"attempts/exp/lease1/factor_samples.json"}]);
+  assert.equal((await query("SELECT name FROM d1_migrations")).length,9);
 });

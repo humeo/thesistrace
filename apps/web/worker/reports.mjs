@@ -1,6 +1,7 @@
 import { ResearchError } from "./errors.mjs";
 import {collectionPage} from "./collection-page.mjs";
 import {tableQuery} from "./report-query.mjs";
+import {matchingRows} from "./report-parts.mjs";
 
 export async function reportReferences(env,actor,cursor) {
   const page=await collectionPage(env,actor.subject,"workspace-report-versions",{},cursor,3600);
@@ -34,6 +35,16 @@ export async function bootstrap(env, subject) {
   };
 }
 
+export async function purgeExpiredSamples(env) {
+  const due=await env.DB.prepare(`SELECT evidence_ref,object_key FROM report_evidence WHERE table_name='factor_samples'
+    AND expires_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now') AND purged_at IS NULL ORDER BY expires_at LIMIT 20`).all();
+  for(const row of due.results){
+    await env.REPORTS.delete([row.object_key,row.object_key+".index.jsonl"]);
+    await env.DB.prepare("UPDATE report_evidence SET purged_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE evidence_ref=? AND purged_at IS NULL")
+      .bind(row.evidence_ref).run();
+  }
+}
+
 async function readObject(bucket, key) {
   const object = await bucket.get(key);
   if (!object) throw new ResearchError("TEMPORARILY_UNAVAILABLE", "Published report file is unavailable");
@@ -41,35 +52,47 @@ async function readObject(bucket, key) {
 }
 
 export async function readResult(env, actor, query) {
+  const evidence=Object.hasOwn(query,"evidence_ref");
   const record = await env.DB.prepare(
     "SELECT r.* FROM published_results r JOIN researchers u ON u.id=r.researcher_id " +
-    "WHERE u.workos_subject=? AND r.result_ref=? AND (r.owner_kind<>'experiment' OR NOT EXISTS "+
+    (evidence?"JOIN report_evidence ev ON ev.result_ref=r.result_ref ":"")+
+    "WHERE u.workos_subject=? AND "+(evidence?"ev.evidence_ref":"r.result_ref")+"=? AND (r.owner_kind<>'experiment' OR NOT EXISTS "+
     "(SELECT 1 FROM experiments e WHERE e.experiment_id=r.owner_id AND e.researcher_id=r.researcher_id AND e.deleted_at IS NOT NULL))"
-  ).bind(actor.subject, query.result_ref).first();
+  ).bind(actor.subject,evidence?query.evidence_ref:query.result_ref).first();
   if (!record) throw new ResearchError("NOT_FOUND", "Published report was not found");
   const scope = record.owner_kind === "experiment" ? "research:read" : "tracking:read";
   if (!actor.owner && !actor.scopes.has(scope)) throw new ResearchError("FORBIDDEN", "Operation requires " + scope);
-  const { manifest, table_files } = await readObject(env.REPORTS, record.manifest_key);
+  const { manifest, table_files,files } = await readObject(env.REPORTS, record.manifest_key);
   const ownerKey = record.owner_kind === "experiment" ? "experiment_id" : "forward_test_id";
   if (manifest.result_ref !== record.result_ref || manifest.owner.kind !== record.owner_kind ||
       manifest.owner[ownerKey] !== record.owner_id) {
     throw new ResearchError("TEMPORARILY_UNAVAILABLE", "Published report identity does not match its index");
   }
-  if (!query.table) return manifest;
-  const table = manifest.tables.find(t => t.name === query.table && t.kind === "result");
+  manifest.published_at=record.published_at;
+  const declaredEvidence=manifest.tables.filter(t=>t.kind==="evidence");
+  if(declaredEvidence.length){
+    const {results}=await env.DB.prepare("SELECT * FROM report_evidence WHERE result_ref=?").bind(record.result_ref).all();
+    if(results.length!==declaredEvidence.length)throw new ResearchError("TEMPORARILY_UNAVAILABLE","Report evidence index is incomplete");
+    for(const entry of results){
+      const declared=declaredEvidence.find(t=>t.name===entry.table_name && t.evidence_ref===entry.evidence_ref);
+      if(!declared || entry.object_key!==(table_files[entry.table_name]??null))throw new ResearchError("TEMPORARILY_UNAVAILABLE","Evidence identity does not match its report");
+      declared.expires_at=entry.expires_at;
+      declared.availability=entry.expires_at && Date.now()>=Date.parse(entry.expires_at)?"expired":entry.availability;
+    }
+  }
+  if(!evidence && !query.table)return manifest;
+  const table=evidence?manifest.tables.find(t=>t.kind==="evidence" && t.evidence_ref===query.evidence_ref):
+    manifest.tables.find(t=>t.name===query.table && t.kind==="result");
+  if(evidence && !table)throw new ResearchError("NOT_FOUND","Evidence was not found");
   if (!table) throw new ResearchError("INVALID_INPUT", "Unknown result table", "/table");
   const selection=tableQuery(table,query);
-  const paging=await collectionPage(env,actor.subject,"result-table",
+  const render=(rows,next_cursor)=>({result_ref:record.result_ref,table:table.name,columns:selection.columns,
+    coverage:manifest.coverage,rows,next_cursor,...(evidence?{availability:table.availability,evidence_ref:table.evidence_ref}:{view:"rows"})});
+  if(evidence && table.availability!=="available")return render([],null);
+  const paging=await collectionPage(env,actor.subject,evidence?"evidence":"result-table",
     {ref:record.result_ref,table:table.name,select:selection.selected,where:query.where??{}},query.cursor);
-  const page = await readObject(env.REPORTS, table_files[table.name]);
-  if (page.result_ref !== record.result_ref || page.table !== table.name) {
-    throw new ResearchError("TEMPORARILY_UNAVAILABLE", "Result table identity does not match its index");
-  }
-  const pairs=[],limit=query.limit??20;
-  for(let i=(paging.position?.after[0]??-1)+1;i<page.rows.length && pairs.length<=limit;i++){
-    const row=page.rows[i];
-    if(selection.matches(row.values))pairs.push({key:[i],item:selection.project(row)});
-  }
-  return paging.render(pairs,limit,record.result_ref,(rows,next_cursor)=>({view:"rows",result_ref:record.result_ref,
-    table:table.name,columns:selection.columns,coverage:manifest.coverage,rows,next_cursor}));
+  const limit=query.limit??20;
+  const pairs=await matchingRows(env.REPORTS,{key:table_files[table.name],file:files?.[table.name],ref:record.result_ref,table:table.name},
+    selection,paging.position?.after,limit);
+  return paging.render(pairs,limit,record.result_ref,render);
 }

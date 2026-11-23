@@ -2,6 +2,7 @@ import React from "react";
 import { useInfiniteQuery,useQuery } from "@tanstack/react-query";
 
 import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { formatTimestamp } from "../i18n/format";
@@ -29,20 +30,27 @@ function Failed({ error, retry }: { error: Error; retry: () => void }) {
   return <Alert variant="destructive"><AlertDescription>{t("recordError")} <Button variant="outline" onClick={retry}>{t("retry")}</Button></AlertDescription></Alert>;
 }
 
+type TableInfo={name:string;kind:string;evidence_ref:string|null;expires_at:string|null;columns:{name:string;filter_ops:string[]}[]};
 type Manifest = {
   result_ref: string;
   owner: { experiment_id?: string; forward_test_id?: string };
   data_ref: string;
   published_at: string;
-  tables: { name: string; kind: string }[];
+  tables: TableInfo[];
 };
-type Page = { columns: { name: string }[]; rows: { values: Record<string, unknown> }[];next_cursor:string|null };
+type Page = { columns: { name: string }[]; rows: { values: Record<string, unknown> }[];next_cursor:string|null;
+  availability?:"available"|"expired"|"not_recorded" };
 
-function ResultTable({ resultRef, table }: { resultRef: string; table: string }) {
+function ResultTable({resultRef,info}:{resultRef:string;info:TableInfo}) {
   const {t}=useTranslation("projects");
+  const table=info.name;
+  const [draft,setDraft]=React.useState({session:"",asset:""});
+  const [applied,setApplied]=React.useState<Record<string,string>>({});
+  const canFilter=(field:string)=>info.columns.some(c=>c.name===field && c.filter_ops.includes("eq"));
   const params=new URLSearchParams(window.location.search);
   const where=new URLSearchParams();
   const horizon=Number(params.get("horizon"));
+  if(Object.keys(applied).length)where.set("where",JSON.stringify(applied));
   if(table==="factor_summary" && params.get("metric")==="mean_daily_rank_ic" && Number.isSafeInteger(horizon) && horizon>0){
     where.set("where",JSON.stringify({metric_id:"mean_daily_rank_ic",horizon_sessions:horizon}));
   }
@@ -51,13 +59,33 @@ function ResultTable({ resultRef, table }: { resultRef: string; table: string })
     queryFn: ({signal,pageParam})=>{
       const query=new URLSearchParams(where);
       if(pageParam)query.set("cursor",pageParam);
-      return request<Page>("/api/results/"+encodeURIComponent(resultRef)+"/tables/"+encodeURIComponent(table)+"?"+query,signal);
+      const path=info.evidence_ref?"/api/evidence/"+encodeURIComponent(info.evidence_ref):
+        "/api/results/"+encodeURIComponent(resultRef)+"/tables/"+encodeURIComponent(table);
+      return request<Page>(path+"?"+query,signal);
     },getNextPageParam:p=>p.next_cursor,
   });
+  const refresh=page.refetch;
+  React.useEffect(()=>{
+    if(!info.expires_at)return;
+    const delay=Date.parse(info.expires_at)-Date.now();
+    if(delay<=0)return;
+    const timer=window.setTimeout(()=>void refresh(),delay);
+    return ()=>window.clearTimeout(timer);
+  },[info.expires_at,refresh]);
   if (page.isPending) return <p role="status">正在读取结果…</p>;
   if (page.isError) return <Failed error={page.error} retry={() => void page.refetch()} />;
   const columns=page.data.pages[0].columns;
-  return <><Table scrollLabel={table}>
+  const available=page.data.pages.at(-1)?.availability;
+  if(available==="expired" || available==="not_recorded")return <p role="status">{t(available==="expired"?"sampleExpired":"samplesAbsent")}</p>;
+  return <>{info.expires_at && <p>{t("expires")} {formatTimestamp(info.expires_at)}</p>}
+    {(canFilter("asset") || canFilter("session")) && <form className="flex gap-3" onSubmit={e=>{
+      e.preventDefault();setApplied(Object.fromEntries(Object.entries(draft).filter(([,v])=>v)));
+    }}>
+      {canFilter("session") && <label>{t("sessionFilter")}<Input type="date" value={draft.session} onChange={e=>setDraft({...draft,session:e.target.value})}/></label>}
+      {canFilter("asset") && <label>{t("assetFilter")}<Input value={draft.asset} onChange={e=>setDraft({...draft,asset:e.target.value})}/></label>}
+      <Button type="submit" variant="outline" className="self-end">{t("filterTable")}</Button>
+    </form>}
+    <Table scrollLabel={table}>
     <TableHeader><TableRow>{columns.map(col => <TableHead key={col.name}>{col.name}</TableHead>)}</TableRow></TableHeader>
     <TableBody>{page.data.pages.flatMap(p=>p.rows).map((row, index) => <TableRow key={index}>
       {columns.map(col => <TableCell key={col.name}>{row.values[col.name] == null ? "—" : String(row.values[col.name])}</TableCell>)}
@@ -74,8 +102,8 @@ function Report({ resultRef }: { resultRef: string }) {
   });
   if (report.isPending) return <p role="status">正在打开报告…</p>;
   if (report.isError) return <Failed error={report.error} retry={() => void report.refetch()} />;
-  const tables = report.data.tables.filter(t => t.kind === "result");
-  const table = selected || tables[0]?.name;
+  const tables = report.data.tables;
+  const table = tables.find(t=>t.name===selected)??tables[0];
   return <section className="space-y-4">
     <a href="/research">返回研究记录</a>
     {report.data.owner.experiment_id && <a className="ml-4" href={"/workspace?" + new URLSearchParams({attach:resultRef})}>{t("referenceAction")}</a>}
@@ -85,10 +113,10 @@ function Report({ resultRef }: { resultRef: string }) {
       <dt>版本</dt><dd>{resultRef}</dd><dt>数据快照</dt><dd>{report.data.data_ref}</dd>
       <dt>发布时间</dt><dd>{formatTimestamp(report.data.published_at)}</dd>
     </dl>
-    {table && <><Select value={table} onValueChange={value => { if (value) setSelected(value); }}>
+    {table && <><Select value={table.name} onValueChange={value => { if (value) setSelected(value); }}>
       <SelectTrigger aria-label="结果表"><SelectValue /></SelectTrigger>
       <SelectContent>{tables.map(t => <SelectItem key={t.name} value={t.name}>{t.name}</SelectItem>)}</SelectContent>
-    </Select><ResultTable resultRef={resultRef} table={table} /></>}
+    </Select><ResultTable key={table.name} resultRef={resultRef} info={table} /></>}
   </section>;
 }
 

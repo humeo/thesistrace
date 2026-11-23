@@ -15,6 +15,7 @@ from thesistrace.research_kernel.research_chunks import (
     empty_alpha_factor_continuation,
     execute_alpha_factor_chunk,
 )
+from thesistrace.research_run.cloud_table import stage_table
 from thesistrace.research_run.models import FrozenResearchPlan
 from thesistrace.research_run.reporting import factor_report
 from thesistrace.research_run.reports import factor_day_rows
@@ -117,22 +118,8 @@ def stage_factor(claim: dict, result: tuple, published_at: datetime, write: Call
             values = report["summary"]
         else:
             values = factor_day_rows(days, name)
-        columns = [c["name"] for c in table["columns"]]
-        rows = [{"values": {col: row[col] for col in columns}} for row in values]
-        if name == "factor_daily_stats":
-            for item in rows:
-                item["evidence_ref"] = "factor_samples." + ref
-        page = {
-            "view": "rows",
-            "result_ref": ref,
-            "table": name,
-            "columns": table["columns"],
-            "coverage": report["coverage"],
-            "rows": rows,
-            "next_cursor": None,
-        }
         keys[name] = prefix + name + ".json"
-        files[name] = write(keys[name], page)
+        files[name] = stage_table(keys[name], ref, table, values, report["coverage"], write)
     manifest = {
         "view": "manifest",
         "result_ref": ref,

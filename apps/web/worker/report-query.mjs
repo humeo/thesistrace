@@ -9,6 +9,7 @@ function unit(value,column,op){
   if(value===null && column.nullable && op!=="range")return null;
   if(column.type==="integer" && Number.isInteger(value))return value;
   if(column.type==="number" && Number.isFinite(value))return value;
+  if(column.type==="boolean" && typeof value==="boolean")return value;
   if(column.type==="date" && day.safeParse(value).success)return value;
   if(column.type==="timestamp" && instant.safeParse(value).success){
     const second=new Date(value).toISOString().slice(0,19);

@@ -3,6 +3,7 @@ import { validateResponse } from "./contract.mjs";
 import { notifyExperiment } from "./completion-events.mjs";
 import {mountDatasetCompute} from "./dataset-publication.mjs";
 import {sha256} from "./sha256.mjs";
+import {verifyRowIndex} from "./report-parts.mjs";
 
 const leaseSeconds = 120;
 const leaseConflict = () => new ResearchError("STATE_CONFLICT", "This node does not hold the current experiment lease");
@@ -54,11 +55,14 @@ async function publish(c) {
       manifest.owner?.kind !== "experiment" || manifest.owner.experiment_id !== id || manifest.plan_ref !== row.plan_ref ||
       manifest.data_ref !== row.data_ref || manifest.kind !== row.kind || !validateResponse("read_result",manifest)) throw missingFile();
   for (const table of manifest.tables) {
+    if(table.kind==="evidence" && (table.evidence_ref!==table.name+"."+ref || !["not_recorded","available"].includes(table.availability)))
+      throw missingFile();
     if (table.availability !== "available") continue;
     const tableKey = table_files[table.name];
     if (tableKey !== prefix + table.name + ".json") throw missingFile();
     const meta = await c.env.REPORTS.head(tableKey);
     if (!meta || meta.size !== files[table.name]?.bytes || meta.etag !== files[table.name]?.etag) throw missingFile();
+    if(files[table.name].row_index)await verifyRowIndex(c.env.REPORTS,tableKey,files[table.name].row_index);
   }
   const summaryName = row.kind === "factor_evaluation" ? "factor_summary" : "portfolio_summary";
   const summary = await c.env.REPORTS.get(table_files[summaryName]);
@@ -74,11 +78,17 @@ async function publish(c) {
   // that exact insertion within D1's transaction, even at a clock boundary.
   const [insert] = await db.batch([
     db.prepare(`INSERT INTO published_results(result_ref,researcher_id,owner_kind,owner_id,name,published_at,manifest_key)
-      SELECT ?,researcher_id,'experiment',experiment_id,name,?,? FROM experiments WHERE ` + currentLease)
-      .bind(ref,manifest.published_at,key,id,lease,node),
+      SELECT ?,researcher_id,'experiment',experiment_id,name,strftime('%Y-%m-%dT%H:%M:%fZ','now'),? FROM experiments WHERE ` + currentLease)
+      .bind(ref,key,id,lease,node),
     db.prepare(`UPDATE experiments SET state='succeeded',result_ref=?,metrics_json=?,completed_sessions=total_sessions
       WHERE experiment_id=? AND lease_id=? AND lease_node=? AND state='running' AND EXISTS
       (SELECT 1 FROM published_results WHERE result_ref=? AND owner_id=?)`).bind(ref,JSON.stringify(metrics),id,lease,node,ref,id),
+    ...manifest.tables.filter(t=>t.kind==="evidence").map(t=>db.prepare(`INSERT INTO report_evidence
+      (evidence_ref,result_ref,table_name,availability,expires_at,object_key)
+      SELECT ?,result_ref,?,?,CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ',published_at,'+7 days') END,?
+      FROM published_results WHERE result_ref=? AND owner_id=? ON CONFLICT(evidence_ref) DO NOTHING`)
+      .bind(t.evidence_ref,t.name,t.availability,Number(t.name==="factor_samples" && t.availability==="available"),
+        t.availability==="available"?table_files[t.name]:null,ref,id)),
   ]);
   if (!insert.meta.changes && !(await previous())) throw leaseConflict();
   await notifyExperiment(c.env,id);

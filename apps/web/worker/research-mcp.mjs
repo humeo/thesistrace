@@ -26,6 +26,8 @@ export function researchServer(env,actor) {
     ["validate_plan", { scopes: ["research:read"], execute: validatePlan }],
     ["run_experiment", { scopes: ["research:execute"], execute: submitExperiment }],
     ["cancel_experiment", { scopes: ["research:cancel"], execute: cancelExperiment }],
+    ["read_evidence",{scopes:["research:read","tracking:read"],
+      execute:(env,actor,args)=>readResult(env,actor,validateInput("read_evidence",args))}],
     ["read_result", { scopes: ["research:read", "tracking:read"],
       execute: (env, actor, args) => readResult(env, actor, validatedResult(args)) }],
   ]);

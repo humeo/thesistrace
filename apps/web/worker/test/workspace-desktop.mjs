@@ -70,6 +70,20 @@ export async function checkRankingDesktop(t,session){
   await expect(winner.getByRole("cell",{name:"桌面归档",exact:true})).toBeVisible();
 }
 
+export async function checkEvidenceDesktop(t,session,ref){
+  const {origin,device}=await desktop(t);
+  const page=await device(session);
+  await page.goto(origin+"/research?report="+ref);
+  await page.getByRole("combobox",{name:"结果表"}).click();
+  await page.getByRole("option",{name:"factor_samples"}).click();
+  await page.getByRole("textbox",{name:/Security|证券/}).fill("A02");
+  await page.getByLabel(/Trading date|交易日/).fill("2025-09-01");
+  await page.getByRole("button",{name:/Apply filters|应用筛选/}).click();
+  await expect(page.getByRole("cell",{name:"A02",exact:true})).toBeVisible();
+  await expect(page.getByRole("cell",{name:"A01",exact:true})).toHaveCount(0);
+  await page.screenshot({path:".local/issue-07/score-table.png"});
+}
+
 export async function checkPublishedDataDesktop(t,session,version,coverage) {
   const {origin,device}=await desktop(t);
   const page=await device(session);

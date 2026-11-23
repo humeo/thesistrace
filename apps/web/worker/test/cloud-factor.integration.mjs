@@ -134,6 +134,7 @@ test("offline admission to direct R2 computation to published 5-session Rank IC"
   delete multi.expected_compile_hash;
   multi.request_id="multi-horizon";
   multi.plan.task.label.holding_sessions=[1,5,20];
+  multi.run.evidence_level="detailed";
   const accepted=await call("run_experiment",multi);
   await poll();
   const evaluated=await call("get_experiment",{id:accepted.experiment_id});
@@ -149,4 +150,39 @@ test("offline admission to direct R2 computation to published 5-session Rank IC"
   const ranked=await call("list_experiments",{metric:{key:{id:"mean_daily_rank_ic",version:"1",horizon_sessions:5}}});
   assert.deepEqual(ranked.items.map(r=>r.experiment_id),[receipt.experiment_id,accepted.experiment_id].sort());
   for(const record of ranked.items)assert.equal(record.metrics[0].value,five.value);
+  const originalEvidence=await call("read_evidence",{evidence_ref:"factor_samples."+ref});
+  assert.deepEqual([originalEvidence.availability,originalEvidence.rows,originalEvidence.next_cursor],["not_recorded",[],null]);
+  const manifestDetails=await call("read_result",{result_ref:evaluated.result_ref});
+  const evidence=manifestDetails.tables.find(t=>t.name==="factor_samples");
+  assert.equal(Date.parse(evidence.expires_at)-Date.parse(manifestDetails.published_at),7*86400000);
+  const version=await env.DB.prepare("SELECT manifest_key FROM published_results WHERE result_ref=?").bind(evaluated.result_ref).first();
+  const privateReport=await (await env.REPORTS.get(version.manifest_key)).json();
+  assert.ok(Date.parse(privateReport.manifest.published_at)<Date.parse(manifestDetails.published_at),"upload precedes successful publication");
+  assert.ok(Date.parse(privateReport.manifest.tables.find(t=>t.name==="factor_samples").expires_at)<Date.parse(evidence.expires_at));
+  assert.ok(privateReport.files.factor_samples.row_index);
+  const dataKey=privateReport.table_files.factor_samples;
+  const reads=[];
+  const bucket=env.REPORTS;
+  env.REPORTS={...bucket,async get(key,options){
+    const result=await bucket.get(key,options);
+    reads.push({key,range:options?.range,bytes:options?.range?.length??result?.size});
+    return result;
+  }};
+  const sampleQuery={evidence_ref:evidence.evidence_ref,limit:1,select:["session","asset","score"],where:{session:input.run.period.decision_to}};
+  const sample=await call("read_evidence",sampleQuery);
+  assert.equal(sample.availability,"available");
+  assert.ok(sample.next_cursor);
+  assert.equal(sample.rows[0].values.session,input.run.period.decision_to);
+  assert.ok(reads.some(r=>r.key===dataKey && r.range));
+  const readBytes=reads.filter(r=>r.key===dataKey).reduce((sum,r)=>sum+r.bytes,0);
+  assert.ok(readBytes<privateReport.files.factor_samples.bytes/2);
+  const {asset}=sample.rows[0].values;
+  const where={session:input.run.period.decision_to,asset,horizon_sessions:5};
+  const match=await call("read_evidence",{...sampleQuery,where});
+  const lens=new URLSearchParams({where:JSON.stringify(where),limit:"1"});
+  for(const field of sampleQuery.select)lens.append("select",field);
+  assert.deepEqual(await (await rest("/api/evidence/"+evidence.evidence_ref+"?"+lens)).json(),match);
+  assert.equal(match.rows[0].values.asset,asset);
+  console.log("Offline R2 sample range",JSON.stringify({table_bytes:privateReport.files.factor_samples.bytes,range_bytes:readBytes,
+    reads:reads.filter(r=>r.range).map(r=>r.range)}));
 });
