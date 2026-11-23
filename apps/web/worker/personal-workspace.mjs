@@ -10,12 +10,15 @@ import { chatResearch, receiveCompletion } from "./chat-research.mjs";
 import { callChatTool } from "./research-mcp.mjs";
 import { ResearchError } from "./errors.mjs";
 import { bootstrap, readResult, reportReferences } from "./reports.mjs";
+import {factorBacktestSource} from "./factor-backtest.mjs";
+import {answerFactorQuestion,deliverAnswers} from "./factor-questions.mjs";
 
 const title = z.object({title:z.string().trim().min(1).max(160)}).strict();
 const input = z.object({request_id:z.string().uuid(),text:z.string().trim().min(1).max(32000)}).strict();
 const resultRef = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._~-]*$/);
 const attach = z.object({result_ref:resultRef}).strict();
-const card = attach.extend({experiment_id:resultRef});
+const card = attach.extend({experiment_id:resultRef,research_kind:z.enum(["factor_evaluation","strategy_backtest"])});
+const prepare = attach.extend({request_id:z.string().uuid()});
 const prefix = "/api/workspace";
 async function body(c,schema) {
   const parsed = schema.safeParse(await c.req.json().catch(() => null));
@@ -34,11 +37,15 @@ export function mountWorkspace(app) {
     const url = new URL(c.req.url);
     url.pathname = url.pathname.slice(prefix.length);
     const options = {method:c.req.method,headers:{"x-workspace-researcher":researcher}};
-    if (c.req.method === "POST" && url.pathname.endsWith("/reports")) {
+    if(c.req.method==="POST" && url.pathname.endsWith("/factor-backtests")){
+      const {request_id,result_ref}=await body(c,prepare);
+      const source=await factorBacktestSource(c.env,actor,result_ref);
+      options.body=JSON.stringify({request_id,source});
+    }else if (c.req.method === "POST" && url.pathname.endsWith("/reports")) {
       const {result_ref} = await body(c,attach);
       const report = await readResult(c.env,actor,{result_ref});
       if (report.owner.kind !== "experiment") throw new ResearchError("INVALID_INPUT","Choose an experiment report");
-      options.body = JSON.stringify({result_ref,experiment_id:report.owner.experiment_id});
+      options.body = JSON.stringify({result_ref,experiment_id:report.owner.experiment_id,research_kind:report.kind});
     } else if (c.req.method === "POST") {
       options.body = await c.req.text();
     }
@@ -70,6 +77,16 @@ api.post(thread + "/messages",async c => {
   return c.json(receipt,202);
 });
 api.post(thread + "/reports",async c => c.json(await service(c).reference(c.req.param("project"),c.req.param("id"),await body(c,card)),201));
+api.post(thread+"/questions/:question/answer",async c=>{
+  const {result_ref}=await body(c,attach);
+  return c.json(await answerFactorQuestion(c.env.workspace,c.req.param("project"),c.req.param("id"),c.req.param("question"),result_ref),202);
+});
+for(const route of ["/projects/:project/factor-backtests",thread+"/factor-backtests"]){
+  api.post(route,async c=>{
+    const {request_id,source}=await c.req.json();
+    return c.json(await service(c).prepareBacktest(c.req.param("project"),c.req.param("id")??null,request_id,source),201);
+  });
+}
 api.onError((error,c) => {
   if (error instanceof ResearchError) return c.json(error.body,error.status);
   return c.json({error:{code:"TEMPORARILY_UNAVAILABLE",message:"Conversation unavailable",retryable:true}},503);
@@ -107,6 +124,7 @@ export class PersonalWorkspace {
   }
   async alarm() {
     await this.ready;
+    await deliverAnswers(this);
     const {tasks} = await this.harness.inspect(context);
     if (tasks.length) {
       await this.arm();

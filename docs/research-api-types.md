@@ -308,7 +308,7 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 | `Period.observe_through?` | `Instant` | 两类任务均可省略，Core 按冻结市场日历取本次 `decision_to` 收盘。因子只接受这个收盘，策略可显式延长，含截止时刻的成交或估值。尾段只执行此前意图并估值。截止恰为末日收盘时，处理先前到期的委托、费用和收盘估值，再保留当天收盘后形成的决策。实验和批次详情的有效区间总含这个字段 |
 | `CashInitialState`（`InitialState` 的现金分支） | `kind:"cash", currency:"CNY", amount:CashAmount` | 三项必填。以现金开始独立记账。例如 `{"kind":"cash","currency":"CNY","amount":"5000.00"}` |
 | `InitialState` 的快照分支 | `kind:"snapshot", account_ref:Id` | 两项必填。给同一研究者已发布、币种相容的已结算账户。实际 `as_of` 必须等于 B 首个决策日前一交易所交易日收盘。使用 B 的数据快照核实该收盘及持仓计量单位。沿用停牌前的价格或计量单位时，逐一核实期间每个交易所交易日的全天停牌记录。中间若有交易日需要只持有，先从相邻的收盘账户运行一个持续返回 `None` 的直接策略，再用其期末账户接手。B 保留结算现金、持仓和可卖数量，首日按此基准计收益。B 将接手前一收盘的持仓价值作为自己的初始风险成本，接手交易日计持有第 1 天。原有可卖限制按实际资产承接，起算本身没有成交或费用。来源意图、程序记忆与原收益归属于 A |
-| `Origin` 的历史来源 | `kind:"experiment", experiment_id:Id` | 两项必填，记录来源实验 |
+| `Origin` 的历史来源 | `kind:"experiment", experiment_id:Id, result_ref?:Id` | 前两项必填。从因子报告发起时同时给出所选报告版本，受理前核对该版本属于当前研究者和来源实验 |
 | `Origin` 的前瞻来源 | `kind:"forward_result", result_ref:Id` | 两项必填，记录前瞻已经发布的确定版本 |
 
 `RunExperimentInput` 在历史提交时接受 `plan:PlanInput, run:RunSpec, request_id:Id`。可选 `expected_compile_hash:Sha256` 锁定预检内容，`derived_from:Origin` 记录来路，`folder_id:Id` 和 `name:Name` 用于整理记录。`hypothesis?:Hypothesis` 为最多 1,024 字的研究备注。省略或传 `null` 均表示无备注。它参与本次请求的内容核对，方案和信号哈希只取研究规则。省略文件夹时使用研究者默认文件夹。要复用信号，在策略的 `score` 或具名输入里给 `signal_ref`。要承接账户，在 `initial_state` 里给 `account_ref`。从因子转入策略时，预填来源的 `run.data_ref`、`run.period.decision_from`、`run.period.decision_to`，三个值都可修改。`signals.subject` 作为可复用的评分定义。来源因子的 `evidence_level`、标签周期和规范化后的 `observe_through` 均留在原实验。新策略默认按自己选定的末日计算截止，也可显式设置其观察尾段。再显式给出策略的初始账户与成交、调仓规则。沿用原打分公式时传来源 `signal_ref`，编辑公式时提交新的信号定义。两端均提交确认后的完整 `run`，`derived_from` 只记录来路。

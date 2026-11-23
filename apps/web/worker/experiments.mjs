@@ -26,6 +26,15 @@ async function resolveOrigin(db, owner, origin, useScope) {
   if (!origin) return;
   const experiment = origin.kind === "experiment";
   useScope(experiment ? "research:read" : "tracking:read");
+  if(experiment && origin.result_ref){
+    const selected=await db.prepare(`SELECT 1 FROM published_results r
+        WHERE r.researcher_id=? AND r.owner_kind='experiment' AND r.owner_id=? AND r.result_ref=?
+        AND NOT EXISTS (SELECT 1 FROM experiments e WHERE e.researcher_id=r.researcher_id
+          AND e.experiment_id=r.owner_id AND e.deleted_at IS NOT NULL)`)
+      .bind(owner,origin.experiment_id,origin.result_ref).first();
+    if(!selected)throw new ResearchError("NOT_FOUND","Selected source report was not found","/derived_from/result_ref");
+    return;
+  }
   const row = experiment
     ? await db.prepare("SELECT 1 FROM experiments WHERE researcher_id=? AND experiment_id=? AND deleted_at IS NULL UNION ALL SELECT 1 FROM published_results r WHERE researcher_id=? AND owner_kind='experiment' AND owner_id=? AND NOT EXISTS (SELECT 1 FROM experiments e WHERE e.experiment_id=r.owner_id AND e.researcher_id=r.researcher_id) LIMIT 1")
       .bind(owner, origin.experiment_id, owner, origin.experiment_id).first()

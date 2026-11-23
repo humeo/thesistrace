@@ -4,20 +4,34 @@ import { ResearchError } from "./errors.mjs";
 import { messageSessionTitle } from "@thesistrace/contracts/chat-title";
 import { experimentSurface } from "@thesistrace/contracts/research-a2ui";
 import { originDoc, pendingExperiments } from "./chat-research.mjs";
+import {factorSourceEntry} from "./factor-backtest.mjs";
+import {questionDoc} from "./factor-questions.mjs";
 
 const directory = defineDoc({kind:"workspace.projects",version:1,scope:"session",initial:() => ({items:[]})});
 const projectDoc = defineDocFamily({kind:"workspace.project",version:1,scope:"session",family:true,
   initial:title => ({title, conversations:[], reports:[]})});
 const notFound = () => new ResearchError("NOT_FOUND","Workspace item was not found");
+const prepared = defineDocFamily({kind:"workspace.factor-backtest",version:1,scope:"session",family:true,
+  initial:()=>({conversation_id:null})});
 
 function visibleText(content) {
   if (typeof content === "string") return content;
   return (content ?? []).filter(part => part.type === "text").map(part => part.text).join("");
 }
 async function message(entry,chat,tx) {
+  if(entry.kind==="research.question"){
+    const id=entry.data.question_id;
+    const {question,options,selected}=await tx.doc(questionDoc,id,null);
+    const choices=options.map(({experiment_id,result_ref,name,period})=>({
+      experiment_id,result_ref,name,period:{decision_from:period.decision_from,decision_to:period.decision_to}
+    }));
+    return {id:entry.id,kind:"question",question_id:id,question,options:choices,selected};
+  }
+  if(entry.kind==="research.answer")return {id:entry.id,kind:"factor-backtest",...entry.data.source};
+  if(entry.kind==="research.factor-backtest")return {id:entry.id,kind:"factor-backtest",...entry.data};
   if (entry.kind==="research.receipt") {
     const origin=await tx.doc(originDoc,entry.data.request_id,{});
-    return experimentCard(entry.id,{...entry.data,result_ref:origin.result_ref ?? null});
+    return experimentCard(entry.id,{...entry.data,result_ref:origin.result_ref ?? null,research_kind:origin.research_kind});
   }
   if (entry.kind==="research.finished") {
     return {...experimentCard(entry.id,entry.data),starts_turn:true};
@@ -33,8 +47,8 @@ async function message(entry,chat,tx) {
   return {id:entry.id,kind:contribution.role,text,...(input?.status === "unanswered" && {failure:input.reason})};
 }
 
-function experimentCard(id,{experiment_id,state,result_ref}) {
-  return {id,kind:"experiment",experiment_id,state,result_ref,
+function experimentCard(id,{experiment_id,state,result_ref,research_kind}) {
+  return {id,kind:"experiment",experiment_id,state,result_ref,research_kind,
     surface:experimentSurface({experiment_id,state,result_ref},"experiment-"+id)};
 }
 
@@ -60,14 +74,48 @@ export class Conversations {
     const conversations = project.conversations.map(({id,title}) => ({id,title}));
     return {id,title:project.title,conversations,reports:project.reports};
   }
-  async createConversation(projectId,title = null) {
+  async createConversation(projectId,title = null,init) {
     const project = await this.project(projectId);
     const conversation = {id:crypto.randomUUID(),title};
     await this.harness.createConversation({
       ownership:{kind:"ownerless"}, agent:{model:this.model},
-      init:async (tx,piId) => { (await tx.doc(projectDoc,projectId,project.title)).conversations.push({...conversation,piId}); },
+      init:async (tx,piId) => {
+        (await tx.doc(projectDoc,projectId,project.title)).conversations.push({...conversation,piId});
+        if(init)await init(tx,piId,conversation.id);
+      },
     },context);
     return conversation;
+  }
+  async prepareBacktest(projectId,chatId,requestId,source){
+    const read=async()=>{
+      const saved=await this.harness.snapshot(prepared,requestId,context);
+      if(!saved?.conversation_id)return null;
+      if(saved.project_id!==projectId || saved.target!==chatId || saved.result_ref!==source.result_ref)
+        throw new ResearchError("IDEMPOTENCY_CONFLICT","Request already belongs to another factor selection");
+      return {id:saved.conversation_id,entry_id:saved.entry_id};
+    };
+    const replay=await read();
+    if(replay)return replay;
+    const write=async(tx,piId,id)=>{
+      const receipt=await tx.doc(prepared,requestId,null);
+      if(receipt.conversation_id)throw new ResearchError("STATE_CONFLICT","Factor selection already prepared");
+      const entry=await tx.appendEntry(piId,factorSourceEntry(source));
+      await this.recordExperiment(tx,projectId,source);
+      Object.assign(receipt,{conversation_id:id,target:chatId,project_id:projectId,result_ref:source.result_ref,entry_id:entry.id});
+      return {id,entry_id:entry.id};
+    };
+    try{
+      if(chatId){
+        const chat=await this.find(projectId,chatId);
+        return await chat.commit(tx=>write(tx,chat.id,chatId),context);
+      }
+      await this.createConversation(projectId,null,write);
+      return await read();
+    }catch(error){
+      const completed=await read();
+      if(completed)return completed;
+      throw error;
+    }
   }
   async find(projectId,id) {
     const project = await this.harness.snapshot(projectDoc,projectId,context);

@@ -12774,7 +12774,7 @@
       "oneOf": [
         {
           "type": "object",
-          "properties": {"kind": {"const": "experiment"}, "experiment_id": {"$ref": "#/$defs/Id"}},
+          "properties": {"kind": {"const": "experiment"}, "experiment_id": {"$ref": "#/$defs/Id"}, "result_ref": {"$ref": "#/$defs/Id"}},
           "additionalProperties": false,
           "required": ["kind", "experiment_id"]
         },

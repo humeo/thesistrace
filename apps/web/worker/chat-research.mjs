@@ -1,6 +1,7 @@
 import { defineDoc, defineDocFamily, LiveDoc } from "@earendil-works/pi-durable";
 import { researchToolDescriptor } from "./research-mcp.mjs";
 import { ResearchError } from "./errors.mjs";
+import {askFactorQuestion} from "./factor-questions.mjs";
 
 export const originDoc = defineDocFamily({kind:"research.request-origin",version:1,scope:"session",family:true,
   initial:origin=>({...origin,receipt:null,finished:false})});
@@ -54,7 +55,7 @@ export function chatResearch(workspace,env) {
       return {output:result.content,isError:result.isError===true,...(terminate && {control:{terminate:true}})};
     },
   }));
-  return {name:"thesistrace-research",tools};
+  return {name:"thesistrace-research",tools:[...tools,askFactorQuestion(workspace)]};
 }
 
 export async function receiveCompletion(workspace,event,context) {
@@ -63,7 +64,9 @@ export async function receiveCompletion(workspace,event,context) {
     throw new ResearchError("NOT_FOUND","The originating research request was not found");
   }
   const conversation = await workspace.harness.conversation(origin.conversation_id,context);
-  const record = {event_id:event.event_id,experiment_id:event.experiment_id,state:event.state,result_ref:event.result_ref,project_id:origin.project_id};
+  const kind=await workspace.env.DB.prepare("SELECT kind FROM experiments WHERE experiment_id=? AND researcher_id=?")
+    .bind(event.experiment_id,event.researcher_id).first("kind");
+  const record = {event_id:event.event_id,experiment_id:event.experiment_id,state:event.state,result_ref:event.result_ref,research_kind:kind,project_id:origin.project_id};
   await workspace.arm();
   const submission = await conversation.submit({requestId:event.event_id,type:"input",whenBusy:"followUp",
     content:JSON.stringify({type:"experiment.finished",...record}),entry:{kind:"research.finished",data:record}},context);
@@ -71,6 +74,7 @@ export async function receiveCompletion(workspace,event,context) {
     const request=await tx.doc(originDoc,event.request_id,{});
     request.finished=true;
     request.result_ref=event.result_ref;
+    request.research_kind=kind;
     const pending = await tx.doc(pendingExperiments,conversation.id);
     pending.ids=pending.ids.filter(id=>id!==event.request_id);
     await workspace.conversations.recordExperiment(tx,origin.project_id,record);
