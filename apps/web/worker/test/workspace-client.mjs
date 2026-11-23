@@ -35,7 +35,7 @@ export async function workspaceClient(t,bindings) {
   let active = true;
   const clientId = "research_assistant";
   const subject = "user_researcher";
-  const grants = new Map();
+  const grants = new Map(),tokens=new WeakMap(),revoked=new Set();
   t.mock.method(globalThis, "fetch", async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.href === issuer + "/oauth2/jwks" || url.href === "https://api.workos.com/sso/jwks/client_workspace") {
@@ -43,7 +43,7 @@ export async function workspaceClient(t,bindings) {
     }
     if (url.href === issuer + "/oauth2/introspection") {
       assert.equal(init.body.get("client_secret"), env.WORKOS_CONNECT_CLIENT_SECRET);
-      return Response.json({ active, iss: issuer, sub: grants.get(init.body.get("token")), client_id: clientId, token_type: "access_token" });
+      return Response.json({ active:active && !revoked.has(init.body.get("token")), iss: issuer, sub: grants.get(init.body.get("token")), client_id: clientId, token_type: "access_token" });
     }
     throw new Error("Unexpected external request: " + url.origin + url.pathname);
   });
@@ -62,7 +62,7 @@ export async function workspaceClient(t,bindings) {
   assert.equal(setup.status, 200, "first-party session must initialize the account");
   const account = await setup.json();
   async function clientFor(sub, scope, aud = origin + "/mcp") {
-    const bearer = await signed({ client_id:clientId, scope },issuer,aud,sub);
+    const bearer = await signed({ client_id:clientId, scope, jti:crypto.randomUUID() },issuer,aud,sub);
     grants.set(bearer, sub);
     const transport = new StreamableHTTPClientTransport(new URL(origin + "/mcp"), {
       requestInit:{headers:{ Authorization: "Bearer " + bearer }},
@@ -70,8 +70,9 @@ export async function workspaceClient(t,bindings) {
     });
     const client = new Client({name:"research-client",version:"1"});
     await client.connect(transport);
+    tokens.set(client,bearer);
     t.after(() => client.close());
     return client;
   }
-  return { env, origin, rest, restFor, subject, account, clientFor, signed, sessionIssuer, revoke: () => { active = false; } };
+  return { env, origin, rest, restFor, subject, account, clientFor, signed, sessionIssuer, revoke: client => { if(client)revoked.add(tokens.get(client));else active=false; } };
 }

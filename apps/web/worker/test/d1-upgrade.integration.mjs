@@ -179,4 +179,14 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   assert.deepEqual(await query("SELECT series FROM tracking_report_segments WHERE result_ref=\u0027prior-track\u0027"),[{series:"report/prior-track"}]);
   assert.deepEqual(await query("SELECT expires_at FROM report_evidence WHERE evidence_ref=\u0027old-event\u0027"),[{expires_at:null}]);
   assert.deepEqual(await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref"),retained);
+
+  const recovery="0013_storage_recovery.sql";
+  await invoke("export","DB","--output","before-reconciliation.sql");
+  assert.match(await readFile(path.join(dir,"before-reconciliation.sql"),"utf8"),/prior-track/);
+  await writeFile(path.join(migrations,recovery),(await readFile(new URL(recovery,source),"utf8"))+"\nDROP TABLE deliberately_missing;\n");
+  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("deliberately_missing"));
+  assert.equal((await query("SELECT name FROM sqlite_master WHERE name='restored_requests'")).length,0);
+  await install(recovery);await apply();await apply();
+  assert.equal((await query("SELECT name FROM d1_migrations")).length,13);
+  assert.deepEqual(await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref"),retained);
 });

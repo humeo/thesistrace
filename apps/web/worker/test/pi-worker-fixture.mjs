@@ -1,3 +1,4 @@
+import {backupPi,restorePi} from "./restore-fixture.mjs";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import {followUpModel} from "./follow-up-model.mjs";
@@ -10,6 +11,10 @@ export class TestWorkspace extends PersonalWorkspace {
     return {data:data.filter(s=>s.userId===subject),listMetadata:{}};
   }
   async callResearch(actor,name,args) {
+    if(this.dropWrite && name==="run_experiment"){
+      this.dropWrite=false;
+      return {isError:true,content:[{type:"text",text:"Commit unconfirmed"}],structuredContent:{error:{retryable:true}}};
+    }
     const result = await super.callResearch(actor,name,args);
     if(name==="cancel_experiment" && !result.isError && this.revokeAfterCancel){
       const key="fixture-session:"+this.revokeAfterCancel;
@@ -22,6 +27,18 @@ export class TestWorkspace extends PersonalWorkspace {
   }
   async fetch(request) {
     const path = new URL(request.url).pathname;
+    if(path==="/fixture/drop-write"){this.dropWrite=true;return new Response(null,{status:204});}
+    if(path==="/fixture/backup" || path==="/fixture/restore"){
+      await this.ready;
+      const key="fixture/pi/"+this.state.id.toString();
+      if(path.endsWith("/backup"))await this.env.RECOVERY.put(key,JSON.stringify(await backupPi(this.state.storage)));
+      else {
+        restorePi(this.state.storage,await (await this.env.RECOVERY.get(key)).json());
+        await this.state.storage.sync();
+        this.state.abort("Restore isolated Pi history");
+      }
+      return new Response(null,{status:204});
+    }
     if(path==="/fixture/tool-observations")return Response.json(this.observations??[]);
     if(path==="/fixture/pause-decision"){
       this.decision=Promise.withResolvers();
