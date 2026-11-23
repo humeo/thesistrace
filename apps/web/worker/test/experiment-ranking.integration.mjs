@@ -38,7 +38,8 @@ test("both transports rank individual experiments, project actual report periods
       data_ref:template.data_ref,coverage:{...example.coverage,window},tables:[summary]};
     const file=ref+"/summary";
     await env.REPORTS.put(file,JSON.stringify({table:"factor_summary",result_ref:ref,
-      rows:[{values:{metric_id:key.id,horizon_sessions:5,value,period_from:window.from,period_to:window.to}}],next_cursor:null}));
+      rows:[{values:{metric_id:key.id,metric_version:key.version,horizon_sessions:5,value,period_from:window.from,
+        period_to:window.to,unit:"ratio",valid_sessions:value===null?0:1,reason:metric.reason}}],next_cursor:null}));
     await env.REPORTS.put(ref+"/manifest",JSON.stringify({manifest,table_files:{factor_summary:file}}));
     await db.batch([
       db.prepare(`INSERT INTO experiments(experiment_id,researcher_id,request_id,request_hash,data_ref,folder_id,kind,name,hypothesis,
@@ -95,6 +96,10 @@ test("both transports rank individual experiments, project actual report periods
   const other=await restFor("another-owner");
   assert.equal((await other("/api/experiments?"+params({...q,cursor:first.next_cursor}))).status,422);
   assert.deepEqual((await (await other("/api/experiments?"+params(q))).json()).items,[]);
+  if(process.env.THESISTRACE_TEST_DESKTOP==="1"){
+    const {checkRankingDesktop}=await import("./workspace-desktop.mjs");
+    await checkRankingDesktop(t,rest);
+  }
   const remove=await rest("/api/experiments/"+named(1),{method:"DELETE",headers:{"Idempotency-Key":"delete-winning-run"}});
   assert.equal(remove.status,204);
   assert.equal((await rest("/api/results/R1")).status,404);

@@ -16,12 +16,43 @@ async function desktop(t) {
     await context.route(origin + "/api/**",async route => {
       const req = route.request();
       const path = new URL(req.url());
-      const response = await rest(path.pathname + path.search,{method:req.method(),body:req.postData()});
+      const key=await req.headerValue("Idempotency-Key");
+      const response = await rest(path.pathname + path.search,{method:req.method(),body:req.postData(),
+        ...(key && {headers:{"Idempotency-Key":key}})});
       await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
     });
     return context.newPage();
   }
   return {origin,device};
+}
+
+export async function checkRankingDesktop(t,session){
+  const {origin,device}=await desktop(t);
+  const page=await device(session);
+  await page.goto(origin+"/research");
+  await page.getByRole("combobox",{name:/Order records|记录排序/}).click();
+  await page.getByRole("option",{name:"Rank IC"}).click();
+  const winner=page.getByRole("row").filter({hasText:"factor-001"});
+  await expect(winner.getByRole("cell",{name:"0.08",exact:true})).toBeVisible();
+  await expect(winner.getByText("2025-01-02 – 2025-06-30")).toBeVisible();
+  await page.screenshot({path:".local/issue-06/ranking.png"});
+  await winner.getByRole("link").click();
+  await expect(page.getByRole("cell",{name:"0.08",exact:true})).toBeVisible();
+  await page.goto(origin+"/research");
+  const search=page.getByRole("textbox",{name:/Search names|搜索名称/});
+  await search.fill("中期溢价");await search.press("Enter");
+  await expect(winner).toBeVisible();
+  await page.getByRole("button",{name:/New folder|新建文件夹/}).click();
+  const dialog=page.getByRole("dialog");
+  await dialog.getByRole("textbox").fill("桌面研究");
+  await dialog.getByRole("button",{name:/Save|保存/}).click();
+  await expect(dialog).toHaveCount(0);
+  await winner.getByRole("button",{name:/Organize|整理/}).click();
+  await dialog.getByRole("combobox",{name:/Folder|文件夹/}).click();
+  await page.getByRole("option",{name:"桌面研究"}).click();
+  await dialog.getByRole("button",{name:/Save|保存/}).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(winner.getByRole("cell",{name:"桌面研究",exact:true})).toBeVisible();
 }
 
 export async function checkPublishedDataDesktop(t,session,version,coverage) {

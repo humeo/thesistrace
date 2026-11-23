@@ -1,4 +1,10 @@
 export const projectsEn = {
+  searchRecords:"Search names, notes or formulas",searchAction:"Search",sortRecords:"Order records",newest:"Newest first",
+  rankIC:"Rank IC",horizon:"Holding period (sessions)",score:"Metric value",recordEmpty:"No matching experiments.",
+  moreRecords:"More records",organize:"Organize",note:"Research note",save:"Save",deleteRecord:"Delete experiment",
+  confirmDelete:"Confirm deletion",folder:"Folder",allFolders:"All folders",foldNew:"New folder",foldEdit:"Edit folder",
+  folderName:"Folder name",deleteFolder:"Delete folder",recordName:"Experiment name",moreFolders:"More folders",
+  conflict:"This change could not be made. Check the name, folder contents and experiment status.",
   cancelUpdate:"Cancel update",moreUpdates:"Older updates",data:"Data",fieldSearch:"Search fields",moreFields:"More fields",fieldUnit:"Unit",fieldKnown:"Available at",
   fieldCoverage:"Observation dates",completeThrough:"Published through",knownGaps:"Known gaps",noGaps:"None",noCoverage:"No published data",noFields:"No matching fields",
   experiment:"Experiment", experimentState:{queued:"Queued",running:"Running",cancelling:"Cancelling",cancelled:"Cancelled",succeeded:"Succeeded",failed:"Failed"},
@@ -14,6 +20,12 @@ export const projectsEn = {
   working:"Preparing a reply…", loading:"Loading…", referenceAction:"Discuss in workspace",
 } as const;
 export const projectsZh = {
+  searchRecords:"搜索名称、备注或公式",searchAction:"搜索",sortRecords:"记录排序",newest:"最近创建",
+  rankIC:"Rank IC",horizon:"收益周期（交易日）",score:"指标值",recordEmpty:"没有匹配的实验。",
+  moreRecords:"更多记录",organize:"整理",note:"研究备注",save:"保存",deleteRecord:"删除实验",
+  confirmDelete:"确认删除",folder:"文件夹",allFolders:"全部文件夹",foldNew:"新建文件夹",foldEdit:"编辑文件夹",
+  folderName:"文件夹名称",deleteFolder:"删除文件夹",recordName:"实验名称",moreFolders:"更多文件夹",
+  conflict:"操作未完成，请检查名称、文件夹内容和实验状态。",
   cancelUpdate:"取消更新",moreUpdates:"较早的更新",data:"数据",fieldSearch:"搜索字段",moreFields:"更多字段",fieldUnit:"单位",fieldKnown:"可见时点",
   fieldCoverage:"可用区间",completeThrough:"数据已齐至",knownGaps:"已知缺口",noGaps:"无",noCoverage:"暂无已发布数据",noFields:"没有匹配的字段",
   experiment:"实验", experimentState:{queued:"已受理",running:"运行中",cancelling:"取消中",cancelled:"已取消",succeeded:"已成功",failed:"已失败"},

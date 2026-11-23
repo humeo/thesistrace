@@ -10,6 +10,7 @@ import { request, RequestFailure } from "./workspace-request";
 import { useTranslation } from "../i18n";
 import ProjectConversations from "./ProjectConversations";
 import {ExperimentSummary,useExperiment} from "./ExperimentSummary";
+import ResearchRecords from "./ResearchRecords";
 const DataPage=React.lazy(()=>import("./PublishedData").then(({PublishedData})=>({default:PublishedData})));
 const OperatorData=React.lazy(()=>import("../operator/OperatorDataPage").then(({OperatorDataPage})=>({default:OperatorDataPage})));
 
@@ -79,8 +80,6 @@ function Report({ resultRef }: { resultRef: string }) {
   </section>;
 }
 
-type Experiment = { experiment_id: string; name: string; result_ref: string | null };
-
 function ExperimentDetails({id}:{id:string}) {
   const {t}=useTranslation("projects");
   const detail=useExperiment(id);
@@ -90,18 +89,6 @@ function ExperimentDetails({id}:{id:string}) {
   return <section className="space-y-3"><h1>{data.name}</h1><code>{data.experiment_id}</code>
     <p role="status">{t(`experimentState.${data.state}`)}</p><ExperimentSummary data={data}/>
     {data.result_ref && <a href={"/research?"+new URLSearchParams({report:data.result_ref})}>{t("openReport")} {data.result_ref}</a>}</section>;
-}
-
-function Records() {
-  const records = useQuery({ queryKey: ["experiments"],
-    queryFn: ({ signal }) => request<{items: Experiment[]}>("/api/experiments", signal) });
-  if (records.isPending) return <p role="status">正在读取研究记录…</p>;
-  if (records.isError) return <Failed error={records.error} retry={() => void records.refetch()} />;
-  return <section><h1 className="text-xl">研究记录</h1>
-    {records.data.items.length ? <ul>{records.data.items.map(row => <li key={row.experiment_id}>
-      {row.result_ref ? <a href={"/research?report=" + encodeURIComponent(row.result_ref)}>{row.name || row.experiment_id}</a> : row.name}
-    </li>)}</ul> : <p>还没有已发布的报告。</p>}
-  </section>;
 }
 
 export default function Workspace() {
@@ -118,6 +105,6 @@ export default function Workspace() {
       {window.location.pathname === "/operator/data" ? <React.Suspense fallback={<p role="status">{t("loading")}</p>}><OperatorData/></React.Suspense> :
       window.location.pathname === "/workspace" ? <ProjectConversations /> : window.location.pathname === "/data" ?
         <React.Suspense fallback={<p role="status">{t("loading")}</p>}><DataPage/></React.Suspense> : report ? <Report resultRef={report} /> :
-        experiment ? <ExperimentDetails id={experiment} /> : <Records />}</>}
+        experiment ? <ExperimentDetails id={experiment} /> : <ResearchRecords />}</>}
   </main>;
 }
