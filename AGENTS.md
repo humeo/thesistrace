@@ -94,6 +94,21 @@ TuShare 固定原始值回归使用 `tests/fixtures/tushare-recorded-values/` �
 
 测试运行器在 `.local/test-runs/` 保存阶段命令、耗时、退出码和诊断证据，E2E 分组汇总在 `.local/e2e-runs/`。失败先读该次证据，再修复和复跑受影响范围；报告区分首次失败、修复后的通过以及未运行的链路。
 
+### 云端发布资格测量
+
+在隔离资格环境记录测量的 Git 提交、Worker 部署版本、Contabo 镜像摘要、行情版本及并发度。在专用队列只放一项指定实验，停下资格环境的常驻研究执行器后，在两个终端同时对两个身份执行下列领取命令（第二个终端换为 `research-b`）。记录两端 UTC 起止时间、实验和租约编号，一端发布、一端空闲。租约接手场景还要单独中断持有者并等待原租约实际到期，由另一个节点发布同一实验。领取脚本会计时一次真实续租和发布。缓存测量选取同一份已发布 Parquet 的 SHA-256，每轮在 SSD 上建一个临时目录，分别记录带下载的读取、无下载的再次读取与文件字节数。
+
+```sh
+node tooling/dev/runtime.mjs qualification run research-a python - claim < tooling/test/qualify_cloud_node.py
+node tooling/dev/runtime.mjs qualification run research-a python - cache "$PARQUET_SHA256" < tooling/test/qualify_cloud_node.py
+```
+
+浏览器 P95 使用两个已经处于 running 的不同策略回测。运行下列命令后，在打开的桌面浏览器登录资格域名。每组样本并发提交一次指定策略、读取一份已发布报告，使用唯一请求编号并占用一次实验额度。按资格账号的可用额度明确指定样本数。任一背景实验提前终结会使本轮测量失败。输出包含各次耗时、样本量和最近秩法 P95。资格环境授信和地址见[部署说明](deploy/README.md)。
+
+```sh
+node apps/web/scripts/qualification-browser-latency.mjs strategy-request.json "$REPORT_ID" "$RUNNING_A" "$RUNNING_B" "$SAMPLE_COUNT"
+```
+
 ### 执行原则
 
 - 可稳定复现的行为缺陷先补失败回归测试，再修复；仅能在运行环境复现时，先保留复现步骤和证据，再建立可靠的验证方式。诊断和读代码不必等待测试写完。
