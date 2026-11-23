@@ -5,7 +5,7 @@ import os
 import subprocess
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4
@@ -67,6 +67,17 @@ def test_retained_workspace(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "thesistrace.entrypoints.runtime.quota_policy_lookup", lambda _origin: lambda _id: policy
     )
+    evidence_dir = Path(os.getenv("THESISTRACE_RETAINED_EVIDENCE", tmp_path))
+    evidence_dir.mkdir(exist_ok=True, parents=True)
+    journal = evidence_dir / f"retained-{uuid4().hex}.jsonl"
+
+    def record(phase, **observed):
+        with journal.open("a") as log:
+            log.write(
+                json.dumps({"time": datetime.now(UTC).isoformat(), "phase": phase, **observed})
+                + "\n"
+            )
+
     settings = isolated_core_settings(tmp_path / "data")
     # Use the same PostgreSQL major as the isolated source and clone.
     project = os.environ["THESISTRACE_TEST_PROJECT_NAME"]
@@ -101,7 +112,21 @@ def test_retained_workspace(tmp_path, monkeypatch):
         with TestClient(create_initialized_test_app(settings)) as rest:
             runtime = rest.app.state.core_runtime
 
+            originals = []
+
             def post(route, body):
+                op = {
+                    "research-batches": "submit_research_batch",
+                    "experiments": "run_experiment",
+                }.get(route)
+                if op:
+                    originals.append(
+                        {
+                            "owner": str(TEST_RESEARCHER.researcher_id),
+                            "operation": op,
+                            "arguments": json.loads(json.dumps(body)),
+                        }
+                    )
                 response = rest.post("/api/" + route, json=body)
                 assert response.is_success, response.text
                 return response.json()
@@ -151,6 +176,12 @@ def test_retained_workspace(tmp_path, monkeypatch):
             assert rest.delete(
                 "/api/experiments/" + deleted, headers={"Idempotency-Key": "erase"}
             ).is_success
+            standalone = post("experiments", {**strategy, "request_id": "deleted-strategy"})
+            assert runtime.research_runs.process_next()
+            assert rest.delete(
+                "/api/experiments/" + standalone["experiment_id"],
+                headers={"Idempotency-Key": "erase-standalone"},
+            ).is_success
             strategy["plan"]["task"]["strategy"]["execution"]["cost_model_ref"] = "zero_costs_v1"
             runtime.forward_tests.clock = lambda: datetime.fromisoformat(
                 "2025-09-01T14:59:00+08:00"
@@ -183,6 +214,8 @@ def test_retained_workspace(tmp_path, monkeypatch):
                 ],
             ]
             expected = {
+                "admissions": originals,
+                "erased_strategy": standalone["experiment_id"],
                 "reports": {ref: rest.get("/api/results/" + ref).json() for ref in refs},
                 "factor_rows": rest.get(
                     "/api/results/" + refs[0] + "/tables/factor_summary"
@@ -201,8 +234,24 @@ def test_retained_workspace(tmp_path, monkeypatch):
         with isolated_clone(settings, tmp_path) as clone:
             archive = tmp_path / "backup"
             original = backup(settings, archive)
+            record(
+                "source_backup",
+                sha256=original,
+                original_report_refs=refs,
+                decision_through=expected["track"]["decision_through"],
+                terminal_cash=expected["reports"][refs[1]]["account_snapshot"]["cash"],
+            )
             target = tmp_path / "package"
-            digest, package = prepare(clone, archive, original, identities, target)
+            digest, package = prepare(clone, archive, original, identities, target, originals)
+            record(
+                "restored_source_inventory",
+                source=package["source"],
+                target=package["target"],
+                package_sha256=digest,
+                selected=package["selected_owners"],
+                excluded=package["excluded_owners"],
+                needs_review=package["needs_review"],
+            )
             assert not package["needs_review"], package["needs_review"]
             assert {e["detail"]["experiment_id"] for e in package["experiments"]} == {
                 first["experiment_id"],
@@ -215,36 +264,41 @@ def test_retained_workspace(tmp_path, monkeypatch):
                 dest_bucket = "retained-r2-" + uuid4().hex
                 s3.create_bucket(Bucket=dest_bucket)
                 counts = stage(target, digest, s3, dest_bucket, target / "import.sql")
+                record("staged_objects_verified", counts=counts)
                 assert counts["reports"] == 5
             (target / "expected.json").write_text(json.dumps(expected))
             subprocess.run(
                 ["node", "--test", "apps/web/worker/test/retained-workspace.acceptance.mjs"],
                 check=True,
                 cwd=Path(__file__).resolve().parents[4],
-                env={**os.environ, "THESISTRACE_RETAINED_PACKAGE": str(target)},
+                env={
+                    **os.environ,
+                    "THESISTRACE_RETAINED_PACKAGE": str(target),
+                    "THESISTRACE_RETAINED_LOG": str(journal),
+                },
             )
             with open_core_runtime(clone) as restored:
                 from thesistrace.research_authoring.forward import GetForward
 
-                record = restored.forward_tests.get(
+                track_record = restored.forward_tests.get(
                     ResearchActor.owner(TEST_RESEARCHER.researcher_id),
                     GetForward(id=track["forward_test_id"]),
                 )
-                assert record.result_ref == expected["track"]["result_ref"]
-                assert str(record.decision_through) == "2025-09-03"
+                assert track_record.result_ref == expected["track"]["result_ref"]
+                assert str(track_record.decision_through) == "2025-09-03"
                 account, positions, _ = restored.results.account(
                     ResearchActor.owner(TEST_RESEARCHER.researcher_id),
-                    "account." + record.result_ref,
+                    "account." + track_record.result_ref,
                 )
                 assert (
                     account["cash"]
-                    == expected["reports"][record.result_ref]["account_snapshot"]["cash"]
+                    == expected["reports"][track_record.result_ref]["account_snapshot"]["cash"]
                 )
-                holdings = expected["track_rows"][record.result_ref]["terminal_holdings"]
+                holdings = expected["track_rows"][track_record.result_ref]["terminal_holdings"]
                 assert positions[0]["execution_shares"] == holdings[0]["values"]["shares"]
                 page = restored.results.read(
                     ResearchActor.owner(TEST_RESEARCHER.researcher_id),
-                    ResultQuery(result_ref=record.result_ref, table="terminal_holdings"),
+                    ResultQuery(result_ref=track_record.result_ref, table="terminal_holdings"),
                 )
                 assert page.root["rows"] == holdings
                 assert holdings[0]["values"]["sellable_shares"] > 0
@@ -252,6 +306,14 @@ def test_retained_workspace(tmp_path, monkeypatch):
                     assert (
                         tx.execute("SELECT COUNT(*) n FROM research_runs.runs").fetchone()["n"] == 3
                     )
+                record(
+                    "source_after_rollback",
+                    result_ref=track_record.result_ref,
+                    through=str(track_record.decision_through),
+                    cash=account["cash"],
+                    holdings=[p["values"] for p in holdings],
+                    experiment_count=3,
+                )
             if destination := os.getenv("THESISTRACE_RETAINED_EVIDENCE"):
                 (Path(destination) / "retained-acceptance.json").write_text(
                     json.dumps(
@@ -259,9 +321,13 @@ def test_retained_workspace(tmp_path, monkeypatch):
                             "backup_sha256": original,
                             "package_sha256": digest,
                             "counts": counts,
+                            "journal": journal.name,
                             "verified": list(expected),
                         }
                     )
                 )
+    except Exception as error:
+        record("failed", error_type=type(error).__name__)
+        raise
     finally:
         drop_product_schemas(settings)

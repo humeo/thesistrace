@@ -1,5 +1,6 @@
 """Restore a source-release backup and read the published identities over both transports."""
 
+import json
 import subprocess
 from dataclasses import replace
 from datetime import datetime
@@ -26,10 +27,13 @@ from test_python_framework_strategy import SESSIONS
 
 from thesistrace._postgres import PostgresDatabase, initialize_schemas
 from thesistrace._postgres.schema import verify_schemas
+from thesistrace.data.lifecycle import DatasetLifecycle
 from thesistrace.entrypoints import runtime as services
 from thesistrace.entrypoints import schema as core_schema
 from thesistrace.entrypoints.runtime import core_environment_is_configured
 from thesistrace.migrations import research_versions_0018 as upgrade
+from thesistrace.migrations.retained_workspace_reports import BackupObjects, export_report
+from thesistrace.research_access import ResearchActor
 from thesistrace.research_run.models import ResearchRunSubmissionCommand, StartTrackingCommand
 from thesistrace.researcher import ResearcherService
 
@@ -524,6 +528,42 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
             tx.execute("SET LOCAL ROLE core_runtime")
             assert read_documents(tx, refs[0]).source.manifest_sha256 == refs[0]
         with TestClient(create_initialized_test_app(settings)) as rest:
+            # The legacy report measures at open. Its certified continuation uses the close.
+            runtime = rest.app.state.core_runtime
+            dataset = runtime.results.references.result_documents(checkpoint).data_ref
+            _, generation, _ = DatasetLifecycle(db, settings.data_mount).snapshot_publication(
+                dataset
+            )
+            with db.transaction() as tx:
+                state = tx.execute(
+                    "SELECT terminal_strategy_state FROM daily_tracks.session_checkpoints "
+                    "WHERE track_id=%s AND manifest_sha256=%s",
+                    (tracking.id, checkpoint),
+                ).fetchone()["terminal_strategy_state"]
+            original_report = rest.get("/api/results/" + checkpoint).json()
+            objects = BackupObjects(tmp_path / "target-report")
+            exported = export_report(
+                runtime.results,
+                ResearchActor.owner(owner),
+                checkpoint,
+                {"kind": "forward_test", "forward_test_id": tracking.id},
+                generation,
+                objects.write,
+                checkpoint=(SESSIONS[2], state, True),
+            )
+            packet = json.loads((objects.root / exported["manifest_key"]).read_bytes())
+            retained_state = json.loads((objects.root / exported["checkpoint"]["key"]).read_bytes())
+            assert original_report == rest.get("/api/results/" + checkpoint).json()
+            # R2 retains the original expiry; Gateway projects current availability at read time.
+            for table in original_report["tables"]:
+                if table["kind"] == "evidence" and table["availability"] == "expired":
+                    assert table["expires_at"]
+                    table["availability"] = "available"
+            assert packet["manifest"] == original_report
+            assert packet["manifest"]["valuation_basis"] == "post_open"
+            assert packet["manifest"]["benchmark_baseline"] is None
+            assert retained_state["benchmark_baseline"]["as_of"] == SESSIONS[2] + "T15:00:00+08:00"
+            assert retained_state["result_ref"] == checkpoint
             stopped_row = rest.get("/api/forward-tests/" + stopped.id).json()
             assert stopped_row["state"] == "stopped" and stopped_row["stop_cutoff"], stopped_row
             for ref in (stopped_row["result_ref"], refs[3]):
@@ -583,6 +623,7 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                 (True, ids[5], refs[5]),
                 (False, rerun.json()["experiment_id"], latest_week["result_ref"]),
             ]:
+
                 def delete_during_read(ref, *, before=before, run_id=run_id):
                     if not before:
                         captured = load_documents(ref)

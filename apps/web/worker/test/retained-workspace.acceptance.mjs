@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import {readFile} from "node:fs/promises";
+import {appendFile,readFile,mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {createHash, randomBytes} from "node:crypto";
+import {nodeBridge} from "./cloud-node-bridge.mjs";
+import {researchPoll} from "./compute-market.mjs";
 import {join} from "node:path";
 import {test} from "node:test";
 import {unstable_splitSqlQuery} from "wrangler";
@@ -7,6 +11,8 @@ import {workspaceClient} from "./workspace-client.mjs";
 
 const folder=process.env.THESISTRACE_RETAINED_PACKAGE;
 test("original research and tracking accounts survive interrupted import and one-time cutover", {skip:!folder}, async t=>{
+  const wallClock=Date;
+  const record=(phase,data)=>appendFile(process.env.THESISTRACE_RETAINED_LOG,JSON.stringify({time:new wallClock().toISOString(),phase,...data})+"\n");
   const read=name=>readFile(join(folder,name));
   const doc=JSON.parse(await read("package.json")), expected=JSON.parse(await read("expected.json"));
   const commands=unstable_splitSqlQuery((await read("import.sql")).toString());
@@ -27,12 +33,23 @@ test("original research and tracking accounts survive interrupted import and one
     await assert.rejects(DB.batch(interrupted));
     for(const table of ["researchers","research_batches","forward_tests","published_results","retained_workspace_import"])
       assert.equal(await prepare("SELECT COUNT(*) n FROM "+table).first("n"),0,table);
+    await record("injected_interruption_rolled_back",{after_statement:half+1,visible_owners:0,visible_reports:0});
     const publish=()=>DB.batch(commands.map(prepare));
     await publish();
     const revision=await prepare("SELECT COUNT(*) n FROM research_list_revisions").first("n");
     await publish();
     assert.equal(await prepare("SELECT COUNT(*) n FROM research_list_revisions").first("n"),revision);
     assert.equal(await prepare("SELECT COUNT(*) n FROM published_results").first("n"),doc.reports.length);
+    const ledger=await prepare("SELECT * FROM retained_workspace_import").first();
+    assert.equal(ledger.backup_sha256,doc.backup);
+    // Report availability can change while the same archive is being prepared again.
+    const rePrepared=commands.map(cmd=>cmd.replaceAll(ledger.package_sha256,"f".repeat(64)));
+    await DB.batch(rePrepared.map(prepare));
+    assert.deepEqual(await prepare("SELECT * FROM retained_workspace_import").first(),ledger);
+    const differentBackup=commands.map(cmd=>cmd.replaceAll(doc.backup,"a".repeat(64)));
+    await assert.rejects(DB.batch(differentBackup.map(prepare)));
+    await record("target_import_replayed",{backup:ledger.backup_sha256,source:ledger.source_version,
+      target:ledger.target_version,counts:JSON.parse(ledger.counts_json),list_revision:revision});
   });
   const rest=await restFor("user_retained"),client=await clientFor("user_retained","research:read tracking:read");
   async function get(path){const r=await rest(path);assert.equal(r.status,200,path+" "+await r.clone().text());return r.json();}
@@ -69,6 +86,39 @@ test("original research and tracking accounts survive interrupted import and one
   assert.equal((await other("/api/results/"+e.result_ref)).status,404);
   const second=doc.experiments.find(x=>x.owner!==doc.tracks[0].owner);
   assert.equal((await other("/api/results/"+second.detail.result_ref)).status,200);
+  const writer=await clientFor("user_retained","research:execute research:read tracking:execute tracking:read");
+  async function write(name,args){
+    const r=await writer.callTool({name,arguments:args});assert.ok(!r.isError,JSON.stringify(r.structuredContent));return r.structuredContent;
+  }
+  for(const command of expected.admissions){
+    const receipt=await write(command.operation,command.arguments);
+    assert.equal(receipt.replayed,true);
+    if(command.arguments.request_id==="deleted-strategy")assert.equal(receipt.experiment_id,expected.erased_strategy);
+  }
+  const replay=await write("refresh_forward_test",{id:f.forward_test_id,request_id:"2025-09-02"});
+  assert.equal(replay.replayed,true);
+  assert.equal(await env.DB.prepare("SELECT COUNT(*) n FROM forward_advances").first("n"),0);
+  // Continue from the last imported checkpoint on the actual compute entry point.
+  t.mock.timers.enable({apis:["Date"],now:Date.parse("2025-09-04T16:00:00+08:00")});
+  const clockRest=await restFor("user_retained");
+  const fresh=await clockRest("/api/forward-tests/"+f.forward_test_id+"/refresh",{method:"POST",body:JSON.stringify({request_id:"after-cutover"})});
+  const advance=await fresh.json();assert.equal(advance.outcome,"queued",JSON.stringify(advance));
+  const cache=await mkdtemp(join(tmpdir(),"retained-compute-"));
+  t.after(()=>rm(cache,{recursive:true,force:true}));
+  const token=randomBytes(32).toString("hex");
+  await env.DB.prepare("INSERT INTO compute_nodes VALUES (?,?)").bind("migration-node",createHash("sha256").update(token).digest("hex")).run();
+  const polled=await researchPoll(await nodeBridge(t,env),process.env,cache,token)();
+  const advanced=await (await clockRest("/api/forward-tests/"+f.forward_test_id)).json();
+  assert.equal(advanced.decision_through,"2025-09-04",JSON.stringify(advanced.last_advance)+polled.stderr);
+  assert.notEqual(advanced.result_ref,f.result_ref);
+  const freshReport=await (await clockRest("/api/results/"+advanced.result_ref+"/tables/terminal_holdings")).json();
+  assert.equal(freshReport.rows[0].values.shares,expected.track_rows[f.result_ref].terminal_holdings[0].values.shares);
+  await record("target_researcher_read_and_resume",{experiments:doc.experiments.map(x=>x.detail.experiment_id),
+    checked_reports:Object.keys(expected.reports),rank_ic:expected.factor_rows[0].values.value,
+    source: {through:f.decision_through,ref:f.result_ref,holdings:expected.track_rows[f.result_ref].terminal_holdings.map(r=>r.values),
+      cash:expected.reports[f.result_ref].account_snapshot.cash},
+    resumed:{through:advanced.decision_through,ref:advanced.result_ref,holdings:freshReport.rows.map(r=>r.values)}});
+  t.mock.timers.reset();
   const evidence=expected.reports[e.result_ref].tables.find(x=>x.name==="factor_samples");
   const live=await call("read_evidence",{evidence_ref:evidence.evidence_ref,limit:1});
   assert.equal(live.availability,"available");assert.equal(live.rows.length,1);
@@ -76,4 +126,5 @@ test("original research and tracking accounts survive interrupted import and one
   const after=await restFor("user_retained"),expired=await after("/api/evidence/"+evidence.evidence_ref);
   assert.equal((await expired.json()).availability,"expired");assert.equal((await after("/api/results/"+e.result_ref)).status,200);
   assert.equal(await env.DB.prepare("SELECT COUNT(*) n FROM retained_workspace_import").first("n"),1);
+  await record("target_evidence_expiry",{reference:evidence.evidence_ref,expires_at:evidence.expires_at,observed:"expired"});
 });

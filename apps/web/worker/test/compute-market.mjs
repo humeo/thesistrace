@@ -48,7 +48,7 @@ export async function prepareComputeMarket(t,env,{benchmark=false,rotation=false
     discardLocalDisk:()=>rm(path.join(tmp,"node-cache"),{recursive:true,force:true}),pollFrom:(origin,nodeToken=token)=>researchPoll(origin,vars,tmp,nodeToken)};
 }
 
-function researchPoll(origin,vars,tmp,token){
+export function researchPoll(origin,vars,tmp,token){
   const workerEnv = { ...vars, AWS_EC2_METADATA_DISABLED:"true", THESISTRACE_INTERNAL_API_ORIGIN:origin,
     THESISTRACE_COMPUTE_TOKEN:token, THESISTRACE_DATA_MOUNT:path.join(tmp,"node-cache"), THESISTRACE_S3_ENDPOINT_URL:origin,
     THESISTRACE_S3_BUCKET:"test-bucket", THESISTRACE_S3_REGION:"auto", THESISTRACE_S3_ACCESS_KEY_ID:"fixture",
