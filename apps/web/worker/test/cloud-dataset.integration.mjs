@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import {unstable_splitSqlQuery} from "wrangler";
 import { nodeBridge } from "./cloud-node-bridge.mjs";
-import {rejectDamagedDataset} from "./damaged-dataset.mjs";
+import {checkDatasetVariant} from "./damaged-dataset.mjs";
 import gateway from "../index.mjs";
 import schema from "../../../core/src/thesistrace/research-api.schema.json" with {type:"json"};
 import { workspaceClient } from "./workspace-client.mjs";
@@ -145,8 +145,8 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
     assert.equal(response.status,200);
     assert.deepEqual(await response.json(),{data_ref:final.data_ref,outcome:"published"});
   }
-  for(const kind of ["omitted-partition","different-family","incompatible-benchmark"]) {
-    await rejectDamagedDataset(env,operator,token,published,kind);
+  for(const kind of ["omitted-partition","different-family","incompatible-benchmark","missing-benchmark-price"]) {
+    await checkDatasetVariant(env,operator,token,published,kind);
   }
   const newCommand={...experiment,request_id:"new-data"};
   const fresh=await submit(newCommand);
@@ -173,4 +173,5 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
     const {checkOperatorDataDesktop}=await import("./workspace-desktop.mjs");
     await checkOperatorDataDesktop(t,operator);
   }
+  await checkDatasetVariant(env,operator,token,published,"large-indicator");
 });

@@ -3,6 +3,9 @@ import {ResearchError} from "./errors.mjs";
 import {contentHash} from "./experiment-intent.mjs";
 import {sha256} from "./sha256.mjs";
 import {dailyChildren,datasetKey,manifestChildren,permittedMember} from "./dataset-inventory.mjs";
+import {createHash} from "node:crypto";
+import {MiB,streamManifest} from "./large-manifest.mjs";
+import {validBenchmark} from "./benchmark-contract.mjs";
 
 const digest=z.string().regex(/^[0-9a-f]{64}$/);
 const identifier=z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/);
@@ -28,6 +31,23 @@ async function hashedJson(bucket,key,hash,maxBytes) {
   const result=await sha256(bytes);
   if(result!==hash) throw incomplete();
   try {return JSON.parse(new TextDecoder().decode(bytes));} catch {throw incomplete();}
+}
+
+export async function verifyFamily(bucket,family) {
+  const indicator=family.family_id==="equity.financial_indicator";
+  const key=datasetKey("manifests",family.manifest_sha256);
+  if(indicator){
+    const object=await bucket.get(key);
+    let header;
+    try{header=await streamManifest(object,family.manifest_sha256);}catch{throw incomplete();}
+    if(header.family_id!==family.family_id || header.schema_contract!==family.schema_contract ||
+      !Number.isInteger(header.partitions) || !Number.isInteger(header.collection_evidence_sha256s))throw incomplete();
+  }else{
+    const doc=await hashedJson(bucket,key,family.manifest_sha256,MiB);
+    if(doc.family_id!==family.family_id || doc.schema_contract!==family.schema_contract || doc.version!==1 ||
+      !Array.isArray(doc.tables) || doc.tables.length===0 ||
+      doc.format!==(doc.family_id==="equity.financial_pit" ? "thesistrace-financial-family-candidate":"thesistrace-dataset-family"))throw incomplete();
+  }
 }
 
 function validated(schema,input) {
@@ -58,6 +78,26 @@ async function verifyPage(c) {
   const members=validated(page,await hashedJson(bucket,prefix+"pages/"+pageHash+".json",pageHash,32*1024));
   const required=new Set();
   const present=[];
+  const [lease,node]=leaseArgs(c);
+  async function verifyLarge(object,member){
+    if(object.size>64*MiB)throw incomplete();
+    const hash=createHash("sha256");
+    for await(const chunk of object.body)hash.update(chunk);
+    if(hash.digest("hex")!==member.sha256)throw incomplete();
+    // Bind early streaming writes to the exact release and immutable R2 bytes.
+    const pin=await db.prepare("UPDATE dataset_refreshes SET release_sha256=? WHERE "+current+
+      " AND verified_pages=? AND (release_sha256 IS NULL OR release_sha256=?)").bind(sha,lease,node,index,sha).run();
+    if(!pin.meta.changes)throw state();
+    const source=await bucket.get(member.key,{onlyIf:{etagMatches:object.etag}});
+    try {
+      await streamManifest(source,member.sha256,async keys=>{
+        await db.prepare(`INSERT INTO dataset_inventory_members(lease_id,object_key,present)
+          SELECT ?,value,0 FROM json_each(?) WHERE EXISTS(SELECT 1 FROM dataset_refreshes WHERE ${current}
+            AND release_sha256=? AND verified_pages=?) ON CONFLICT(lease_id,object_key) DO NOTHING`)
+          .bind(lease,JSON.stringify(keys),lease,node,sha,index).run();
+      });
+    }catch{throw incomplete();}
+  }
   for(const member of members) {
     if(!permittedMember(member)) throw incomplete();
     const isManifest=member.key.startsWith("data/manifests/");
@@ -66,6 +106,7 @@ async function verifyPage(c) {
     if(!object || object.size!==member.bytes || object.customMetadata?.sha256!==member.sha256) throw incomplete();
     present.push(member.key);
     if(isManifest || isEvidence) {
+      if(isManifest && object.size>MiB){await verifyLarge(object,member);continue;}
       const bytes=await object.arrayBuffer();
       if(await sha256(bytes)!==member.sha256) throw incomplete();
       try {
@@ -77,7 +118,6 @@ async function verifyPage(c) {
   const changes=[db.prepare(`UPDATE dataset_refreshes SET release_sha256=?,verified_pages=verified_pages+1,updated_at=${now}
     WHERE ${current} AND verified_pages=? AND (release_sha256 IS NULL OR release_sha256=?) RETURNING verified_pages`)
     .bind(sha,...leaseArgs(c),index,sha)];
-  const [lease,node]=leaseArgs(c);
   const record=(keys,flag)=>{
     for(let start=0;start<keys.length;start+=256) {
       changes.push(db.prepare(`INSERT INTO dataset_inventory_members(lease_id,object_key,present)
@@ -137,25 +177,12 @@ async function publish(c) {
     !Array.isArray(generation.families) || generation.families.length>32) throw incomplete();
   const families=new Set(generation.families.map(family=>family.family_id));
   if(families.size!==generation.families.length || requiredFamilies.some(name=>!families.has(name)))throw incomplete();
-  for(const family of generation.families){
-    const doc=await hashedJson(bucket,datasetKey("manifests",family.manifest_sha256),family.manifest_sha256,1024*1024);
-    if(doc.family_id!==family.family_id || doc.schema_contract!==family.schema_contract)throw incomplete();
-    if(doc.family_id==="equity.financial_indicator"){
-      if(!Array.isArray(doc.partitions) || !Array.isArray(doc.collection_evidence_sha256s))throw incomplete();
-    }else if(doc.version!==1 || !Array.isArray(doc.tables) || doc.tables.length===0 ||
-      doc.format!==(doc.family_id==="equity.financial_pit" ? "thesistrace-financial-family-candidate":"thesistrace-dataset-family"))throw incomplete();
-  }
+  for(const family of generation.families)await verifyFamily(bucket,family);
   const industryKey=datasetKey("industry/raw",generation.industry_publication_coordinate);
   if(!await db.prepare("SELECT 1 FROM dataset_inventory_members WHERE lease_id=? AND object_key=? AND present=1")
     .bind(lease,industryKey).first())throw incomplete();
   const benchmark=await hashedJson(bucket,"data/benchmarks/"+metadata.benchmark_sha256+".json",metadata.benchmark_sha256,8*1024*1024);
-  if(benchmark.format!=="thesistrace-benchmark-snapshot" || benchmark.version!==2 || benchmark.contract_version!=="tushare-csi300-price-index-daily-v2" ||
-    benchmark.benchmark?.id!=="csi300-price-index-open" || benchmark.benchmark.ts_code!=="399300.SZ" ||
-    benchmark.source?.provider!=="tushare" || benchmark.source.api_name!=="index_daily" || !Number.isFinite(Date.parse(benchmark.published_at)) ||
-    !Array.isArray(benchmark.levels) || benchmark.coverage?.end_session!==through ||
-    benchmark.coverage.start_session!==benchmark.levels[0]?.session || benchmark.coverage.session_count!==benchmark.levels.length) throw incomplete();
-  const benchmarkSessions=new Set(benchmark.levels.map(level=>level.session));
-  if(admission.research_sessions.some(session=>!benchmarkSessions.has(session))) throw incomplete();
+  if(!validBenchmark(benchmark,through,admission.research_sessions))throw incomplete();
   // The guarded insertion and its receipt commit in one D1 transaction. A different head or an expired lease admits nothing.
   const [,updated]=await db.batch([
     db.prepare(`INSERT INTO data_versions(data_ref,catalog_ref,manifest_key,published_at)
