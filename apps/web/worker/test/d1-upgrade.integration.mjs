@@ -85,6 +85,8 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   assert.equal((await query("SELECT manifest_key FROM published_results"))[0].manifest_key,"fixture/report.json");
   const organization="0008_research_organization.sql";
   await query("INSERT INTO published_results VALUES ('older','owner','experiment','exp','Earlier','2025-01-01','fixture/earlier.json')");
+  await query("UPDATE published_results SET published_at='2025-09-01T03:00:00.000002Z' WHERE result_ref='result'");
+  await query("UPDATE published_results SET published_at='2025-09-01T11:00:00.000001+08:00' WHERE result_ref='older'");
   await invoke("export","DB","--output","before-organization.sql");
   assert.match(await readFile(path.join(dir,"before-organization.sql"),"utf8"),/fixture\/report\.json/);
   await writeFile(path.join(migrations,organization),(await readFile(new URL(organization,source),"utf8"))+"\nDROP TABLE deliberately_missing;");
@@ -93,7 +95,7 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   await install(organization);
   await apply();
   await apply();
-  await query("INSERT INTO published_results VALUES ('backfill','owner','experiment','exp','Backfill','2025-02-01','fixture/backfill.json')");
+  await query("INSERT INTO published_results VALUES ('backfill','owner','experiment','exp','Backfill','2025-09-01T10:30:00+08:00','fixture/backfill.json')");
   assert.equal((await query("SELECT name FROM d1_migrations")).length,8);
   assert.deepEqual(await query("SELECT id,json_extract(fields,'$.result_ref') AS ref FROM research_list_revisions WHERE resource='experiment'"),
     [{id:"exp",ref:"result"}]);

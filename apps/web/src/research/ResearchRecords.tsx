@@ -38,7 +38,7 @@ function Organize({editor,folders,close,onSaved,loadMore}:{editor:Editor;folders
   const [note,setNote]=useState(row?.hypothesis??"");
   const [folderId,setFolderId]=useState(row?.folder_id??"folder_default");
   const [confirm,setConfirm]=useState(editor.type==="folder" && !!editor.remove);
-  const fields=row?{...(name.trim()!==row.name && {name:name.trim()}),...(note!==(row.hypothesis??"") && {hypothesis:note||null}),
+  const fields=row?{...(name!==row.name && {name:name.trim()}),...(note!==(row.hypothesis??"") && {hypothesis:note||null}),
     ...(folderId!==row.folder_id && {folder_id:folderId})}:{name:name.trim()};
   const attempt=useRef({intent:"",key:""});
   const write=useMutation({mutationFn:async(remove:boolean)=>{

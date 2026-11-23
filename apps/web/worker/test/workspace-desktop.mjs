@@ -49,7 +49,7 @@ export async function checkRankingDesktop(t,session){
   await expect(dialog).toHaveCount(0);
   await winner.getByRole("button",{name:/Organize|整理/}).click();
   assert.equal((await session("/api/experiments/factor-001",{method:"PATCH",body:JSON.stringify({
-    request_id:"second-device-note",hypothesis:"中期溢价，已复核",
+    request_id:"second-device-note",name:"新名称",hypothesis:"中期溢价，已复核",
   })})).status,200);
   await dialog.getByRole("combobox",{name:/Folder|文件夹/}).click();
   await page.getByRole("option",{name:"桌面研究"}).click();
@@ -57,6 +57,7 @@ export async function checkRankingDesktop(t,session){
   await expect(dialog).toHaveCount(0);
   await expect(winner.getByRole("cell",{name:"桌面研究",exact:true})).toBeVisible();
   assert.equal((await (await session("/api/experiments/factor-001")).json()).hypothesis,"中期溢价，已复核");
+  await expect(winner.getByRole("link",{name:"新名称"})).toBeVisible();
   const picker=page.getByRole("button",{name:/^(Folder|文件夹)$/});
   await picker.click();
   const actions=page.getByRole("menuitem",{name:/桌面研究.*(actions|操作)|桌面研究.*菜单/i});

@@ -6,13 +6,13 @@ export async function reportReferences(env,actor,cursor) {
   const page=await collectionPage(env,actor.subject,"workspace-report-versions",{},cursor,3600);
   const version=page.position?.version??String(await env.DB.prepare("SELECT COALESCE(MAX(rowid),0) AS seq FROM published_results").first("seq"));
   const after=page.position?.after;
-  const statement=`SELECT r.owner_id AS experiment_id,COALESCE(e.name,r.name) AS name,r.result_ref,r.published_at FROM published_results r
+  const statement=`SELECT r.owner_id AS experiment_id,COALESCE(e.name,r.name) AS name,r.result_ref,r.published_sort_time FROM published_results r
     JOIN researchers u ON u.id=r.researcher_id LEFT JOIN experiments e ON e.researcher_id=r.researcher_id AND e.experiment_id=r.owner_id
     WHERE u.workos_subject=? AND r.owner_kind='experiment' AND e.deleted_at IS NULL AND r.rowid<=?
-    ${after?"AND (r.published_at<? OR (r.published_at=? AND r.result_ref>?))":""}
-    ORDER BY r.published_at DESC,r.result_ref ASC LIMIT 21`;
+    ${after?"AND (r.published_sort_time<? OR (r.published_sort_time=? AND r.result_ref>?))":""}
+    ORDER BY r.published_sort_time DESC,r.result_ref ASC LIMIT 21`;
   const {results}=await env.DB.prepare(statement).bind(actor.subject,Number(version),...(after?[after[0],after[0],after[1]]:[])).all();
-  return page.render(results.map(({published_at,...item})=>({key:[published_at,item.result_ref],item})),20,version,
+  return page.render(results.map(({published_sort_time,...item})=>({key:[published_sort_time,item.result_ref],item})),20,version,
     (items,next_cursor)=>({items,next_cursor}));
 }
 

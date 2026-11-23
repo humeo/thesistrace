@@ -32,7 +32,7 @@ test("both transports rank individual experiments, project actual report periods
     const frozen=JSON.parse(template.frozen_json);
     frozen.run.period={decision_from:window.from,decision_to:window.to,observe_through:window.to+"T15:00:00+08:00"};
     const metric={key:{...key,period:window},unit:"ratio",value,reason:value===null?"no_valid_sessions":null};
-    const name=i<3?"20 日动量":"因子 "+i;
+    const name=i===1?" 20 日动量 ":i===2?"20 日动量":"因子 "+i;
     const summary=example.tables.find(table=>table.name==="factor_summary");
     const manifest={...example,result_ref:ref,owner:{kind:"experiment",experiment_id:id},plan_ref:template.plan_ref,
       data_ref:template.data_ref,coverage:{...example.coverage,window},tables:[summary]};
