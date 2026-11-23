@@ -271,7 +271,7 @@ services:
       replicas: 1
     logging: *bounded-logging
     volumes:
-      - canonical-data:/var/lib/thesistrace/canonical-data:ro
+      - compute-cache:/var/lib/thesistrace/compute-cache
     command:
       - thesistrace-core-worker
       - --role
@@ -287,15 +287,15 @@ services:
     cpus: ${THESISTRACE_RESEARCH_WORKER_CPU_COUNT:-2}
     mem_limit: ${THESISTRACE_RESEARCH_WORKER_MEMORY_BYTES:-2147483648}
     memswap_limit: ${THESISTRACE_RESEARCH_WORKER_MEMORY_BYTES:-2147483648}
-    depends_on:
-      initialize:
-        condition: service_completed_successfully
-      rustfs:
-        condition: service_healthy
-      api:
-        condition: service_healthy
     environment:
-      <<: *core-environment
+      THESISTRACE_INTERNAL_API_ORIGIN:
+      THESISTRACE_COMPUTE_TOKEN:
+      THESISTRACE_S3_ENDPOINT_URL:
+      THESISTRACE_S3_ACCESS_KEY_ID:
+      THESISTRACE_S3_SECRET_ACCESS_KEY:
+      THESISTRACE_S3_BUCKET:
+      THESISTRACE_S3_REGION: auto
+      THESISTRACE_DATA_MOUNT: /var/lib/thesistrace/compute-cache
       OMP_NUM_THREADS: ${THESISTRACE_RESEARCH_WORKER_CALCULATION_THREADS:-2}
       OPENBLAS_NUM_THREADS: ${THESISTRACE_RESEARCH_WORKER_CALCULATION_THREADS:-2}
       MKL_NUM_THREADS: ${THESISTRACE_RESEARCH_WORKER_CALCULATION_THREADS:-2}
@@ -410,6 +410,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  compute-cache:
   model-settlements:
   batch-attempt-control:
   benchmark-data:

@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { test } from "node:test";
 import app from "../index.mjs";
+import { signalRequirements } from "../factor-expression.mjs";
+import { ResearchError } from "../errors.mjs";
 import { workspaceClient } from "./workspace-client.mjs";
 
 const run = promisify(execFile);
@@ -17,7 +19,7 @@ const python = ["run", "--project", "apps/core", "python"];
 
 // Expose Miniflare's same private R2 bucket to the unmodified boto3 client
 // on loopback. Staging deployment separately qualifies Cloudflare's S3 authorization.
-async function objectRequest(bucket, req, res, key) {
+async function objectRequest(bucket, req, res, key, corrupt) {
   if (req.method === "PUT") {
     const body = [];
     for await (const chunk of req) body.push(chunk);
@@ -29,7 +31,10 @@ async function objectRequest(bucket, req, res, key) {
   const object = req.method === "HEAD" ? await bucket.head(key) : await bucket.get(key);
   if (!object) { res.writeHead(404).end(); return; }
   res.writeHead(200,{"Content-Length":object.size,ETag:object.httpEtag});
-  res.end(req.method === "HEAD" ? undefined : Buffer.from(await object.arrayBuffer()));
+  if (req.method === "HEAD") return res.end();
+  const bytes = Buffer.from(await object.arrayBuffer());
+  if (corrupt) bytes[0] ^= 1;
+  res.end(bytes);
 }
 
 test("offline admission to direct R2 computation to published 5-session Rank IC", async t => {
@@ -40,6 +45,11 @@ test("offline admission to direct R2 computation to published 5-session Rank IC"
   await run("uv",[...python,"apps/core/tests/acceptance/prepare_cloud_momentum.py",tmp], { cwd:root, env:vars });
   const input = JSON.parse(await readFile(path.join(tmp,"request.json"),"utf8"));
   const manifest = JSON.parse(await readFile(path.join(tmp,"admission.json"),"utf8"));
+  const formulas = JSON.parse(await readFile(path.join(tmp,"formula-parity.json"),"utf8"));
+  for (const [source, valid] of Object.entries(formulas)) {
+    if (valid) assert.doesNotThrow(() => signalRequirements(source,manifest),source);
+    else assert.throws(() => signalRequirements(source,manifest),ResearchError,source);
+  }
   const manifestKey = "data/versions/" + manifest.data_ref + ".json";
   await env.REPORTS.put(manifestKey,JSON.stringify(manifest));
   for (const entry of await readdir(path.join(tmp,"data"),{recursive:true,withFileTypes:true})) {
@@ -57,6 +67,7 @@ test("offline admission to direct R2 computation to published 5-session Rank IC"
     assert.ok(!response.isError,JSON.stringify(response.structuredContent));
     return response.structuredContent;
   };
+  const first = await call("run_experiment",{...input,request_id:"damaged-source"});
   const receipt = await call("run_experiment",input);
   const detail = () => rest("/api/experiments/" + receipt.experiment_id).then(r => r.json());
   assert.equal((await detail()).result_ref,null);
@@ -64,12 +75,15 @@ test("offline admission to direct R2 computation to published 5-session Rank IC"
   await env.DB.prepare("INSERT INTO compute_nodes VALUES (?,?)").bind("test-node",createHash("sha256").update(token).digest("hex")).run();
   const appRequest = (route,options) => app.fetch(new Request("https://product.example" + route,options),env);
   assert.equal((await appRequest("/internal/compute/claim",{method:"POST"})).status,401);
-  let claimed;
+  let claimed, damageNextManifest = true;
   const server = createServer(async (req,res) => {
     try {
       const url = new URL(req.url,"http://localhost");
       if (url.pathname.startsWith("/test-bucket/")) {
-        return await objectRequest(env.REPORTS,req,res,decodeURIComponent(url.pathname.slice("/test-bucket/".length)));
+        const key = decodeURIComponent(url.pathname.slice("/test-bucket/".length));
+        const corrupt = damageNextManifest && req.method === "GET" && key.startsWith("data/manifests/");
+        if (corrupt) damageNextManifest = false;
+        return await objectRequest(env.REPORTS,req,res,key,corrupt);
       }
       const response = await appRequest(url.pathname,{method:req.method,headers:req.headers});
       if (url.pathname.endsWith("/claim") && response.status === 200) claimed = await response.clone().json();
@@ -83,7 +97,24 @@ test("offline admission to direct R2 computation to published 5-session Rank IC"
     THESISTRACE_COMPUTE_TOKEN:token, THESISTRACE_DATA_MOUNT:path.join(tmp,"node-cache"), THESISTRACE_S3_ENDPOINT_URL:origin,
     THESISTRACE_S3_BUCKET:"test-bucket", THESISTRACE_S3_REGION:"auto", THESISTRACE_S3_ACCESS_KEY_ID:"fixture",
     THESISTRACE_S3_SECRET_ACCESS_KEY:"not-an-external-key" };
-  const compute = await run("uv",[...python,"-c","from thesistrace.entrypoints.cloud_factor_worker import run_factor_worker; run_factor_worker(once=True)"],{cwd:root,env:workerEnv});
+  const poll = () => {
+    const image = process.env.THESISTRACE_TEST_COMPUTE_IMAGE;
+    const args = ["--role","research","--once"];
+    if (!image) return run("uv",[...python,"-m","thesistrace.entrypoints.worker",...args],{cwd:root,env:workerEnv});
+    const gateway = origin.replace("127.0.0.1","host.docker.internal");
+    const env = {...workerEnv, THESISTRACE_INTERNAL_API_ORIGIN:gateway, THESISTRACE_S3_ENDPOINT_URL:gateway,
+      THESISTRACE_DATA_MOUNT:"/var/lib/thesistrace/compute-cache"};
+    const bindings = ["THESISTRACE_INTERNAL_API_ORIGIN","THESISTRACE_COMPUTE_TOKEN","THESISTRACE_DATA_MOUNT",
+      "THESISTRACE_S3_ENDPOINT_URL","THESISTRACE_S3_BUCKET","THESISTRACE_S3_REGION",
+      "THESISTRACE_S3_ACCESS_KEY_ID","THESISTRACE_S3_SECRET_ACCESS_KEY"];
+    return run("docker",["run","--rm","--cpus","2","--memory","2g",
+      ...bindings.flatMap(key => ["--env",key]),image,"thesistrace-core-worker",...args],{cwd:root,env});
+  };
+  await poll();
+  const rejected = await call("get_experiment",{id:first.experiment_id});
+  assert.equal(rejected.state,"failed");
+  assert.equal(rejected.error.code,"EXECUTION_FAILED");
+  const compute = await poll();
   const published = await detail();
   assert.equal(published.state,"succeeded",compute.stderr || JSON.stringify(published.error));
   assert.equal(published.metrics[0].value.toFixed(6),"0.997330");
@@ -98,7 +129,7 @@ test("offline admission to direct R2 computation to published 5-session Rank IC"
   assert.equal(daily.rows[0].values.rank_ic,published.metrics[0].value);
   assert.deepEqual(daily.rows.slice(1).map(r=>r.values.rank_ic),Array(6).fill(null));
   assert.deepEqual(await call("get_experiment",{id:receipt.experiment_id}),published);
-  assert.deepEqual((await (await rest("/api/billing/usage")).json()).research,{actual:1,reserved:0,limit:10,remaining:9});
+  assert.deepEqual((await (await rest("/api/billing/usage")).json()).research,{actual:2,reserved:0,limit:10,remaining:8});
   const repeated = await appRequest("/internal/compute/experiments/" + receipt.experiment_id + "/leases/" + claimed.lease_id + "/publish",
     {method:"POST", headers:{Authorization:"Bearer " + token}});
   assert.deepEqual(await repeated.json(),{result_ref:ref});

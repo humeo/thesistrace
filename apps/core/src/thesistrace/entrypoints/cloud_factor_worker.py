@@ -13,8 +13,10 @@ import boto3
 import httpx
 from botocore.exceptions import BotoCoreError, ClientError
 
+from thesistrace.data.generation_store import GenerationStoreError
 from thesistrace.data.r2_generation import R2GenerationStore
 from thesistrace.publication.serialization import canonical_json_bytes
+from thesistrace.research_kernel.factor import FactorDataError
 from thesistrace.research_run.cloud_factor import calculate_factor, stage_factor
 
 
@@ -66,7 +68,7 @@ def run_claim(gateway: httpx.Client, s3, bucket: str, cache: Path) -> bool:
         stage_factor(claim, result, datetime.now(UTC), write)
         check()
         gateway.post(base + "/publish").raise_for_status()
-    except (ValueError, ArithmeticError):
+    except (ValueError, ArithmeticError, GenerationStoreError, FactorDataError):
         check()
         logging.exception("Factor calculation failed for %s", claim["experiment_id"])
         gateway.post(base + "/fail").raise_for_status()
@@ -89,7 +91,7 @@ def run_factor_worker(*, once: bool) -> None:
             boto3.client(
                 "s3",
                 endpoint_url=os.environ["THESISTRACE_S3_ENDPOINT_URL"],
-                region_name=os.environ["THESISTRACE_S3_REGION"],
+                region_name=os.environ.get("THESISTRACE_S3_REGION", "auto"),
                 aws_access_key_id=os.environ["THESISTRACE_S3_ACCESS_KEY_ID"],
                 aws_secret_access_key=os.environ["THESISTRACE_S3_SECRET_ACCESS_KEY"],
             )

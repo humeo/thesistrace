@@ -5,6 +5,10 @@ const numeric = new Set(["number", "numeric_series", "common_numeric_series"]);
 const boolean = new Set(["boolean", "boolean_series", "common_boolean_series"]);
 const comparison = new Set(["==", "!=", "<", "<=", ">", ">="]);
 const arithmetic = new Set(["+", "-", "*", "/"]);
+// Python's integer and floating-point grammars allow underscores only between digits
+// (or immediately after a base prefix). A decimal integer with leading zeros must be zero.
+const integerToken = /^(?:0(?:_?0)*|[1-9](?:_?\d)*|0[xX](?:_?[\da-fA-F])+|0[bB](?:_?[01])+|0[oO](?:_?[0-7])+)$/;
+const floatToken = /^(?:(?:\d(?:_?\d)*)?\.\d(?:_?\d)*(?:[eE][+-]?\d(?:_?\d)*)?|\d(?:_?\d)*[eE][+-]?\d(?:_?\d)*)$/;
 
 function promoted(args, logical) {
   const hasStock = args.some(v => v === "numeric_series" || v === "boolean_series");
@@ -27,6 +31,10 @@ function children(node) {
 export function signalRequirements(source, manifest) {
   const path = "/plan/task/signal/expression";
   function reject(message) { throw new ResearchError("INVALID_PLAN", message, path); }
+  const firstLine = source.split(/\r?\n/).find(line => line.trim() && !line.trimStart().startsWith("#"));
+  if (/^[ \t]/.test(firstLine ?? "")) reject("Unexpected indentation in signal");
+  // Lezer tokenizes Python's valid 2. and 2.e3 as attribute accesses.
+  source = source.replace(/(?<![\w.])(\d(?:_?\d)*)\.(?=[eE][+-]?\d|[^\w.]|$)/g, "$1.0");
   const text = node => source.slice(node.from, node.to);
   const tree = parser.parse(source);
   tree.iterate({ enter(node) { if (node.type.isError) reject("Invalid signal syntax"); } });
@@ -44,9 +52,12 @@ export function signalRequirements(source, manifest) {
     if (++totalNodes > limits.nodes) reject("Signal exceeds the expression node limit");
     work++;
     if (node.name === "Number") {
-      const literal = text(node).replaceAll("_", "");
+      const token = text(node);
+      const integer = integerToken.test(token);
+      if (!integer && !floatToken.test(token)) reject("Invalid numeric literal");
+      const literal = token.replaceAll("_", "");
       if (!Number.isFinite(Number(literal))) reject("Expected a finite numeric literal");
-      return { type: "number", lookback: 0, integer: /^(?:\d+|0[xX][\da-fA-F]+|0[bB][01]+|0[oO][0-7]+)$/.test(literal) ? Number(literal) : null };
+      return { type: "number", lookback: 0, integer: integer ? Number(literal) : null };
     }
     if (node.name === "VariableName") {
       const name = text(node);

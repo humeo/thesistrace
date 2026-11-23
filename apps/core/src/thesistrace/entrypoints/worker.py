@@ -305,7 +305,9 @@ def _available_memory_bytes(cgroup_root: Path) -> int:
         value = int(memory_limit.read_text())
         if value < 1 << 60:
             return value
-    return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+    import psutil
+
+    return psutil.virtual_memory().total
 
 
 def _configure_calculation_threads(calculation_threads: int) -> None:

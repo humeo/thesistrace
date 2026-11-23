@@ -22,7 +22,7 @@
     "test:e2e": "node tooling/test/run-e2e.mjs",
     "test:caddy-image-smoke": "./tooling/test/caddy-image.mjs",
     "test:image-smoke": "./tooling/test/cli.mjs image-smoke",
-    "test:integration": "./tooling/test/cli.mjs integration && node --test apps/web/worker/test/*.integration.mjs && pnpm --dir apps/auth test:integration && pnpm --dir apps/agent test:integration",
+    "test:integration": "./tooling/test/cli.mjs integration && node --test --test-concurrency=1 apps/web/worker/test/*.integration.mjs && pnpm --dir apps/auth test:integration && pnpm --dir apps/agent test:integration",
     "test:codex-mcp": "./tooling/test/cli.mjs codex-mcp",
     "check": "pnpm test && pnpm test:browser && pnpm test:integration && pnpm test:e2e",
     "check:performance": "./tooling/test/cli.mjs performance",

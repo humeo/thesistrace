@@ -64,7 +64,20 @@ test("MCP and REST recover the same offline experiment in both directions", asyn
   invalid.request_id = "bad-window";
   invalid.plan.task.signal.expression = "rank(pct_change(close, 251))";
   assert.equal((await remote(execute,"run_experiment",invalid)).error.code,"INVALID_PLAN");
+  for (const source of ["pct_change(close,020)", "close + 1__0", " pct_change(close,20)"]) {
+    invalid.plan.task.signal.expression = source;
+    assert.equal((await remote(execute,"run_experiment",invalid)).error?.code,"INVALID_PLAN",source);
+  }
   assert.deepEqual(await readUsage(), { actual:0, reserved:2, limit:10, remaining:8 });
+  invalid.request_id = "valid-decimal";
+  invalid.plan.task.signal.expression = "close + 2.";
+  assert.ok((await remote(execute,"run_experiment",invalid)).experiment_id);
+
+  await env.DB.prepare("UPDATE experiments SET state='failed',error_json=? WHERE experiment_id=?")
+    .bind(JSON.stringify({code:"EXECUTION_FAILED",message:"Experiment execution failed",retryable:false}),receipt.experiment_id).run();
+  const failed = await reader.callTool({name:"get_experiment",arguments:{id:receipt.experiment_id}});
+  assert.equal(failed.isError,false);
+  assert.deepEqual(failed.structuredContent,await (await rest("/api/experiments/" + receipt.experiment_id)).json());
 
   // A retry of an accepted inline request only needs its durable receipt.
   await env.REPORTS.delete(key);

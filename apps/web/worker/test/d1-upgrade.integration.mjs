@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const cli = fileURLToPath(new URL("../../node_modules/wrangler/bin/wrangler.js", import.meta.url));
+const source = new URL("../../migrations/", import.meta.url);
+
+test("Wrangler upgrades a populated D1, rolls back a failed version and applies it only once", async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), "thesistrace-d1-upgrade-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const migrations = path.join(dir, "migrations");
+  await mkdir(migrations);
+  await writeFile(path.join(dir, "wrangler.json"), JSON.stringify({
+    name: "upgrade-acceptance", compatibility_date: "2026-11-19",
+    d1_databases: [{binding:"DB", database_name:"upgrade-acceptance", database_id:"00000000-0000-4000-a000-000000000001"}],
+  }));
+  const invoke = async (...args) => (await run(process.execPath, [cli, "d1", ...args, "--local"], {
+    cwd: dir, env: {...process.env, CI:"true", WRANGLER_SEND_METRICS:"false"},
+  })).stdout;
+  const apply = () => invoke("migrations", "apply", "DB");
+  const query = async sql => JSON.parse(await invoke("execute", "DB", "--command", sql, "--json"))[0].results;
+  const install = name => copyFile(new URL(name, source), path.join(migrations, name));
+  await install("0001_research_workspace.sql");
+  await apply();
+  await query("INSERT INTO researchers(id,workos_subject) VALUES ('owner','test-user')");
+  await query("INSERT INTO published_results VALUES ('result','owner','experiment','exp','Momentum','2025-09-01','fixture/report.json')");
+  await invoke("export","DB","--output","pre-upgrade.sql");
+  assert.match(await readFile(path.join(dir,"pre-upgrade.sql"), "utf8"), /fixture\/report\.json/);
+  await install("0002_experiment_admission.sql");
+  await install("0003_usage.sql");
+  await apply();
+  const name = "0004_compute_leases.sql";
+  // A late DDL failure must roll back the new lease columns as well as the version receipt.
+  await writeFile(path.join(migrations,name), (await readFile(new URL(name,source),"utf8")) + "\nDROP TABLE deliberately_missing;\n");
+  await assert.rejects(apply, error => (error.stdout + error.stderr).includes("deliberately_missing"));
+  assert.equal((await query("SELECT name FROM pragma_table_info('experiments') WHERE name='lease_id'")).length,0);
+  assert.equal((await query("SELECT name FROM d1_migrations")).length,3);
+  await install(name);
+  await apply();
+  await apply();
+  assert.equal((await query("SELECT name FROM d1_migrations")).length,4);
+  assert.deepEqual(await query("SELECT workos_subject,plan_tier,manifest_key FROM researchers JOIN published_results ON id=researcher_id"),
+    [{ workos_subject:"test-user", plan_tier:"free", manifest_key:"fixture/report.json" }]);
+  assert.equal((await query("SELECT name FROM pragma_table_info('experiments') WHERE name='lease_id'")).length,1);
+});

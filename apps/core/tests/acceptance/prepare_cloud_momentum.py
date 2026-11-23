@@ -8,6 +8,7 @@ from pathlib import Path
 from test_momentum_research import momentum_market
 from test_research_plans import momentum
 
+from thesistrace.alpha_language import alpha_language
 from thesistrace.data.generation_store import MountedGenerationStore
 from thesistrace.research_authoring.edge_catalog import admission_manifest
 
@@ -33,3 +34,10 @@ if __name__ == "__main__":
         "run": {**request["context"]["run"], "evidence_level": "standard"},
     }
     (output / "request.json").write_text(json.dumps(command))
+    sources = (
+        "pct_change(close,20)", "pct_change(close,0x14)", "pct_change(close,020)",
+        "close + 1_000", "close + 1__0", "close + 2.", "close + 2.e-3",
+        "close + .5", "close + 0x_FF", "close + 01", " pct_change(close,20)",
+    )
+    parity = {source: alpha_language.diagnose(source).valid for source in sources}
+    (output / "formula-parity.json").write_text(json.dumps(parity))

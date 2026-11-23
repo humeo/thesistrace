@@ -186,12 +186,6 @@ services:
       - ${THESISTRACE_TEST_DATA_MOUNT}:/var/lib/thesistrace/canonical-data
       - ${THESISTRACE_TEST_BENCHMARK_MOUNT}:/var/lib/thesistrace/benchmark-data
 
-  research-worker:
-    environment:
-      <<: *test-environment
-    volumes:
-      - ${THESISTRACE_TEST_DATA_MOUNT}:/var/lib/thesistrace/canonical-data:ro
-
   batch-research-worker:
     environment:
       <<: *test-environment

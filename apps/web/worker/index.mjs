@@ -117,15 +117,16 @@ app.post("/mcp", async c => {
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     const command = commands.get(params.name);
     if (!command) throw new McpError(ErrorCode.InvalidParams, "Unknown tool");
-    let result;
+    let result, isError = false;
     try {
       if (!allowed(command)) throw new ResearchError("FORBIDDEN", "Delegated permission does not cover this operation");
       result = await command.execute(c.env, actor, params.arguments ?? {});
     } catch (error) {
       if (!(error instanceof ResearchError)) throw error;
+      isError = true;
       result = error.body;
     }
-    return { isError: !!result.error, structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
+    return { isError, structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
   });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
