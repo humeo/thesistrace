@@ -26,8 +26,10 @@ SELECT batch_id,COUNT(*) AS total,
   COUNT(*) FILTER (WHERE state='cancelled') AS cancelled
 FROM batch_member_outcomes GROUP BY batch_id;
 
+UPDATE forward_tests SET frozen_json=json_set(frozen_json,'$.calculation_initial_state',json_extract(frozen_json,'$.initial_state'));
 CREATE TABLE retained_workspace_import (
   singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  backup_sha256 TEXT NOT NULL, selection_sha256 TEXT NOT NULL,
   package_sha256 TEXT NOT NULL CHECK(length(package_sha256)=64),
   source_version TEXT NOT NULL,target_version TEXT NOT NULL,counts_json TEXT NOT NULL,
   imported_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))

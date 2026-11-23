@@ -2,8 +2,6 @@
 
 import json
 from bisect import bisect_right
-from copy import deepcopy
-from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import UUID
 
@@ -13,37 +11,10 @@ from thesistrace.data.generation_store import MountedGenerationStore
 from thesistrace.data.lifecycle import DatasetLifecycle
 from thesistrace.migrations.research_versions_0018 import TARGET as PG_SOURCE
 from thesistrace.migrations.retained_workspace_reports import export_report
-from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_access import ResearchActor
 from thesistrace.research_authoring.experiments import ExperimentQuery
 from thesistrace.research_authoring.forward import GetForward
-from thesistrace.research_contract import canonical_json_numbers
 from thesistrace.research_errors import ResearchOperationError
-
-
-def registration_hash(receipt, detail):
-    """Recover the exact form of the admitted request by matching its persisted fingerprint."""
-    plan = detail["plan"]
-    candidates = [plan, {"plan_ref": detail["plan_ref"]}]
-    if plan["task"]["strategy"]["execution"].get("unfilled") == "cancel_remainder":
-        implicit = deepcopy(plan)
-        implicit["task"]["strategy"]["execution"].pop("unfilled")
-        candidates.append(implicit)
-    for candidate in candidates:
-        fields = {
-            "plan": candidate,
-            "initial_state": detail["initial_state"],
-            "data_source_ref": detail["data_source_ref"],
-        }
-        digest = sha256(canonical_json_bytes([None, canonical_json_numbers(fields)])).hexdigest()
-        if digest == receipt["fingerprint"]:
-            current = plan if "task" in candidate else candidate
-            return sha256(
-                canonical_json_bytes([current, fields["initial_state"], fields["data_source_ref"]])
-            ).hexdigest()
-    raise ValueError(
-        "Cannot identify the original registration command to preserve its request key"
-    )
 
 
 def capture(runtime, settings, identities, objects):
@@ -68,7 +39,6 @@ def capture(runtime, settings, identities, objects):
         )
     package = {
         "source": PG_SOURCE,
-        "captured_at": datetime.now(UTC).isoformat(),
         "target": "workspace-d1-0014",
         "selected_owners": sorted(identities),
         "excluded_owners": sorted(owners - set(identities)),
@@ -80,6 +50,7 @@ def capture(runtime, settings, identities, objects):
         "tracks": [],
         "tombstones": [],
         "archived_submissions": [],
+        "forward_actions": [],
         "needs_review": [],
     }
     versions = {}
@@ -107,8 +78,23 @@ def capture(runtime, settings, identities, objects):
             if receipt["sha256"] != digest:
                 raise ValueError(f"Dataset digest differs for {key}")
 
+        industry = store.validate_generation(generation).industry_publication_coordinate
+        if (
+            industry
+            and not (
+                store.root / "industry" / "raw" / "sha256" / industry[:2] / (industry + ".json")
+            ).is_file()
+        ):
+            industry = None
         release = stage_dataset(
-            store, generation, benchmark, lease, put, lambda: None, retained_ref=ref
+            store,
+            generation,
+            benchmark,
+            lease,
+            put,
+            lambda: None,
+            retained_ref=ref,
+            industry_source_sha256=industry,
         )
         manifest_key = f"data/versions/{ref}.json"
         manifest = json.loads((objects.root / manifest_key).read_bytes())
@@ -261,6 +247,7 @@ def capture(runtime, settings, identities, objects):
                 if detail["state"] == "stopping" or (detail["last_advance"] or {}).get("state") in {
                     "running",
                     "queued",
+                    "blocked",
                 }:
                     raise ValueError("Finish the active tracking advance before migration")
                 head = lifecycle.snapshot_publication()
@@ -290,7 +277,11 @@ def capture(runtime, settings, identities, objects):
                         {"kind": "forward_test", "forward_test_id": id_},
                         data(docs.data_ref),
                         objects.write,
-                        checkpoint=(end, point["terminal_strategy_state"]),
+                        checkpoint=(
+                            end,
+                            point["terminal_strategy_state"],
+                            ref == detail["result_ref"],
+                        ),
                         start=start,
                     )
                     package["reports"].append({**report, "owner_id": owner, "name": id_})
@@ -315,8 +306,6 @@ def capture(runtime, settings, identities, objects):
                     owner,
                     id_,
                 )
-                for receipt in receipts:
-                    receipt["target_hash"] = registration_hash(receipt, detail)
                 package["tracks"].append(
                     {
                         "owner": owner,
@@ -332,6 +321,13 @@ def capture(runtime, settings, identities, objects):
                 package["needs_review"].append(
                     {"kind": "forward_test", "id": id_, "reason": str(error)}
                 )
+        for action in read(
+            "SELECT operation,request_id,fingerprint,outcome FROM research_runs.owner_receipts "
+            "WHERE researcher_id=%s AND operation IN ('forward_refresh','stop_forward') "
+            "ORDER BY operation,request_id",
+            owner,
+        ):
+            package["forward_actions"].append({"owner": owner, **action})
         tracks_by_id = {t["id"] for t in tracks}
         starts = read(
             "SELECT request_id,fingerprint,outcome FROM research_runs.owner_receipts WHERE "
@@ -348,6 +344,7 @@ def capture(runtime, settings, identities, objects):
                         "id": id_,
                         "request_id": record["request_id"],
                         "fingerprint": record["fingerprint"],
+                        "receipt": record["outcome"],
                     }
                 )
     return package

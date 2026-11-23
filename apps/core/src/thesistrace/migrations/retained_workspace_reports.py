@@ -64,7 +64,7 @@ def rows(results, actor, report, descriptor, start):
         factory = ResultQuery
         query.update(result_ref=ref, table=name)
     while True:
-        page = results.read(actor, factory(**query)).root
+        page = results.read(actor, factory(**query), renew_detail=False).root
         if page["result_ref"] != ref or page["table"] != name:
             raise ValueError(f"Retained rows do not belong to {ref}/{name}")
         if query.get("evidence_ref") and page["availability"] != "available":
@@ -144,32 +144,36 @@ def export_report(results, actor, ref, owner, generation, write, *, checkpoint=N
             ),
         }
     if checkpoint:
-        day, state = checkpoint
+        day, state, latest = checkpoint
         if report.get("last_valued_at", "")[:10] != day:
             raise ValueError(f"Published account and checkpoint dates differ: {ref}")
         saved = {
-            key: state[key]
-            for key in (
+            "forward_test_id": owner["forward_test_id"],
+            "result_ref": ref,
+            "through_session": day,
+            "generation_sha256": generation,
+        }
+        # Only the latest checkpoint can become the predecessor of new work. Preserve every
+        # older report even when its source release never certified a continuation.
+        if latest:
+            required = {
                 "closing_performance",
                 "closing_nav",
                 "return_baseline",
                 "benchmark_baseline",
-            )
-        }
-        if any(saved[key] != report[key] for key in ("return_baseline", "benchmark_baseline")):
-            raise ValueError(f"Published performance baseline differs: {ref}")
-        saved.update(
-            forward_test_id=owner["forward_test_id"],
-            result_ref=ref,
-            through_session=day,
-            generation_sha256=generation,
-            continuation=validated_research_continuation(
+                "continuation",
+            }
+            if not required <= state.keys():
+                raise ValueError(f"Latest tracking checkpoint has no certified continuation: {ref}")
+            saved.update({key: state[key] for key in required - {"continuation"}})
+            saved["continuation"] = validated_research_continuation(
                 state["continuation"], research_kind="strategy_backtest"
-            ),
-        )
+            )
+        else:
+            saved["published_state"] = state
         key = prefix + "checkpoint.json"
         packet["checkpoint"] = {"key": key, **write(key, saved)}
-    key = prefix + "manifest.json"
+    key = prefix + "manifest-" + hashlib.sha256(canonical_json_bytes(packet)).hexdigest() + ".json"
     write(key, packet)
     return {
         "result_ref": ref,

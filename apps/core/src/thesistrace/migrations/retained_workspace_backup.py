@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 
 import boto3
@@ -106,7 +107,9 @@ def backup(settings, directory):
         if file.is_file()
     }
     (directory / "backup.json").write_bytes(
-        canonical_json_bytes({"source": SOURCE, "files": files})
+        canonical_json_bytes(
+            {"source": SOURCE, "captured_at": datetime.now(UTC).isoformat(), "files": files}
+        )
     )
     return checksum(directory / "backup.json")
 

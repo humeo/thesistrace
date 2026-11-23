@@ -15,7 +15,7 @@ def packed(doc):
 
 
 def grants(groups):
-    return sorted({scope for group in (groups or []) for scope in group})
+    return [group[0] if len(group) == 1 else sorted(group) for group in (groups or [])]
 
 
 def quote(value):
@@ -40,13 +40,21 @@ def statements(doc, digest):
         for k in ("owners", "experiments", "batches", "reports", "versions", "tracks", "tombstones")
     }
     # A second execution must never resurrect a resource that was deleted after import.
+    selection = sha256(
+        canonical_json_bytes(sorted((u["id"], u["subject"]) for u in doc["owners"]))
+    ).hexdigest()
     fresh = "NOT EXISTS(SELECT 1 FROM retained_workspace_import)"
     sql = [
         "CREATE TABLE retained_import_guard(ok INTEGER NOT NULL CHECK(ok=1))",
+        "CREATE TABLE retained_import_text(slot INTEGER PRIMARY KEY, value TEXT NOT NULL)",
         "INSERT INTO retained_import_guard SELECT COALESCE((SELECT name FROM d1_migrations "
         "ORDER BY id DESC LIMIT 1)='0014_retained_research.sql',0)",
         "INSERT INTO retained_import_guard SELECT NOT EXISTS(SELECT 1 FROM "
-        "retained_workspace_import WHERE package_sha256<>" + quote(digest) + ")",
+        "retained_workspace_import WHERE backup_sha256<>"
+        + quote(doc["backup"])
+        + " OR selection_sha256<>"
+        + quote(selection)
+        + ")",
         "INSERT INTO retained_import_guard SELECT NOT ("
         + fresh
         + ") OR NOT EXISTS(SELECT 1 FROM researchers UNION ALL SELECT 1 FROM data_versions)",
@@ -55,13 +63,27 @@ def statements(doc, digest):
     def insert(table, **values):
         if not all(name.isidentifier() and name.isascii() for name in values):
             raise ValueError("Invalid retained record column")
+        literals = [quote(v) for v in values.values()]
+        if sum(len(value.encode()) for value in literals) > 64_000:
+            sql.append("DELETE FROM retained_import_text")
+            for slot, value in enumerate(values.values()):
+                if not isinstance(value, str) or len(literals[slot].encode()) <= 1000:
+                    continue
+                sql.append(f"INSERT INTO retained_import_text VALUES({slot},'')")
+                for start in range(0, len(value), 12000):
+                    sql.append(
+                        "UPDATE retained_import_text SET value=value||"
+                        + quote(value[start : start + 12000])
+                        + f" WHERE slot={slot}"
+                    )
+                literals[slot] = f"(SELECT value FROM retained_import_text WHERE slot={slot})"
         sql.append(
             "INSERT INTO "
             + table
             + "("
             + ",".join(values)
             + ") SELECT "
-            + ",".join(quote(v) for v in values.values())
+            + ",".join(literals)
             + " WHERE "
             + fresh
         )
@@ -84,11 +106,9 @@ def statements(doc, digest):
                 kind=kind,
             )
     captured = datetime.fromisoformat(doc["captured_at"]).astimezone(UTC)
-    versions = {}
     ordered = sorted(doc["versions"], key=lambda v: v["ordinal"])
     for i, version in enumerate(ordered):
         ref, manifest = version["ref"], version["manifest"]
-        versions[ref] = manifest
         # Source records order, not publication times. Sequence within the target import time.
         imported = (captured - timedelta(milliseconds=len(ordered) - i - 1)).isoformat(
             timespec="milliseconds"
@@ -183,9 +203,23 @@ def statements(doc, digest):
                 operation="forward.start",
                 request_id=item["request_id"],
                 request_hash=item["fingerprint"],
-                scopes="[]",
-                receipt=None,
+                scopes=packed(grants(item["receipt"]["source_grants"])),
+                receipt=packed({k: v for k, v in item["receipt"].items() if k != "source_grants"}),
             )
+    for action in doc["forward_actions"]:
+        operation = (
+            "forward.refresh" if action["operation"] == "forward_refresh" else "forward.stop"
+        )
+        receipt = {k: v for k, v in action["outcome"].items() if k != "source_grants"}
+        insert(
+            "restored_requests",
+            researcher_id=action["owner"],
+            operation=operation,
+            request_id=action["request_id"],
+            request_hash=action["target_hash"],
+            scopes="[]",
+            receipt=packed(receipt),
+        )
     for item in doc["archived_submissions"]:
         outcome = item["outcome"]
         id_ = outcome["summary"]["id"]
@@ -271,17 +305,8 @@ def statements(doc, digest):
                 "evidence_policy",
             )
         }
-        families = {}
-        for field, lookback in (origin.get("field_lookbacks") or {}).items():
-            family = (
-                "equity.industry_membership"
-                if field == "industry_membership"
-                else versions[item["catalog_data_ref"]]["catalog_fields"][field]
-            )
-            families[family] = max(families.get(family, 0), lookback)
-        frozen.update(
-            dependencies=origin["dependencies"], families=families, warmup=origin["warmup_sessions"]
-        )
+        frozen.update(item["dependencies"])
+        frozen["calculation_initial_state"] = origin["calculation_initial_state"]
         context = {
             "mode": "forward",
             "data_source_ref": d["data_source_ref"],
@@ -348,10 +373,12 @@ def statements(doc, digest):
     insert(
         "retained_workspace_import",
         singleton=1,
+        backup_sha256=doc["backup"],
+        selection_sha256=selection,
         package_sha256=digest,
         source_version=SOURCE,
         target_version=TARGET,
         counts_json=packed(counts),
     )
-    sql.append("DROP TABLE retained_import_guard")
+    sql.extend(["DROP TABLE retained_import_text", "DROP TABLE retained_import_guard"])
     return sql

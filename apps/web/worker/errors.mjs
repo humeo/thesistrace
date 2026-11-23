@@ -21,3 +21,11 @@ export class ResearchError extends Error {
     this.body = { error: { code, message, retryable: this.status === 503, ...(path && { path }) } };
   }
 }
+
+export function requireScopes(actor,requirements){
+  for(const requirement of requirements){
+    const alternatives=Array.isArray(requirement)?requirement:[requirement];
+    if(!actor.owner && !alternatives.some(scope=>actor.scopes.has(scope)))
+      throw new ResearchError("FORBIDDEN","Operation requires "+alternatives.join(" or "));
+  }
+}

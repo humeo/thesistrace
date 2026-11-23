@@ -11,18 +11,21 @@ from botocore.exceptions import ClientError
 from thesistrace.entrypoints.cloud_node import node_storage
 from thesistrace.entrypoints.runtime import CoreSettings, open_core_runtime
 from thesistrace.migrations.retained_workspace_backup import backup, checksum, restore, safe_path
+from thesistrace.migrations.retained_workspace_receipts import translate
 from thesistrace.migrations.retained_workspace_reports import BackupObjects
 from thesistrace.migrations.retained_workspace_source import capture
 from thesistrace.migrations.retained_workspace_sql import statements
 from thesistrace.publication.serialization import canonical_json_bytes
 
 
-def prepare(settings, archive, archive_sha256, identities, destination):
+def prepare(settings, archive, archive_sha256, identities, destination, requests=()):
     destination.mkdir(parents=True, exist_ok=False, mode=0o700)
     restore(settings, archive, archive_sha256)
     objects = BackupObjects(destination / "objects")
     with open_core_runtime(settings) as runtime:
         doc = capture(runtime, settings, identities, objects)
+    translate(doc, requests, objects.root)
+    doc["captured_at"] = json.loads((archive / "backup.json").read_bytes())["captured_at"]
     doc.update(backup=archive_sha256, objects=objects.inventory)
     (destination / "package.json").write_bytes(canonical_json_bytes(doc))
     return checksum(destination / "package.json"), doc
@@ -80,6 +83,9 @@ def main():
     for name in ("backup", "identity_map", "directory"):
         prep.add_argument(name, type=Path)
     prep.add_argument("--backup-sha256", required=True)
+    prep.add_argument(
+        "--requests", type=Path, help="Original admission arguments for retained request keys"
+    )
     publish = commands.add_parser(
         "stage", help="Verify isolated R2 objects before producing the atomic D1 import"
     )
@@ -98,6 +104,7 @@ def main():
             args.backup_sha256,
             json.loads(args.identity_map.read_bytes()),
             args.directory,
+            json.loads(args.requests.read_bytes()) if args.requests else (),
         )
         print(
             json.dumps(

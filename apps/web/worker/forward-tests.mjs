@@ -31,13 +31,22 @@ async function previous(db,actor,owner,op,command,hash){
   return {...JSON.parse(row.receipt),replayed:true};
 }
 
-export async function startForward(env,actor,raw){
-  requireScopes(actor,["tracking:execute"]);
+export async function forwardStartIntent(raw){
   if(raw?.plan?.task?.kind==="factor_evaluation")throw new ResearchError("INVALID_PLAN","Only strategies can be tracked","/plan/task/kind");
   const command=validateInput("start_forward_test",raw);
-  const {request_id,plan,initial_state,data_source_ref}=structuredClone(command);
+  const {plan,initial_state,data_source_ref}=structuredClone(command);
   if(plan.task?.kind==="strategy_backtest")plan.task.strategy.execution.unfilled??="cancel_remainder";
   const hash=await contentHash([plan,initial_state,data_source_ref]);
+  return {command,plan,hash};
+}
+
+export const forwardActionHash=command=>contentHash(command.selected_ids?
+  {...command,selected_ids:command.selected_ids.toSorted()}:command);
+
+export async function startForward(env,actor,raw){
+  requireScopes(actor,["tracking:execute"]);
+  const {command,plan,hash}=await forwardStartIntent(raw);
+  const {initial_state,data_source_ref,request_id}=command;
   const db=env.DB,{researcher_id:owner}=await bootstrap(env,actor.subject);
   const old=await previous(db,actor,owner,"start",command,hash);
   if(old)return old;
@@ -63,7 +72,7 @@ export async function startForward(env,actor,raw){
 
 async function modify(env,actor,op,command,prepare){
   const db=env.DB,owner=await ownerId(db,actor);
-  const hash=await contentHash(command.selected_ids?{...command,selected_ids:command.selected_ids.toSorted()}:command),id=command.id;
+  const hash=await forwardActionHash(command),id=command.id;
   for(let attempt=0;attempt<4;attempt++){
     const old=await previous(db,actor,owner,op,command,hash);
     if(old)return old;
@@ -135,7 +144,7 @@ export async function refreshForward(env,actor,raw){
       if(existing)writes.push(db.prepare("UPDATE forward_advances SET state='queued',lease_id=NULL,lease_expires=NULL WHERE id=? AND "+changedBy)
         .bind(existing.id,nonce));
       else {
-        const run={data_ref:target.data_ref,initial_state:frozen.initial_state,period:{decision_from:target.from_session,decision_to:target.through_session,
+        const run={data_ref:target.data_ref,initial_state:frozen.calculation_initial_state,period:{decision_from:target.from_session,decision_to:target.through_session,
           observe_through:target.through_session+"T15:00:00+08:00"}};
         writes.push(db.prepare(`INSERT INTO forward_advances(id,track_id,created_at,state,target_json,frozen_json,predecessor_ref,after_target_gap)
           SELECT ?,?,?,'queued',?,?,?,? WHERE `+changedBy).bind(crypto.randomUUID(),row.id,stamp,JSON.stringify(target),

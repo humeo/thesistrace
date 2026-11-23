@@ -101,10 +101,9 @@ async function previous(db,actor,owner,id,hash){
   return batchReceipt(row,results,true);
 }
 
-export async function submitBatch(env,actor,raw){
-  requireScopes(actor,["research:execute"]);
+export async function batchIntent(raw){
   validateCommand(raw);
-  const {request_id,batch_kind,scope,items}=raw;
+  const {batch_kind,scope,items}=raw;
   const keys=new Set(),children=[];
   for(const [i,{item_key,initial_state,evidence_level,...fields}] of items.entries()){
     if(keys.has(item_key))throw issue(new ResearchError("INVALID_INPUT","Duplicate batch item key"),item_key,"/items/"+i+"/item_key");
@@ -113,6 +112,13 @@ export async function submitBatch(env,actor,raw){
     children.push(await experimentIntent({...fields,run,folder_id:"folder_batch_research",request_id:crypto.randomUUID()}));
   }
   const hash=await contentHash([batch_kind,scope.universe_ref,children.map((child,i)=>[items[i].item_key,child.hash])]);
+  return {hash,children};
+}
+
+export async function submitBatch(env,actor,raw){
+  requireScopes(actor,["research:execute"]);
+  const {hash,children}=await batchIntent(raw);
+  const {request_id,batch_kind,scope,items}=raw;
   const {researcher_id:owner}=await bootstrap(env,actor.subject);
   const replay=await restoredReceipt(env.DB,actor,owner,"submit_research_batch",request_id,hash)??await previous(env.DB,actor,owner,request_id,hash);
   if(replay)return replay;

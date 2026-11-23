@@ -2,7 +2,7 @@ import {visibleOwner,requireVerifiedReport,requireVerifiedState} from "./recover
 import {restoredReceipt} from "./recovery-records.mjs";
 import {forwardInputs} from "./forward-inputs.mjs";
 import { validDraftFields, validateInput } from "./contract.mjs";
-import { ResearchError } from "./errors.mjs";
+import { ResearchError,requireScopes } from "./errors.mjs";
 import { contentHash, experimentIntent, normalizeResearch } from "./experiment-intent.mjs";
 import { cancelActiveExperiment, admitExperiment, experimentDetail, previousReceipt } from "./experiment-store.mjs";
 import { signalRequirements } from "./factor-expression.mjs";
@@ -11,11 +11,7 @@ import { notifyExperiment } from "./completion-events.mjs";
 import { catalogVersion,requireFamilyCoverage,selectResearchData, SnapshotCoverageError } from "./data-versions.mjs";
 import {portfolioInputs,validateStrategyPrograms} from "./portfolio.mjs";
 
-export function requireScopes(actor, scopes) {
-  for (const scope of scopes) {
-    if (!actor.owner && !actor.scopes.has(scope)) throw new ResearchError("FORBIDDEN", "Operation requires " + scope);
-  }
-}
+export {requireScopes};
 function invalid(message, path) { throw new ResearchError("INVALID_PLAN", message, path); }
 
 function factorEvidence(task, level) {

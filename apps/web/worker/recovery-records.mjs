@@ -1,4 +1,4 @@
-import {ResearchError} from "./errors.mjs";
+import {ResearchError,requireScopes} from "./errors.mjs";
 import {contentHash} from "./experiment-intent.mjs";
 
 export const restoreControl="maintenance/active.json";
@@ -26,9 +26,7 @@ export async function restoredReceipt(db,actor,owner,operation,id,hash){
     return null;
   }
   if(row.request_hash!==hash)throw new ResearchError("IDEMPOTENCY_CONFLICT","This key belongs to a different research request","/request_id");
-  for(const scope of JSON.parse(row.scopes)){
-    if(!actor.owner && !actor.scopes.has(scope))throw new ResearchError("FORBIDDEN","Operation requires "+scope);
-  }
+  requireScopes(actor,JSON.parse(row.scopes));
   if(!row.receipt)throw unresolved();
   return {...JSON.parse(row.receipt),replayed:true};
 }

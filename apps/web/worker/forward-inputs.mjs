@@ -24,7 +24,7 @@ export async function forwardInputs(env,owner,input,context,useScope){
   return {manifest,preview:{valid:true,scope:"complete",issues:[],compile_hash,dependencies,warmup_sessions:warmup,
     last_label_matures_at:null,estimate:{sessions:null,max_assets:null,evidence_rows:null,evidence_bytes:null}},
     frozen:{plan,plan_ref:"plan_"+await contentHash(plan),compile_hash,resolved_signals:resolved,signals,
-      initial_state:context.initial_state,evidence_policy:evidencePolicy,dependencies,families:Object.fromEntries(families),warmup}};
+      initial_state:context.initial_state,calculation_initial_state:context.initial_state,evidence_policy:evidencePolicy,dependencies,families:Object.fromEntries(families),warmup}};
 }
 
 export async function trackingCalendar(env,manifest){

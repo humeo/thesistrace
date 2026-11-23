@@ -227,9 +227,11 @@ class ResearchResults:
         self._pages = pages
         self._retention = retention
 
-    def read(self, actor: ResearchActor, query: ResultQuery | EvidenceQuery) -> ResultRead:
+    def read(
+        self, actor: ResearchActor, query: ResultQuery | EvidenceQuery, *, renew_detail: bool = True
+    ) -> ResultRead:
         try:
-            return self._read(actor, query)
+            return self._read(actor, query, renew_detail=renew_detail)
         except PublicationNotFoundError as error:
             ref = (
                 query.result_ref
@@ -304,13 +306,14 @@ class ResearchResults:
             if "account_snapshot" not in report:
                 raise ResearchOperationError("REF_KIND_MISMATCH", "Expected a strategy account")
             return (
-                report["account_snapshot"], list(_terminal_positions(self._publication, ref)),
+                report["account_snapshot"],
+                list(_terminal_positions(self._publication, ref)),
                 record["data_ref"],
             )
         except PublicationNotFoundError as error:
             self._unavailable_or_deleted(result_ref, error)
 
-    def _read(self, actor: ResearchActor, query: ResultQuery | EvidenceQuery):
+    def _read(self, actor: ResearchActor, query: ResultQuery | EvidenceQuery, *, renew_detail):
         evidence = isinstance(query, EvidenceQuery)
         if evidence:
             prefix, _, result_ref = query.evidence_ref.partition(".")
@@ -631,7 +634,9 @@ class ResearchResults:
 
             return page(samples, {**metadata, "availability": "available"})
 
-        _, value = self._retention.read_detail(ref, read_detail, renew=name == "execution_events")
+        _, value = self._retention.read_detail(
+            ref, read_detail, renew=renew_detail and name == "execution_events"
+        )
         return value if value is not None else empty("expired")
 
 

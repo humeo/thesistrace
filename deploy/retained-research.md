@@ -8,7 +8,9 @@
    uv run --project apps/core python -m thesistrace.migrations.retained_workspace backup /private/archive/research-0018
    ```
 
-2. 将 Core 环境改为有相同数据库角色的空克隆库、空对象桶、空行情和指数目录。下面的命令核对备份中每个文件，实际恢复数据库、挂载和对象，再从克隆读取研究记录。输出目录保存 `package.json` 和带校验值的对象。清单列出选中与排除的研究者、原实验与报告引用、批次成员、跟踪发布和删除事实。核对 `needs_review` 与备份摘要。仍在执行的研究或缺少原始证据的记录必须先在源端核实。
+2. 对已删除的提交、策略批次以及无法从冻结方案还原的原始命令，给 `prepare` 传入 `--requests /private/admissions.json`。每项包含 `owner`（源 UUID）、`operation`（如 `submit_research_batch`）和 `arguments`（最初的完整 MCP 参数，含 `request_id`）。命令会比对源凭据，再用仓库内的 Node 网关实现生成目标凭据。缺原件时按请求编号列入 `needs_review`。在已安装 pnpm 工作区依赖的检出目录执行准备步骤。
+
+   将 Core 环境改为有相同数据库角色的空克隆库、空对象桶、空行情和指数目录。下面的命令核对备份中每个文件，实际恢复数据库、挂载和对象，再从克隆读取研究记录。输出目录保存 `package.json` 和带校验值的对象。清单列出选中与排除的研究者、原实验与报告引用、批次成员、跟踪发布和删除事实。核对 `needs_review` 与备份摘要。仍在执行的研究或缺少原始证据的记录必须先在源端核实。
 
    ```sh
    uv run --project apps/core python -m thesistrace.migrations.retained_workspace prepare \
@@ -23,7 +25,7 @@
      /private/staging/research --sha256 "$PACKAGE_SHA256" --sql /private/staging/publish.sql
    ```
 
-4. 在专用于此次切换的 Wrangler 配置中核对数据库 ID、目标迁移版本和报告桶。先导出空目标，再执行文件，最后读取导入凭据。重复执行同一文件保留已有成果，其他包与同一凭据冲突时中止。[D1 文件导入与导出](https://developers.cloudflare.com/d1/best-practices/import-export-data/)
+4. 在专用于此次切换的 Wrangler 配置中核对数据库 ID、目标迁移版本和报告桶。先导出空目标，再执行文件，最后读取导入凭据。重复执行同一文件保留已有成果，同一备份和身份映射再次生成的包复用既有导入凭据。备份或身份映射不一致时中止。[D1 文件导入与导出](https://developers.cloudflare.com/d1/best-practices/import-export-data/)
 
    ```sh
    pnpm --dir apps/web exec wrangler d1 export DB --remote --config "$CUTOVER_CONFIG" --output /private/staging/before.sql
