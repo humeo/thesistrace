@@ -76,6 +76,9 @@ class TableDirectory:
         if self.groups or len(self.parts) > 1:
             if self.parts:
                 self._finish_group()
+            self.directory.write(canonical_json_bytes({
+                "table_key": key, "table_etag": receipt["etag"], "table_bytes": receipt["bytes"],
+            }))
             self.directory.seek(0)
             index_key = key + ".index.jsonl"
             receipt["row_index"] = {

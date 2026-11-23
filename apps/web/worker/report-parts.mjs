@@ -47,11 +47,8 @@ export async function matchingRows(bucket,{key,file,ref,table},selection,after,l
 export async function verifyAttemptTable(bucket,key,file,ref,table,includeRows=false) {
   if(!file?.etag || !Number.isSafeInteger(file.bytes) || file.bytes<=0)throw unavailable();
   let page;
-  if(file?.row_index){
-    const index=file.row_index;
-    await verifyRowIndex(bucket,key,index);
-    const parts=await range(bucket,index.key,index.etag,index.groups[0]);
-    const length=parts?.[0]?.offset;
+  if(file.row_index){
+    const length=await verifyRowIndex(bucket,key,file);
     if(!Number.isSafeInteger(length) || length<1 || length>=file.bytes || length>65536)throw unavailable();
     // The first indexed row begins immediately after the canonical table header and opening array.
     const prefix=await bucket.get(key,{onlyIf:{etagMatches:file.etag},range:{offset:0,length}});
@@ -69,16 +66,32 @@ export async function verifyAttemptTable(bucket,key,file,ref,table,includeRows=f
   return page;
 }
 
-export async function verifyRowIndex(bucket,key,index){
+async function verifyRowIndex(bucket,key,file){
+  const index=file.row_index;
   if(index.key!==key+".index.jsonl" || !Array.isArray(index.groups) || !index.groups.length)throw unavailable();
   const metadata=await bucket.head(index.key);
   if(!metadata || metadata.size!==index.bytes || metadata.etag!==index.etag)throw unavailable();
-  let offset=0,first=0;
+  let offset=0,first=0,nextByte,headerLength;
   for(const group of index.groups){
     if(group.offset!==offset || group.first!==first || !Number.isSafeInteger(group.rows) || group.rows<1 ||
       !Number.isSafeInteger(group.length) || group.length<=0)throw unavailable();
-    first+=group.rows;
+    const parts=await range(bucket,index.key,index.etag,group);
+    if(!Array.isArray(parts) || !parts.length)throw unavailable();
+    const end=first+group.rows;
+    for(const part of parts){
+      if(!part || part.first!==first || !Number.isSafeInteger(part.rows) || part.rows<1 ||
+        !Number.isSafeInteger(part.offset) || part.offset<1 || !Number.isSafeInteger(part.length) || part.length<1 ||
+        (nextByte!==undefined && part.offset!==nextByte) || part.offset+part.length>file.bytes-2)throw unavailable();
+      headerLength??=part.offset;
+      nextByte=part.offset+part.length+1;
+      first+=part.rows;
+    }
+    if(first!==end)throw unavailable();
     offset+=group.length+1;
   }
-  if(offset!==index.bytes)throw unavailable();
+  const remaining=index.bytes-offset;
+  if(remaining<1 || remaining>2048 || nextByte!==file.bytes-1)throw unavailable();
+  const footer=await range(bucket,index.key,index.etag,{offset,length:remaining});
+  if(footer?.table_key!==key || footer.table_bytes!==file.bytes || footer.table_etag!==file.etag)throw unavailable();
+  return headerLength;
 }

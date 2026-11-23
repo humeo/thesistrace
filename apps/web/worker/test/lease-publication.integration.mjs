@@ -4,6 +4,8 @@ import {test} from "node:test";
 import {setTimeout as delay} from "node:timers/promises";
 import app from "../index.mjs";
 import {validateResponse} from "../contract.mjs";
+import {verifyAttemptTable} from "../report-parts.mjs";
+import {workspaceClient} from "./workspace-client.mjs";
 import {personalWorkspaceClient} from "./personal-workspace-client.mjs";
 import {prepareComputeMarket} from "./compute-market.mjs";
 import {nodeBridge} from "./cloud-node-bridge.mjs";
@@ -197,4 +199,23 @@ test("only the current compute lease publishes one readable version and one Pi c
   assert.equal(reason.error.message,"The settled account does not match the published report");
   await checkState(portfolio.experiment_id,"running",null);await hidden(badAccountRef);
   assert.deepEqual(await counts(portfolio.experiment_id),{versions:0,evidence:0,events:0});
+});
+
+test("row directories bind their table and cannot direct a later page beyond the object",async t=>{
+  const {env}=await workspaceClient(t);
+  const bucket=env.REPORTS,ref="result_new",table="factor_daily_stats",key="attempts/current/"+table+".json";
+  const header=JSON.stringify({view:"rows",table,result_ref:ref,next_cursor:null}).slice(0,-1)+',"rows":[';
+  const row=JSON.stringify({values:{rank_ic:0}});
+  const data=await bucket.put(key,header+row+","+row+"]}");
+  const entries=[0,1].map(i=>({first:i,rows:1,offset:header.length+i*(row.length+1),length:row.length,bounds:{}}));
+  const footer={table_key:key,table_bytes:data.size,table_etag:data.etag};
+  async function verify(parts,identity){
+    const line=JSON.stringify(parts);
+    const dir=await bucket.put(key+".index.jsonl",line+"\n"+JSON.stringify(identity));
+    return verifyAttemptTable(bucket,key,{bytes:data.size,etag:data.etag,row_index:{
+      key:dir.key,etag:dir.etag,bytes:dir.size,groups:[{offset:0,first:0,length:line.length,rows:2,bounds:{}}]}},ref,table);
+  }
+  assert.equal((await verify(entries,footer)).result_ref,ref);
+  await assert.rejects(verify(entries,{...footer,table_etag:"previous-object"}),/unavailable/);
+  await assert.rejects(verify([entries[0],{...entries[1],offset:data.size+5}],footer),/unavailable/);
 });
