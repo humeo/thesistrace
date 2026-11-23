@@ -3,7 +3,8 @@ import { reportTableContracts,validateResponse } from "./contract.mjs";
 import { notifyExperiment } from "./completion-events.mjs";
 import {mountDatasetCompute} from "./dataset-publication.mjs";
 import {sha256} from "./sha256.mjs";
-import {verifyRowIndex} from "./report-parts.mjs";
+import {contentHash} from "./experiment-intent.mjs";
+import {verifyAttemptTable} from "./report-parts.mjs";
 
 const failureMessages = new Map([
   ["OPEN_TIME_UNVERIFIABLE","The snapshot does not establish the opening time of a selected security"],
@@ -73,30 +74,28 @@ async function publish(c) {
     declared.add(name);
     if(expected==="available")available.add(name);
   }
-  if([...needed].some(name=>!available.has(name)) ||
+  if((row.kind==="factor_evaluation" && !declared.has("factor_samples")) || [...needed].some(name=>!available.has(name)) ||
     [table_files,files].some(map=>Array.isArray(map) || Object.keys(map).length!==available.size || Object.keys(map).some(name=>!available.has(name))))
     throw missingFile("The report does not index exactly the required tables");
   if(row.kind==="strategy_backtest"){
     if(account_file?.key!==prefix+"account.json" || manifest.account_snapshot?.account_ref!=="account."+ref)throw missingFile();
-    const stored=await c.env.REPORTS.head(account_file.key);
-    if(!stored || stored.etag!==account_file.etag || stored.size!==account_file.bytes)throw missingFile();
+    const stored=await c.env.REPORTS.get(account_file.key,{onlyIf:{etagMatches:account_file.etag}});
+    if(!stored || stored.etag!==account_file.etag || stored.size!==account_file.bytes || typeof stored.json!=="function")throw missingFile();
+    const snapshot=await stored.json().catch(()=>null);
+    if(snapshot?.data_ref!==row.data_ref || !Array.isArray(snapshot.positions) || !snapshot.account ||
+      await contentHash(snapshot.account)!==await contentHash(manifest.account_snapshot))
+      throw missingFile("The settled account does not match the published report");
   }else if(account_file || manifest.account_snapshot)throw missingFile("Unexpected account on a factor report");
+  const summaryName = row.kind === "factor_evaluation" ? "factor_summary" : "portfolio_summary";
   for (const table of manifest.tables) {
     if(table.kind==="evidence" && (table.evidence_ref!==table.name+"."+ref || !["not_recorded","available"].includes(table.availability)))
       throw missingFile();
     if (table.availability !== "available") continue;
     const tableKey = table_files[table.name];
     if (tableKey !== prefix + table.name + ".json") throw missingFile();
-    const meta = await c.env.REPORTS.head(tableKey);
-    if (!meta || meta.size !== files[table.name]?.bytes || meta.etag !== files[table.name]?.etag) throw missingFile();
-    if(files[table.name].row_index)await verifyRowIndex(c.env.REPORTS,tableKey,files[table.name].row_index);
+    if(table.name!==summaryName)await verifyAttemptTable(c.env.REPORTS,tableKey,files[table.name],ref,table.name);
   }
-  const summaryName = row.kind === "factor_evaluation" ? "factor_summary" : "portfolio_summary";
-  const meta=files[summaryName];
-  const summary = await c.env.REPORTS.get(table_files[summaryName],{onlyIf:{etagMatches:meta.etag}});
-  if (!summary || summary.etag!==meta.etag || summary.size!==meta.bytes || typeof summary.json!=="function") throw missingFile("The submitted summary differs from the verified object");
-  const page = await summary.json().catch(()=>null);
-  if (page?.table !== summaryName || page.result_ref !== ref || !Array.isArray(page.rows)) throw missingFile("The summary has an invalid report identity");
+  const page=await verifyAttemptTable(c.env.REPORTS,table_files[summaryName],files[summaryName],ref,summaryName,true);
   const metrics = page.rows.map(row => row.values).filter(v => v.reason !== "grouped_result").map(v => ({
     key: { id: v.metric_id, version: v.metric_version, period: { from: v.period_from, to: v.period_to },
       ...(v.horizon_sessions !== undefined && { horizon_sessions: v.horizon_sessions }) },

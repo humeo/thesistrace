@@ -11,7 +11,7 @@ import {stageMomentumAttempt} from "./momentum-fixture.mjs";
 
 test("only the current compute lease publishes one readable version and one Pi completion",async t=>{
   const {env,rest,clientFor,subject,runtime,account}=await personalWorkspaceClient(t);
-  const market=await prepareComputeMarket(t,env);
+  const market=await prepareComputeMarket(t,env,{benchmark:true});
   const other=randomBytes(32).toString("hex");
   await env.DB.prepare("INSERT INTO compute_nodes VALUES(?,?)").bind("node-b",createHash("sha256").update(other).digest("hex")).run();
   const tokens=[market.token,other];
@@ -167,4 +167,34 @@ test("only the current compute lease publishes one readable version and one Pi c
   assert.equal(rows.rows[0].values.value,0.4);
   await oneCompletion(interrupted,"succeeded");
   assert.deepEqual(await counts(interrupted),{versions:1,evidence:1,events:1});
+
+  for(const [request_id,options] of [["missing-sample-descriptor",{omit:["factor_samples"]}],["stale-table",{previousTable:"factor_daily_stats"}]]){
+    const receipt=await api("/api/experiments",{...args,request_id});
+    const job=await (await machine(active,"claim")).json();
+    assert.equal(job.experiment_id,receipt.experiment_id);
+    const broken=await stageMomentumAttempt(bucket,job,options);
+    assert.equal((await machine(active,action(job,"publish"))).status,503);
+    await hidden(broken);await checkState(job.experiment_id,"running",null);
+    assert.deepEqual(await counts(job.experiment_id),{versions:0,evidence:0,events:0});
+    await call("cancel_experiment",{id:job.experiment_id,request_id:"end-"+request_id});
+  }
+  const first=market.manifest.research_sessions[20],last=market.manifest.research_sessions[21];
+  const strategy={schedule:{at:"after_close",rule:"every_session"},
+    policy:{kind:"buy_notional",asset:"000001.SZ",amount:"1000.00",currency:"CNY",fee_budget:"in_addition"},
+    execution:{at:"next_open",market_rules_ref:"cn_a_daily_lots_v1",cost_model_ref:"cn_a_commission_3bp_v1"}};
+  const portfolio=await api("/api/experiments",{request_id:"stale-account",
+    plan:{catalog_ref:args.plan.catalog_ref,language_version:1,task:{kind:"strategy_backtest",strategy}},
+    run:{data_ref:args.run.data_ref,period:{decision_from:first,decision_to:last},initial_state:{kind:"cash",currency:"CNY",amount:"5000.00"}}});
+  let badAccountRef,reason;
+  const damaged=await nodeBridge(t,env,{transformUpload(key,bytes){
+    if(!key.endsWith("/account.json"))return bytes;
+    return Buffer.from(bytes.toString().replace(/"account_ref":"account\./,'"account_ref":"oldacct.'));
+  },async observe(path,response){
+    if(path.endsWith("/claim") && response.status===200)badAccountRef="result_"+(await response.json()).lease_id;
+    if(path.endsWith("/publish"))reason=await response.json();
+  }});
+  await assert.rejects(market.pollFrom(damaged,active)());
+  assert.equal(reason.error.message,"The settled account does not match the published report");
+  await checkState(portfolio.experiment_id,"running",null);await hidden(badAccountRef);
+  assert.deepEqual(await counts(portfolio.experiment_id),{versions:0,evidence:0,events:0});
 });

@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import app from "../index.mjs";
 
 // Expose the test's private R2 and Gateway on loopback to the unmodified Contabo clients.
-export async function nodeBridge(t, env, {corrupt, observe, beforeGateway} = {}) {
+export async function nodeBridge(t, env, {corrupt, observe, beforeGateway,transformUpload} = {}) {
   const server = createServer(async (req,res) => {
     try {
       const url = new URL(req.url, "http://localhost");
@@ -13,10 +13,11 @@ export async function nodeBridge(t, env, {corrupt, observe, beforeGateway} = {})
         if (req.method === "PUT") {
           const chunks=[];
           for await (const chunk of req) chunks.push(chunk);
-          const body=Buffer.concat(chunks);
+          const uploaded=Buffer.concat(chunks);
           const existing=req.headers["if-match"];
           if(!existing) assert.equal(req.headers["if-none-match"],"*");
-          if (req.headers["content-md5"]) assert.equal(createHash("md5").update(body).digest("base64"),req.headers["content-md5"]);
+          if (req.headers["content-md5"]) assert.equal(createHash("md5").update(uploaded).digest("base64"),req.headers["content-md5"]);
+          const body=transformUpload?transformUpload(key,uploaded):uploaded;
           const sha256=req.headers["x-amz-meta-sha256"];
           const object=await env.REPORTS.put(key,body,{onlyIf:existing ? {etagMatches:String(existing).replaceAll('"','')} : {etagDoesNotMatch:"*"},customMetadata:sha256 ? {sha256} : {}});
           return res.writeHead(object ? 200 : 412,object ? {ETag:object.httpEtag}:{}).end();

@@ -44,6 +44,31 @@ export async function matchingRows(bucket,{key,file,ref,table},selection,after,l
   return pairs;
 }
 
+export async function verifyAttemptTable(bucket,key,file,ref,table,includeRows=false) {
+  if(!file?.etag || !Number.isSafeInteger(file.bytes) || file.bytes<=0)throw unavailable();
+  let page;
+  if(file?.row_index){
+    const index=file.row_index;
+    await verifyRowIndex(bucket,key,index);
+    const parts=await range(bucket,index.key,index.etag,index.groups[0]);
+    const length=parts?.[0]?.offset;
+    if(!Number.isSafeInteger(length) || length<1 || length>=file.bytes || length>65536)throw unavailable();
+    // The first indexed row begins immediately after the canonical table header and opening array.
+    const prefix=await bucket.get(key,{onlyIf:{etagMatches:file.etag},range:{offset:0,length}});
+    if(!prefix || prefix.etag!==file.etag || prefix.size!==file.bytes || prefix.range?.length!==length)throw unavailable();
+    const header=await prefix.text();
+    if(!header.endsWith(',"rows":['))throw unavailable();
+    try{page=JSON.parse(header+']}');}catch{throw unavailable();}
+  }
+  if(!file.row_index || includeRows){
+    const object=await bucket.get(key,{onlyIf:{etagMatches:file.etag}});
+    if(!object || object.etag!==file.etag || object.size!==file.bytes || typeof object.json!=="function")throw unavailable();
+    page=await object.json().catch(()=>null);
+  }
+  if(!page || page.view!=="rows" || page.table!==table || page.result_ref!==ref || page.next_cursor || !Array.isArray(page.rows))throw unavailable();
+  return page;
+}
+
 export async function verifyRowIndex(bucket,key,index){
   if(index.key!==key+".index.jsonl" || !Array.isArray(index.groups) || !index.groups.length)throw unavailable();
   const metadata=await bucket.head(index.key);

@@ -29,7 +29,7 @@ export async function loadMomentumReport() {
   return { manifest, daily, summary };
 }
 
-export async function stageMomentumAttempt(bucket,claim,{rankIC,omit=[],defer}={}) {
+export async function stageMomentumAttempt(bucket,claim,{rankIC,omit=[],defer,previousTable}={}) {
   const report=await loadMomentumReport(),ref="result_"+claim.lease_id;
   const owner={kind:"experiment",experiment_id:claim.experiment_id};
   const required=new Set(claim.frozen.evidence_policy.tables.map(t=>t.table));
@@ -39,7 +39,6 @@ export async function stageMomentumAttempt(bucket,claim,{rankIC,omit=[],defer}={
   if(rankIC!==undefined){
     report.summary.rows[0].values.value=rankIC;
     report.daily.rows[0].values.rank_ic=rankIC;
-    manifest.metrics[0].value=rankIC;
   }
   const files={},table_files={};
   const write=(key,body)=>bucket.put(key,JSON.stringify(body),{onlyIf:{etagDoesNotMatch:"*"}});
@@ -50,7 +49,7 @@ export async function stageMomentumAttempt(bucket,claim,{rankIC,omit=[],defer}={
     }
     const page=table.name==="factor_summary"?report.summary:table.name==="factor_daily_stats"?report.daily:
       {...report.daily,table:table.name,columns:table.columns,rows:[]};
-    Object.assign(page,{result_ref:ref,owner});
+    Object.assign(page,{result_ref:page.table===previousTable?"result_previous_attempt":ref,owner});
     const key=claim.publish_prefix+table.name+".json";
     table_files[table.name]=key;
     if(defer?.name===table.name){
