@@ -97,7 +97,7 @@ test("a missing shard, a cancelled lease and an invalid generation preserve the 
   const prefix="data-refresh/"+job.lease_id+"/";
   await put(prefix+"pages/"+hash(tableBody)+".json",tableBody);
   const releaseBody=JSON.stringify({data_ref:"D2",catalog_ref:manifest.catalog_ref,generation_sha256:rootHash,benchmark_sha256:benchmarkHash,
-    admission_sha256:hash(admissionBody),catalog_sha256:hash(catalogBody),pages:[hash(tableBody)]});
+    forward_coverage_sha256:hash("{}"),admission_sha256:hash(admissionBody),catalog_sha256:hash(catalogBody),pages:[hash(tableBody)]});
   await put(prefix+"release.json",releaseBody);
   await put(rootKey,generation);
   await put(familyKey,family);

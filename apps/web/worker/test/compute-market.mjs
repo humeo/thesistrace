@@ -9,7 +9,7 @@ const run = promisify(execFile);
 const root = fileURLToPath(new URL("../../../../", import.meta.url));
 const python = ["run", "--project", "apps/core", "python"];
 
-export async function prepareComputeMarket(t,env,{benchmark=false,rotation=false,revision=null}={}){
+export async function prepareComputeMarket(t,env,{benchmark=false,rotation=false,revision=null,fieldWatermark=null}={}){
   const tmp = await mkdtemp(path.join(tmpdir(), "thesistrace-cloud-factor-"));
   t.after(() => rm(tmp,{force:true,recursive:true}));
   const vars = { ...process.env, PYTHONPATH: [path.join(root,"apps/core/src"),path.join(root,"apps/core/tests/acceptance")].join(path.delimiter) };
@@ -25,15 +25,25 @@ export async function prepareComputeMarket(t,env,{benchmark=false,rotation=false
   for (const entry of await readdir(upload,{recursive:true,withFileTypes:true})) {
     if (!entry.isFile()) continue;
     const file = path.join(entry.parentPath,entry.name);
-    const bytes=await readFile(file);
+    let bytes=await readFile(file);
+    if(fieldWatermark && file===path.join(upload,"data","versions",release.data_ref+".json")){
+      manifest.field_coverage[fieldWatermark.family].published_through=fieldWatermark.through;
+      bytes=Buffer.from(JSON.stringify(manifest));
+    }
     await env.REPORTS.put(path.relative(upload,file).split(path.sep).join("/"),bytes,
       {customMetadata:{sha256:createHash("sha256").update(bytes).digest("hex")}});
   }
   // This price-only fixture exercises factor execution. The full operator workflow has a recorded multi-family dataset.
   await env.DB.prepare("INSERT INTO data_versions(data_ref,catalog_ref,manifest_key,published_at) VALUES(?,?,?,?)")
     .bind(manifest.data_ref,manifest.catalog_ref,"data/versions/"+manifest.data_ref+".json",new Date().toISOString()).run();
+  async function certifyForward(ref){
+    const data=await (await env.REPORTS.get("data/versions/"+ref+".json")).json();
+    const bytes=await (await env.REPORTS.get("data/forward-coverage/"+data.generation_sha256+".json")).arrayBuffer();
+    await env.DB.prepare("INSERT INTO forward_coverage_index VALUES(?,?)").bind(ref,createHash("sha256").update(Buffer.from(bytes)).digest("hex")).run();
+  }
+  await certifyForward(manifest.data_ref);
   const revised=revision?JSON.parse(await readFile(path.join(tmp,"revision.json"),"utf8")).data_ref:null;
-  return {input,manifest,formulas,token,revised,pollFrom:(origin,nodeToken=token)=>researchPoll(origin,vars,tmp,nodeToken)};
+  return {input,manifest,formulas,token,revised,certifyForward,pollFrom:(origin,nodeToken=token)=>researchPoll(origin,vars,tmp,nodeToken)};
 }
 
 function researchPoll(origin,vars,tmp,token){

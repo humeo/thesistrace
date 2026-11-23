@@ -47,6 +47,9 @@ export async function checkDatasetVariant(env,operator,token,originalLease,kind)
     const fields=["schema_contract","data_through_session","research_sessions","field_availability","families","financial_research_readiness"];
     root.data_identity=await contentHash(Object.fromEntries(fields.map(key=>[key,root[key]])));
     Object.assign(member,await put(sha=>datasetKey("manifests",sha),root));
+    const coverage=await read("data/forward-coverage/"+release.generation_sha256+".json");
+    coverage.generation_sha256=member.sha256;
+    release.forward_coverage_sha256=(await put("data/forward-coverage/"+member.sha256+".json",coverage)).sha256;
     release.generation_sha256=admission.generation_sha256=member.sha256;
   }else{
     const member=entries.find(e=>e.key==="data/benchmarks/"+release.benchmark_sha256+".json");

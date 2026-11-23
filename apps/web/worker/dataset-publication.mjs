@@ -11,7 +11,7 @@ const digest=z.string().regex(/^[0-9a-f]{64}$/);
 const identifier=z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/);
 const release=z.object({
   data_ref:identifier,catalog_ref:identifier,generation_sha256:digest,benchmark_sha256:digest,
-  admission_sha256:digest,catalog_sha256:digest,pages:z.array(digest).min(1).max(16384),
+  admission_sha256:digest,catalog_sha256:digest,forward_coverage_sha256:digest,pages:z.array(digest).min(1).max(16384),
 }).strict();
 const page=z.array(z.object({key:z.string().max(260),sha256:digest,bytes:z.number().int().positive()}).strict()).min(1).max(32);
 const current="lease_id=? AND lease_node=? AND status='running' AND lease_expires>unixepoch()";
@@ -159,6 +159,9 @@ async function publish(c) {
     !catalog.entries?.length || admission.generation_sha256!==metadata.generation_sha256 ||
     (admission.benchmark_sha256 ?? null)!==metadata.benchmark_sha256 || !admission.research_sessions?.length ||
     !admission.data_coverage?.published_through || !admission.field_coverage) throw incomplete();
+  const coverage=await hashedJson(bucket,"data/forward-coverage/"+metadata.generation_sha256+".json",metadata.forward_coverage_sha256,4*MiB);
+  if(coverage.generation_sha256!==metadata.generation_sha256 || !Array.isArray(coverage.missing_sessions) ||
+     !admission.universes?.every(u=>Array.isArray(coverage.missing_universe_sessions?.[u])))throw incomplete();
   const missing=await db.prepare("SELECT 1 FROM dataset_inventory_members WHERE lease_id=? AND present=0 LIMIT 1").bind(lease).first();
   const anchors=await db.prepare("SELECT count(*) AS n FROM dataset_inventory_members WHERE lease_id=? AND present=1 AND object_key IN (?,?)")
     .bind(lease,datasetKey("manifests",metadata.generation_sha256),"data/benchmarks/"+metadata.benchmark_sha256+".json").first("n");
@@ -196,6 +199,8 @@ async function publish(c) {
       phase='publication',updated_at=${now} WHERE lease_id=? AND lease_node=? AND status='running' AND
       ((changes()=1) OR (lease_expires>unixepoch() AND base_ref=? AND base_ref IS ${head}))`)
       .bind(ref,ref,lease,node,ref),
+    db.prepare(`INSERT INTO forward_coverage_index SELECT published_ref,? FROM dataset_refreshes
+      WHERE lease_id=? AND lease_node=? AND status='succeeded' ON CONFLICT(data_ref) DO NOTHING`).bind(metadata.forward_coverage_sha256,lease,node),
     db.prepare(`INSERT INTO dataset_search_bounds(data_ref,first_session,last_session,fields_json,coverage_json)
       SELECT published_ref,?,?,?,? FROM dataset_refreshes WHERE lease_id=? AND lease_node=? AND status='succeeded'
       ON CONFLICT(data_ref) DO NOTHING`).bind(admission.research_sessions[0],through,JSON.stringify(Object.keys(admission.fields)),

@@ -8,6 +8,7 @@ from test_momentum_research import momentum_market
 from thesistrace.data.cloud_publication import stage_dataset
 from thesistrace.data.generation_store import MountedGenerationStore
 from thesistrace.data.r2_generation import R2GenerationStore
+from thesistrace.migrations.cloud_forward_0012 import certify as certify_forward
 from thesistrace.migrations.cloud_membership_0011 import certify as certify_membership
 from thesistrace.migrations.cloud_settlement_0010 import certify
 
@@ -65,4 +66,17 @@ def test_existing_certified_snapshot_acquires_settlement_evidence_without_republ
     with pytest.raises(ValueError, match="verification failed"):
         certify_membership(
             versions, restored, lambda key: b"{}" if "/pages/" in key else objects[key], put
+        )
+
+    retained = {key: body for key, body in objects.items() if "/forward-coverage/" not in key}
+    objects = retained.copy()
+    receipt = certify_forward(versions, restored, objects.__getitem__, put)
+    key = f"data/forward-coverage/{generation}.json"
+    assert sha256(objects[key]).hexdigest() in receipt
+    assert "top300" in json.loads(objects[key])["missing_universe_sessions"]
+    assert retained.items() <= objects.items()
+    assert certify_forward(versions, restored, objects.__getitem__, put) == receipt
+    with pytest.raises(ValueError, match="verification failed"):
+        certify_forward(
+            versions, restored, lambda name: b"{}" if name == key else objects[name], put
         )

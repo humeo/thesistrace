@@ -15,11 +15,12 @@ from thesistrace.data.daily_basic_evidence import (
     MARKET_SOURCE_RECEIPT_DIRECTORY,
     DailyBasicCheckpoint,
 )
-from thesistrace.data.exchange_calendar import previous_exchange_session
+from thesistrace.data.exchange_calendar import exchange_sessions, previous_exchange_session
 from thesistrace.data.generation_files import AddressedFileError, AddressedFileStore
 from thesistrace.data.generation_store import GenerationFileRef, MountedGenerationStore
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_authoring.edge_catalog import admission_manifest, catalog_document
+from thesistrace.research_definition import RESEARCH_UNIVERSES
 
 
 def stage_dataset(
@@ -45,6 +46,7 @@ def stage_dataset(
     admission["benchmark_sha256"] = benchmark_hash
     stage_settlement_coverage(generations, generation, put, check)
     stage_membership_coverage(generations, generation, put, check)
+    forward_digest = stage_forward_coverage(generations, generation, put, check)
 
     pages = stage_inventory(
         generations,
@@ -59,6 +61,7 @@ def stage_dataset(
         **identity,
         "data_ref": data_ref,
         "pages": pages,
+        "forward_coverage_sha256": forward_digest,
         "admission_sha256": write_json(f"data/versions/{data_ref}.json", admission, put, check),
         "catalog_sha256": write_json(
             f"data/catalogs/{catalog['catalog_ref']}.json", catalog, put, check
@@ -94,6 +97,22 @@ def stage_membership_coverage(store, generation, put, check):
         directory[prefix] = digest
     return write_json(f"data/membership/{generation}.json", {
         "generation_sha256": generation, "pages": directory,
+    }, put, check)
+
+
+def stage_forward_coverage(store, generation, put, check):
+    sessions = set(store.open_admission(generation).research_calendar)
+    first, last = min(sessions), max(sessions)
+    calendar = [d.isoformat() for d in exchange_sessions() if first <= d.isoformat() <= last]
+    missing = {}
+    for universe in RESEARCH_UNIVERSES:
+        check()
+        ready = store.available_universe_sessions(generation, universe, sessions)
+        missing[universe] = sorted(sessions - ready)
+    return write_json(f"data/forward-coverage/{generation}.json", {
+        "generation_sha256": generation,
+        "missing_sessions": sorted(set(calendar) - sessions),
+        "missing_universe_sessions": missing,
     }, put, check)
 
 

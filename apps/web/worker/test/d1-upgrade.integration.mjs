@@ -161,4 +161,18 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   await apply();await apply();
   assert.equal((await query("SELECT name FROM d1_migrations")).length,11);
   assert.deepEqual(await query("SELECT event_id,experiment_id,state,next_delivery,delivered_at FROM research_events ORDER BY event_id"),eventsBefore);
+
+  const tracking="0012_forward_tests.sql";
+  await invoke("export","DB","--output","before-tracking.sql");
+  assert.match(await readFile(path.join(dir,"before-tracking.sql"),"utf8"),/data_versions/);
+  await install(tracking);
+  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("all_forward_inputs_certified"));
+  await query("CREATE TABLE forward_upgrade_0011(data_ref TEXT PRIMARY KEY,manifest_key TEXT NOT NULL,index_sha256 TEXT NOT NULL)");
+  await query("INSERT INTO forward_upgrade_0011 SELECT data_ref,manifest_key,printf('%064x',1) FROM data_versions");
+  await writeFile(path.join(migrations,tracking),(await readFile(new URL(tracking,source),"utf8"))+"\nDROP TABLE deliberately_missing;\n");
+  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("deliberately_missing"));
+  assert.equal((await query("SELECT name FROM sqlite_master WHERE name='forward_tests'")).length,0);
+  await install(tracking);await apply();await apply();
+  assert.equal((await query("SELECT name FROM d1_migrations")).length,12);
+  assert.deepEqual(await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref"),retained);
 });
