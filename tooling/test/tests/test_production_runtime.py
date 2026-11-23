@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -31,7 +33,7 @@ def test_production_runtime_validates_before_rendering_or_starting(
     commands = command_log.read_text().splitlines()
     assert len(commands) == 2
     assert "config --quiet" in commands[0]
-    assert "up --detach --build --wait --wait-timeout 300" in commands[1]
+    assert "up --detach --no-build --wait --wait-timeout 300" in commands[1]
     assert all("--env-file" in command for command in commands)
     assert "OwnerRuntime" not in command_log.read_text()
     assert completed.stdout == ""
@@ -57,28 +59,22 @@ def test_production_runtime_prevents_ambient_security_overrides(
             "THESISTRACE_AGENT_MODEL_REGISTRY": "ambient-registry-must-not-override",
             "THESISTRACE_AGENT_OPENAI_API_KEY": "ambient-provider-must-not-override",
             "THESISTRACE_MCP_SIGNING_PRIVATE_JWK": "ambient-private-key-must-not-override",
-            "THESISTRACE_PUBLIC_ORIGIN": "http://ambient.invalid",
+            "THESISTRACE_INTERNAL_API_ORIGIN": "http://ambient.invalid",
             "THESISTRACE_TUSHARE_TOKEN": "ambient-token-must-not-override",
         },
     )
 
     assert completed.returncode == 0, completed.stderr
     lines = environment_log.read_text().splitlines()
-    assert json.loads(lines[3].removeprefix("agent_registry=")) == json.loads(
-        (ROOT / "apps/agent" / "config" / "model-registry.json").read_text()
-    )
-    assert lines[:3] + lines[4:] == [
-        "public_origin=https://qagentis.com",
-        "auth_secret=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-        "tushare_token=production-tushare-token-7Kp4mN9vQ2sL6xT8",
-        "agent_provider=sk-production-agent-7Kp4mN9vQ2sL6xT8",
-        "mcp_private_key="
-        + next(
-            line.split("=", 1)[1]
-            for line in VALID_ENVIRONMENT.splitlines()
-            if line.startswith("THESISTRACE_MCP_SIGNING_PRIVATE_JWK=")
-        ),
+    assert lines == [
+        "public_origin=https://gateway.example.test",
+        "auth_secret=unset",
+        "tushare_token=fixture-vendor-key",
+        "agent_registry=unset",
+        "agent_provider=unset",
+        "mcp_private_key=unset",
     ]
+    assert "ambient" not in completed.stdout + completed.stderr
 
 
 @pytest.mark.parametrize("metadata", ["501:600", "0:640"])
@@ -93,111 +89,42 @@ def test_production_runtime_rejects_non_root_or_non_0600_environment(
 
     assert completed.returncode == 2
     assert completed.stdout == ""
-    assert json.loads(completed.stderr)["code"] == "PRODUCTION_ENV_FILE_PERMISSIONS_INVALID"
+    assert (
+        json.loads(completed.stderr)["code"]
+        == "PRODUCTION_ENV_FILE_PERMISSIONS_INVALID"
+    )
 
 
 @pytest.mark.parametrize(
     ("replacement", "code"),
     [
         (
-            "THESISTRACE_ENVIRONMENT=test",
-            "CONFIG_ENVIRONMENT_INVALID",
+            "THESISTRACE_COMPUTE_IMAGE=compute:latest",
+            "PRODUCTION_IMAGE_REVISION_REQUIRED",
         ),
         (
-            "THESISTRACE_PUBLIC_ORIGIN=http://127.0.0.1:5173",
-            "PRODUCTION_PUBLIC_ORIGIN_INVALID",
+            "THESISTRACE_INTERNAL_API_ORIGIN=http://gateway.example.test",
+            "PRODUCTION_ORIGIN_INVALID",
         ),
         (
-            "THESISTRACE_PUBLIC_ORIGIN=https://thesistrace.test",
-            "PRODUCTION_PUBLIC_ORIGIN_INVALID",
+            "THESISTRACE_S3_ENDPOINT_URL=https://user:pass@bucket.example",
+            "PRODUCTION_ORIGIN_INVALID",
         ),
         (
-            "THESISTRACE_PUBLIC_ORIGIN=https://qagentis.com:8443",
-            "PRODUCTION_PUBLIC_ORIGIN_INVALID",
+            "THESISTRACE_DATA_NODE_TOKEN=short-test-token",
+            "PRODUCTION_NODE_IDENTITIES_INVALID",
         ),
         (
-            "THESISTRACE_RESEND_API_URL=http://resend-fake:8300",
-            "PRODUCTION_RESEND_URL_INVALID",
+            "THESISTRACE_DATA_NODE_TOKEN=distinct-fixture-research-node-a-0001",
+            "PRODUCTION_NODE_IDENTITIES_INVALID",
         ),
         (
-            "THESISTRACE_CORE_DATABASE_PASSWORD=password",
-            "PRODUCTION_DATABASE_PASSWORD_INVALID",
-        ),
-        (
-            "THESISTRACE_S3_SECRET_ACCESS_KEY=rustfsadmin",
-            "PRODUCTION_STORAGE_CREDENTIAL_INVALID",
-        ),
-        (
-            "THESISTRACE_AGENT_OPENAI_BASE_URL=https://user:secret@provider.test/v1",
-            "PRODUCTION_AGENT_BASE_URL_INVALID",
-        ),
-        (
-            "BETTER_AUTH_SECRET=development-only-auth-secret-with-at-least-32-characters",
-            "PRODUCTION_AUTH_SECRET_INVALID",
-        ),
-        (
-            "RESEND_API_KEY=resend-test-key",
-            "PRODUCTION_RESEND_KEY_INVALID",
-        ),
-        (
-            "THESISTRACE_TUSHARE_TOKEN=development-data-operator-token",
-            "CONFIG_CREDENTIAL_INVALID",
-        ),
-        (
-            "THESISTRACE_TUSHARE_TOKEN=<production-tushare-token>",
-            "CONFIG_CREDENTIAL_INVALID",
-        ),
-        (
-            "THESISTRACE_AUTH_IMAGE=registry.example:5000/thesistrace/auth",
-            "PRODUCTION_AUTH_IMAGE_INVALID",
-        ),
-        (
-            "THESISTRACE_AUTH_IMAGE=ghcr.io/thesistrace/auth:latest",
-            "PRODUCTION_AUTH_IMAGE_INVALID",
-        ),
-        (
-            "THESISTRACE_AGENT_IMAGE=registry.example:5000/thesistrace/agent",
-            "PRODUCTION_AGENT_IMAGE_INVALID",
-        ),
-        (
-            "THESISTRACE_AGENT_IMAGE=ghcr.io/thesistrace/agent:latest",
-            "PRODUCTION_AGENT_IMAGE_INVALID",
-        ),
-        (
-            "THESISTRACE_AGENT_MODEL_REGISTRY=not-json",
+            "UNRELATED_DEPLOYMENT_SECRET=should-not-be-present",
             "CONFIG_VARIABLE_UNKNOWN",
-        ),
-        (
-            "THESISTRACE_AGENT_OPENAI_API_KEY=test-provider-key",
-            "PRODUCTION_AGENT_PROVIDER_SECRET_INVALID",
-        ),
-        (
-            "THESISTRACE_MCP_RESOURCE_URL=https://qagentis.com/mcp/v1",
-            "CONFIG_VARIABLE_UNKNOWN",
-        ),
-        (
-            'THESISTRACE_MCP_AGENT_SCOPES=["research:read"]',
-            "PRODUCTION_MCP_SCOPE_INVALID",
-        ),
-        (
-            'THESISTRACE_MCP_DEPLOYMENT_TOOLS=["get_research_context"]',
-            "PRODUCTION_MCP_TOOL_SET_INVALID",
-        ),
-        (
-            'THESISTRACE_MCP_ALLOWED_HOSTS=["api:8100"]',
-            "CONFIG_VARIABLE_UNKNOWN",
-        ),
-        (
-            "THESISTRACE_MCP_ACCESS_TOKEN_TTL_SECONDS=630",
-            "CONFIG_MCP_TIME_BUDGET_INVALID",
-        ),
-        (
-            'THESISTRACE_MCP_VERIFYING_PUBLIC_JWK={"alg":"EdDSA"}',
-            "PRODUCTION_MCP_SIGNING_KEY_INVALID",
         ),
     ],
 )
-def test_production_runtime_rejects_test_placeholder_and_weak_values(
+def test_production_runtime_rejects_invalid_compute_configuration(
     tmp_path: Path,
     replacement: str,
     code: str,
@@ -246,8 +173,53 @@ def test_production_runtime_rejects_relative_in_repository_and_duplicate_files(
     assert "PRODUCTION_ENV_FILE_PATH_INVALID" in repository.stderr
 
     duplicated = tmp_path / "duplicate.env"
-    duplicated.write_text(VALID_ENVIRONMENT + "RESEND_API_KEY=re_duplicate_key_123456789\n")
+    duplicated.write_text(
+        VALID_ENVIRONMENT + "THESISTRACE_S3_ACCESS_KEY_ID=duplicate_fixture\n"
+    )
     duplicated.chmod(0o600)
     duplicate = _run(tmp_path, duplicated, "up", stat_result="0:600")
     assert duplicate.returncode == 2
     assert "CONFIG_VARIABLE_DUPLICATED" in duplicate.stderr
+
+
+def test_node_registration_is_private_repeatable_and_rejects_implicit_rotation(
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "compute.env"
+    config.write_text(VALID_ENVIRONMENT)
+    config.chmod(0o600)
+    result = _run(tmp_path, config, "node-identities", stat_result="0:600")
+    assert result.returncode == 0, result.stderr
+    values = dict(line.split("=", 1) for line in VALID_ENVIRONMENT.splitlines())
+    for key in (
+        "THESISTRACE_RESEARCH_NODE_A_TOKEN",
+        "THESISTRACE_DATA_NODE_TOKEN",
+        "THESISTRACE_S3_SECRET_ACCESS_KEY",
+    ):
+        assert values[key] not in result.stdout
+    with sqlite3.connect(":memory:") as db:
+        migration = next(
+            (ROOT / "apps/web/migrations").glob("*compute_lease*.sql")
+        ).read_text()
+        db.execute(migration.split(";", 1)[0])
+        db.execute(result.stdout)
+        db.execute(result.stdout)
+        expected = hashlib.sha256(
+            values["THESISTRACE_RESEARCH_NODE_A_TOKEN"].encode()
+        ).hexdigest()
+        assert db.execute(
+            "SELECT token_sha256 FROM compute_nodes WHERE node_id='research-a'"
+        ).fetchone() == (expected,)
+        assert db.execute("SELECT count(*) FROM compute_nodes").fetchone() == (3,)
+        config.write_text(
+            VALID_ENVIRONMENT.replace(values["THESISTRACE_DATA_NODE_TOKEN"], "x" * 48)
+        )
+        changed = _run(tmp_path, config, "node-identities", stat_result="0:600")
+        assert changed.returncode == 0, changed.stderr
+        original = db.execute("SELECT * FROM compute_nodes ORDER BY node_id").fetchall()
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(changed.stdout)
+        assert (
+            db.execute("SELECT * FROM compute_nodes ORDER BY node_id").fetchall()
+            == original
+        )

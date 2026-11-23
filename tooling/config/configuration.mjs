@@ -5,7 +5,7 @@ import { parseEnv } from 'node:util';
 import { fields } from './fields.mjs';
 import { fail } from './errors.mjs';
 export { fail, report } from './errors.mjs';
-import { validateProduction } from './production.mjs';
+import { nodeTokenNames, productionFields, validateProduction } from './production.mjs';
 
 export const root = resolve(import.meta.dirname, '../..');
 export function configurationFile(mode = 'development', env = process.env) {
@@ -26,18 +26,19 @@ export function readConfiguration(file, mode = 'development') {
   }
   let source;
   try { source = readFileSync(file, 'utf8'); } catch { fail('CONFIG_FILE_READ_FAILED'); }
+  const schema = mode === 'production' ? productionFields : fields;
   const seen = new Set();
   for (const line of source.split('\n')) {
     if (!line.trim() || line.trimStart().startsWith('#')) continue;
     const match = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(line);
     if (!match) fail('CONFIG_FILE_SYNTAX_INVALID');
     const [, name, value] = match;
-    if (!Object.hasOwn(fields, name)) fail('CONFIG_VARIABLE_UNKNOWN', name);
+    if (!Object.hasOwn(schema, name)) fail('CONFIG_VARIABLE_UNKNOWN', name);
     if (seen.has(name)) fail('CONFIG_VARIABLE_DUPLICATED', name);
     seen.add(name);
     if (value !== value.trim() || /^["']/.test(value) || /[\r$#\x00]/.test(value)) fail('CONFIG_LITERAL_REQUIRED', name);
   }
-  return { ...Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, field.default])), ...parseEnv(source) };
+  return { ...Object.fromEntries(Object.entries(schema).map(([name, field]) => [name, field.default])), ...parseEnv(source) };
 }
 function validateFields(values, mode) {
   if (values.THESISTRACE_ENVIRONMENT !== mode) fail('CONFIG_ENVIRONMENT_INVALID', 'THESISTRACE_ENVIRONMENT');
@@ -99,21 +100,22 @@ function modelRegistry(values) {
 }
 export function loadConfiguration({ file = configurationFile(), mode = 'development', ambient = process.env } = {}) {
   const values = readConfiguration(file, mode);
-  validateFields(values, mode);
-  const identity = publicIdentity(values, mode);
-  const registry = modelRegistry(values);
-  if (mode === 'production') validateProduction(values);
   const environment = { ...ambient };
   // Service-local and Compose controls must not replace selected deployment inputs.
   for (const name of Object.keys(environment)) if (/^(THESISTRACE_|COMPOSE_|BETTER_AUTH_|RESEND_|CREEM_|OPENAI_BASE_URL$)/.test(name)) delete environment[name];
-  return { ...environment, ...values, ...identity, THESISTRACE_AGENT_MODEL_REGISTRY: registry };
+  if (mode === 'production') {
+    validateProduction(values);
+    return { ...environment, ...values };
+  }
+  validateFields(values, mode);
+  return { ...environment, ...values, ...publicIdentity(values, mode), THESISTRACE_AGENT_MODEL_REGISTRY: modelRegistry(values) };
 }
-export function template(generated = {}) {
+export function template(generated = {}, schema = fields) {
   let section = '';
   const lines = ['# Generated from tooling/config/fields.mjs. Run pnpm config:init to create a private .env.',
     '# Single-line literals only: no $, #, outer quotes or inline comments.',
     '# THESISTRACE_ENV_FILE selects the authoritative file. Ambient deployment values are ignored.', ''];
-  for (const [name, field] of Object.entries(fields)) {
+  for (const [name, field] of Object.entries(schema)) {
     if (section !== field.section) { lines.push('', `# ${field.section}`); section = field.section; }
     lines.push(`${name}=${generated[name] ?? field.default}`);
   }
@@ -121,17 +123,22 @@ export function template(generated = {}) {
 }
 export function initialize(file, mode = 'development') {
   if (!['development', 'production'].includes(mode)) fail('CONFIG_USAGE_INVALID');
-  const generated = {};
   if (mode === 'production') {
-    generated.THESISTRACE_ENVIRONMENT = mode;
-    for (const name of ['THESISTRACE_PUBLIC_ORIGIN', 'THESISTRACE_AUTH_IMAGE', 'THESISTRACE_AGENT_IMAGE', 'THESISTRACE_AGENT_BUILD_REVISION']) generated[name] = '';
+    const tokens = Object.fromEntries(nodeTokenNames.map(name => [name, randomBytes(32).toString('hex')]));
+    writePrivateTemplate(file, template(tokens, productionFields));
+    return;
   }
+  const generated = {};
   for (const name of Object.keys(fields)) if (/PASSWORD$|^BETTER_AUTH_SECRET$|^THESISTRACE_S3_SECRET_ACCESS_KEY$/.test(name)) generated[name] = randomBytes(32).toString('hex');
   generated.THESISTRACE_S3_ACCESS_KEY_ID = randomBytes(16).toString('hex');
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const privateJwk = privateKey.export({ format: 'jwk' }), publicJwk = publicKey.export({ format: 'jwk' }), kid = `${mode}-${randomUUID()}`;
   generated.THESISTRACE_MCP_SIGNING_PRIVATE_JWK = JSON.stringify({ alg: 'EdDSA', crv: privateJwk.crv, d: privateJwk.d, kid, kty: privateJwk.kty, use: 'sig', x: privateJwk.x });
   generated.THESISTRACE_MCP_VERIFYING_PUBLIC_JWK = JSON.stringify({ alg: 'EdDSA', crv: publicJwk.crv, kid, kty: publicJwk.kty, use: 'sig', x: publicJwk.x });
-  try { writeFileSync(file, template(generated), { flag: 'wx', mode: 0o600 }); }
+  writePrivateTemplate(file, template(generated));
+}
+
+function writePrivateTemplate(file, source) {
+  try { writeFileSync(file, source, { flag: 'wx', mode: 0o600 }); }
   catch (error) { fail(error.code === 'EEXIST' ? 'CONFIG_FILE_ALREADY_EXISTS' : 'CONFIG_FILE_WRITE_FAILED'); }
 }

@@ -50,12 +50,13 @@ test('production init creates independent private credentials and requires expli
   const values = parseEnv(readFileSync(file, 'utf8'));
   assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.equal(values.THESISTRACE_ENVIRONMENT, 'production');
-  for (const name of ['THESISTRACE_PUBLIC_ORIGIN', 'THESISTRACE_AUTH_IMAGE', 'THESISTRACE_AGENT_IMAGE', 'THESISTRACE_AGENT_BUILD_REVISION']) assert.equal(values[name], '');
-  assert.match(JSON.parse(values.THESISTRACE_MCP_SIGNING_PRIVATE_JWK).kid, /^production-/);
-  assert.notEqual(values.BETTER_AUTH_SECRET, f.values.BETTER_AUTH_SECRET);
-  assert.ok(!result.stdout.includes(values.BETTER_AUTH_SECRET));
+  assert.equal(values.THESISTRACE_COMPUTE_IMAGE,"");
+  assert.equal(values.THESISTRACE_INTERNAL_API_ORIGIN,"https://thesistrace.com");
+  const tokens=["THESISTRACE_RESEARCH_NODE_A_TOKEN","THESISTRACE_RESEARCH_NODE_B_TOKEN","THESISTRACE_DATA_NODE_TOKEN"].map(name=>values[name]);
+  assert.equal(new Set(tokens).size,3);
+  for(const token of tokens){assert.match(token,/^[a-f0-9]{64}$/);assert.ok(!result.stdout.includes(token));}
   assert.equal(run(env, 'init', '--production').status, 2);
-  assert.equal(readFileSync(file, 'utf8').includes(values.BETTER_AUTH_SECRET), true);
+  assert.equal(readFileSync(file, 'utf8').includes(tokens[0]), true);
   const missing = run({ ...env, THESISTRACE_ENV_FILE: '' }, 'init', '--production');
   assert.equal(JSON.parse(missing.stderr).code, 'PRODUCTION_ENV_FILE_PATH_INVALID');
 });
@@ -130,7 +131,7 @@ for (const [mode, action] of [['development', 'status'], ['development', 'logs']
     const result = spawnSync(process.execPath, [resolve(root, 'tooling/dev/runtime.mjs'), mode, action], { env: { ...f.env, PATH: `${f.dir}:${process.env.PATH}` }, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     const calls = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
-    assert.ok(calls.filter(a => a[0] === 'ps' || a[1] === 'ls').every(a => a.includes(`label=com.docker.compose.project=${mode === 'production' ? 'thesistrace' : 'thesistrace-dev'}`)));
+    assert.ok(calls.filter(a => a[0] === 'ps' || a[1] === 'ls').every(a => a.includes(`label=com.docker.compose.project=${mode === 'production' ? 'thesistrace-compute' : 'thesistrace-dev'}`)));
     assert.ok(calls.every(a => !a.includes('compose') && !a.includes('volume')));
     if (action === 'down') assert.deepEqual(calls.filter(a => a[0] === 'stop' || a[0] === 'rm' || a[1] === 'rm'), [['stop', 'owned-container'], ['rm', 'owned-container'], ['network', 'rm', 'owned-network']]);
   });

@@ -1,6 +1,9 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "thesistrace-workspace",
+  "routes": [{ "pattern": "thesistrace.com", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
   "main": "worker/index.mjs",
   "compatibility_date": "2026-11-19",
   "compatibility_flags": ["nodejs_compat"],
@@ -11,7 +14,7 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*", "/auth/*", "/internal/compute/*", "/mcp", "/.well-known/*"]
   },
-  "d1_databases": [{ "binding": "DB", "database_name": "thesistrace-workspace", "migrations_dir": "./migrations" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "thesistrace-workspace", "database_id": "ae3cc24d-db5a-49aa-bf86-311a18ed0f34", "migrations_dir": "./migrations" }],
   "r2_buckets": [{ "binding": "REPORTS", "bucket_name": "thesistrace-research" },
     { "binding": "RECOVERY", "bucket_name": "thesistrace-recovery" }],
   "durable_objects": { "bindings": [{ "name": "WORKSPACES", "class_name": "PersonalWorkspace" },{ "name":"RESTORE_COORDINATOR","class_name":"RestoreCoordinator" }] },

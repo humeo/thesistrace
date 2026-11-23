@@ -281,8 +281,9 @@ def test_base_compose_has_one_single_slot_data_refresh_runtime() -> None:
     assert "market-refresh-worker:" not in compose
     assert "financial-refresh-worker:" not in compose
     assert "industry-refresh-worker:" not in compose
-    assert "canonical-data:/var/lib/thesistrace/canonical-data" in worker
-    assert "benchmark-data:/var/lib/thesistrace/benchmark-data" in worker
+    assert "dataset-compute-cache:/var/lib/thesistrace/compute-cache" in worker
+    assert "THESISTRACE_INTERNAL_API_ORIGIN:" in worker
+    assert "THESISTRACE_S3_BUCKET:" in worker
     assert ":ro" not in "\n".join(line for line in worker.splitlines() if "thesistrace/" in line)
     assert "THESISTRACE_TUSHARE_TOKEN:" in worker
     assert "THESISTRACE_TUSHARE_TOKEN" not in core_environment
@@ -306,22 +307,26 @@ def test_base_compose_has_one_single_slot_data_refresh_runtime() -> None:
     )
 
 
-def test_production_overlay_publishes_only_caddy_and_persists_certificates() -> None:
+def test_production_compute_uses_three_private_identities() -> None:
     production = (DEPLOY / "compose.production.yaml").read_text()
-
-    web = _service(production, "web")
-    assert '      - "80:80"' in web
-    assert '      - "443:443"' in web
-    assert "      - caddy-data:/data" in web
-    assert (
-        "THESISTRACE_CADDY_HSTS_DIRECTIVE: 'header >Strict-Transport-Security \"max-age=31536000\"'"
-    ) in web
-    assert production.count("    ports:\n") == 1
-    assert production.count(":80") == 1
-    assert production.count(":443") == 1
-    assert "  caddy-data:\n" in production
-    for service in ("postgres", "rustfs", "auth", "agent", "api"):
-        assert f"  {service}:\n" not in production
+    assert "name: thesistrace-compute" in production
+    assert "ports:" not in production
+    assert 'command: ["thesistrace-core-worker", "--role", "research"]' in production
+    assert 'command: ["thesistrace-data-operator", "worker"]' in production
+    for service, token in (
+        ("research-a", "RESEARCH_NODE_A"),
+        ("research-b", "RESEARCH_NODE_B"),
+        ("dataset", "DATA_NODE"),
+    ):
+        assert f"  {service}:" in production
+        assert (
+            f"THESISTRACE_COMPUTE_TOKEN: ${{THESISTRACE_{token}_TOKEN:?required}}"
+            in production
+        )
+    assert production.index("THESISTRACE_TUSHARE_TOKEN") > production.index(
+        "  dataset:"
+    )
+    assert "WORKOS" not in production and "OPENAI" not in production
 
 
 def test_single_node_services_have_one_replica_and_restart_unless_stopped() -> None:

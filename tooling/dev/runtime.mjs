@@ -1,4 +1,5 @@
-import { fail, report, root } from '../config/configuration.mjs';
+import { nodeRegistrationSql } from '../config/production.mjs';
+import { configurationFile, loadConfiguration, fail, report, root } from '../config/configuration.mjs';
 import { CommandError, run } from '../process.mjs';
 import { existing } from './existing.mjs';
 import { deployment } from './compose.mjs';
@@ -6,9 +7,12 @@ import { deployment } from './compose.mjs';
 try {
   const [mode, action, ...args] = process.argv.slice(2);
   if (!['development', 'production'].includes(mode)) fail('RUNTIME_USAGE_INVALID');
-  const project = mode === 'production' ? 'thesistrace' : 'thesistrace-dev';
+  const project = mode === 'production' ? 'thesistrace-compute' : 'thesistrace-dev';
   if (mode === 'development' && process.env.THESISTRACE_DEV_PROJECT_NAME !== undefined && process.env.THESISTRACE_DEV_PROJECT_NAME !== project) fail('RUNTIME_PROJECT_INVALID');
-  if (['stop', 'down', 'status', 'logs'].includes(action)) {
+  if (mode === 'production' && action === 'node-identities' && args.length === 0) {
+    const values = loadConfiguration({ file: configurationFile(mode), mode });
+    process.stdout.write(nodeRegistrationSql(values));
+  } else if (['stop', 'down', 'status', 'logs'].includes(action)) {
     if ((args.length && action !== 'logs') || (mode === 'development' && action === 'down') || (mode === 'production' && action === 'stop')) fail('RUNTIME_USAGE_INVALID');
     await existing(project, action, args);
   } else {
@@ -23,7 +27,7 @@ try {
     }
     const compose = deployment(mode);
     await compose('config', '--quiet');
-    const start = () => compose('up', '--detach', '--build', '--wait', '--wait-timeout', '300');
+    const start = () => compose('up', '--detach', mode === 'production' ? '--no-build' : '--build', '--wait', '--wait-timeout', '300');
     if (action === 'up') await start();
     else if (action === 'bootstrap') { await compose('pull', 'postgres', 'rustfs'); await compose('build'); }
     else if (action === 'run') await compose('run', '--rm', '--no-deps', '-T', ...args);
