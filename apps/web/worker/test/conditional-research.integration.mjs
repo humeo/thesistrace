@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {setTimeout as delay} from "node:timers/promises";
 import app from "../index.mjs";
+import {callChatTool} from "../research-mcp.mjs";
 import {deliverDue} from "../completion-events.mjs";
 import {personalWorkspaceClient} from "./personal-workspace-client.mjs";
 import {prepareComputeMarket} from "./compute-market.mjs";
@@ -129,4 +130,10 @@ test("Pi reads the published five-day metric, latest request and current grant b
   revoke();
   await assert.rejects(()=>mcp.callTool({name:"get_experiment",arguments:{id:target.experiment_id}}));
   assert.equal((await api("/api/experiments/"+target.experiment_id)).state,"cancelled");
+  const key=await env.DB.prepare("SELECT request_id FROM experiment_cancellations WHERE experiment_id=?").bind(target.experiment_id).first("request_id");
+  assert.equal((await viewer("/api/experiments/"+target.experiment_id,{method:"DELETE",headers:{"Idempotency-Key":crypto.randomUUID()}})).status,204);
+  const retry=await callChatTool(env,{subject,owner:true,source:"chat"},"cancel_experiment",{id:target.experiment_id,request_id:key});
+  assert.equal(retry.isError,false);
+  assert.equal(retry.structuredContent.replayed,true);
+  assert.equal(retry._meta.current,null);
 });

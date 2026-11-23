@@ -196,13 +196,13 @@ export async function cancelExperimentOutcome(env,actor,query) {
       AND EXISTS (SELECT 1 FROM experiment_cancellations WHERE researcher_id=? AND request_id=? AND experiment_id=?)`)
       .bind(owner,id,owner,request_id,id),
     db.prepare("SELECT experiment_id,state FROM experiment_cancellations WHERE researcher_id=? AND request_id=?").bind(owner,request_id),
-    db.prepare("SELECT experiment_id,state,result_ref FROM experiments WHERE researcher_id=? AND experiment_id=?").bind(owner,id),
+    db.prepare("SELECT experiment_id,state,result_ref FROM experiments WHERE researcher_id=? AND experiment_id=? AND deleted_at IS NULL").bind(owner,id),
   ]);
   const receipt = read.results[0];
   if (!receipt) throw new ResearchError("NOT_FOUND","Experiment was not found");
   if (receipt.experiment_id !== id) throw new ResearchError("IDEMPOTENCY_CONFLICT","This cancellation key belongs to another experiment","/request_id");
   await notifyExperiment(env,id);
-  return {receipt:{...receipt,request_id,replayed:!insert.meta.changes},current:current.results[0]};
+  return {receipt:{...receipt,request_id,replayed:!insert.meta.changes},current:current.results[0]??null};
 }
 
 export async function cancelExperiment(env,actor,query){

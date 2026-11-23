@@ -52,7 +52,7 @@ export function chatResearch(workspace) {
           if(origin.receipt)return;
           origin.receipt=receipt;
           if(cancelling){
-            await tx.appendEntry(api.conversationId,{kind:"research.control",data:card});
+            if(card)await tx.appendEntry(api.conversationId,{kind:"research.control",data:card});
             return;
           }
           if(!origin.finished)(await tx.doc(pendingExperiments,api.conversationId)).ids.push(requestId);
