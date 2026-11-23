@@ -17,6 +17,9 @@ export class TestWorkspace extends PersonalWorkspace {
       return {isError:true,content:[{type:"text",text:"Commit unconfirmed"}],structuredContent:{error:{retryable:true}}};
     }
     const result = await super.callResearch(actor,name,args);
+    if(this.loseReply && name==="run_experiment"){
+      this.loseReply=false;return {isError:true,content:[{type:"text",text:"Missing reply"}],structuredContent:{error:{retryable:true}}};
+    }
     if(name==="cancel_experiment" && !result.isError && this.revokeAfterCancel){
       const key="fixture-session:"+this.revokeAfterCancel;
       const session=await this.state.storage.get(key);
@@ -28,10 +31,11 @@ export class TestWorkspace extends PersonalWorkspace {
   }
   async fetch(request) {
     const path = new URL(request.url).pathname;
+    if(path==="/fixture/lose-reply"){this.loseReply=true;return new Response(null,{status:204});}
     if(path==="/fixture/drop-write"){this.dropWrite=true;return new Response(null,{status:204});}
     if(path==="/fixture/backup" || path==="/fixture/restore"){
       await this.ready;
-      const key="fixture/pi/"+this.state.id.toString();
+      const key="fixture/pi/"+this.state.id.toString()+"/"+(new URL(request.url).searchParams.get("point")??"initial");
       if(path.endsWith("/backup"))await this.env.RECOVERY.put(key,JSON.stringify(await backupPi(this.state.storage)));
       else {
         restorePi(this.state.storage,await (await this.env.RECOVERY.get(key)).json());
@@ -73,6 +77,7 @@ export class TestWorkspace extends PersonalWorkspace {
         return fauxAssistantMessage(valid?"Received the original tool result":"Missing original tool result");
       } : step.tool || step.tools ?
         fauxAssistantMessage((step.tools ?? [step]).map(call=>fauxToolCall(call.tool,call.args,{id:call.callId})),{stopReason:"toolUse"}) :
+        step.gatedText ? async ()=>{await this.hold.promise;return fauxAssistantMessage(step.gatedText);} :
         step.gatedError ? async ()=>{await this.hold.promise; return fauxAssistantMessage("",{stopReason:"error",errorMessage:"Fixture provider declined"});} :
         step.error ? fauxAssistantMessage("",{stopReason:"error",errorMessage:"Fixture provider declined"}) : fauxAssistantMessage(step.text)));
       return new Response(null,{status:204});

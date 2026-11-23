@@ -3,6 +3,7 @@ import {test} from "node:test";
 import {setTimeout as delay} from "node:timers/promises";
 import {createHash} from "node:crypto";
 import app from "../index.mjs";
+import {deliverDue} from "../completion-events.mjs";
 import {restoreControl} from "../recovery-records.mjs";
 import {workspaceClient} from "./workspace-client.mjs";
 import {personalWorkspaceClient} from "./personal-workspace-client.mjs";
@@ -166,6 +167,10 @@ test("restoring a Pi object before admission resolves old receipts, preserves un
   await model([{text:"Report completed."}]);
   const published=await machine("experiments/"+claim.experiment_id+"/leases/"+claim.lease_id+"/publish");
   assert.equal(published.status,200,await published.clone().text());await idle();
+  const lost=crypto.randomUUID();
+  await fixture("lose-reply");await model(script("lost-response"));await send(lost);
+  assert.equal(await count(),2);
+  const second=await env.DB.prepare("SELECT experiment_id,request_id FROM experiments WHERE experiment_id<>?").bind(claim.experiment_id).first();
   const events=await env.RECOVERY.list({prefix:"facts/events/"});assert.equal(events.objects.length,1);
   const event=await (await env.RECOVERY.get(events.objects[0].key)).json();
   assert.equal(event.event.result_ref,result);
@@ -187,6 +192,7 @@ test("restoring a Pi object before admission resolves old receipts, preserves un
     return api(rest,"/api/workspace/recovery/requests/"+calls[0].request_id);
   };
   assert.equal((await status(submitted)).receipt.experiment_id,claim.experiment_id);
+  const reconciled=await status(lost);assert.equal(reconciled.request_id,second.request_id);assert.equal(reconciled.receipt.experiment_id,second.experiment_id);
   assert.deepEqual([(await status(uncertain)).status,(await status(uncertain)).receipt],["awaiting_reconciliation",null]);
   const restored=await api(rest,thread);
   assert.deepEqual(restored.messages.filter(m=>m.state==="succeeded").map(m=>m.result_ref),[result]);
@@ -200,5 +206,51 @@ test("restoring a Pi object before admission resolves old receipts, preserves un
   await model(script("commit"));const recovered=await send(submitted);
   assert.ok(recovered.messages.some(m=>m.kind==="experiment" && m.experiment_id===claim.experiment_id),JSON.stringify(recovered));
   await model(script("uncertain"));await send(uncertain);
-  assert.equal(await count(),1);
+  assert.equal(await count(),2);
+});
+
+test("a queued completion stays deliverable, a completed model turn stays stopped, and an absent conversation cannot block other researchers",async t=>{
+  const {env,rest,restFor,runtime,account}=await personalWorkspaceClient(t,{simulateStreaming:false});
+  const {input}=await publishRunFixture(env),{request_id,...args}=input;
+  const fx=(path,steps)=>runtime.fetch("https://fixture.invalid/fixture/"+path,{method:"POST",headers:{"x-fixture-object":account.researcher_id},...(steps && {body:JSON.stringify(steps)})});
+  await api(rest,"/api/workspace/projects");await fx("backup?point=before-project");
+  const project=await api(rest,"/api/workspace/projects",{title:"Events"}),chats="/api/workspace/projects/"+project.id+"/conversations";
+  const thread=chats+"/"+(await api(rest,chats,{})).id;
+  const send=text=>api(rest,thread+"/messages",{request_id:crypto.randomUUID(),text});
+  async function wait(check){
+    const until=Date.now()+10000;
+    while(Date.now()<until){const h=await api(rest,thread);if(check(h))return h;await delay(25);}
+    assert.fail("Timed out waiting for conversation checkpoint");
+  }
+  await fx("responses",[{tool:"run_experiment",args}]);await send("Run this experiment");
+  const id=(await wait(h=>!h.running && h.messages.some(m=>m.experiment_id))).messages.find(m=>m.experiment_id).experiment_id;
+  await fx("backup?point=idle");
+  await fx("hold-failure");await fx("responses",[{gatedText:"An unrelated response"}]);await send("Explain the methodology");
+  await wait(h=>h.running);
+  const token=crypto.randomUUID();
+  await env.DB.prepare("INSERT INTO compute_nodes VALUES(?,?)").bind("queue-node",createHash("sha256").update(token).digest("hex")).run();
+  const machine=path=>app.fetch(new Request("https://product.example/internal/compute/"+path,{method:"POST",headers:{Authorization:"Bearer "+token}}),env);
+  const claim=await (await machine("claim")).json();const result=await stageMomentumAttempt(env.REPORTS,claim);
+  assert.ok((await machine("experiments/"+id+"/leases/"+claim.lease_id+"/publish")).ok);
+  const [saved]=(await env.RECOVERY.list({prefix:"facts/events/"})).objects;
+  assert.ok(saved);await env.RECOVERY.delete(saved.key);
+  await env.DB.prepare("UPDATE research_events SET delivered_at=NULL,next_delivery=0").run();
+  await cycle(env,"queued-completion",()=>assert.rejects(fx("restore?point=idle")));
+  const decision=()=>env.DB.prepare("SELECT action FROM recovery_event_decisions WHERE event_id=?").bind("experiment.finished."+id).first("action");
+  assert.equal(await decision(),"redeliver");
+  await fx("hold-failure");await fx("responses",[{gatedText:"Completed report"}]);
+  await deliverDue(env);
+  await wait(h=>h.running && h.messages.some(m=>m.result_ref===result));
+  await fx("backup?point=placed");
+  await fx("release");await wait(h=>!h.running && h.messages.some(m=>m.text==="Completed report"));
+  const complete=await cycle(env,"older-active-run",()=>assert.rejects(fx("restore?point=placed")));
+  assert.equal(complete.held_events,1);assert.equal(await decision(),"hold_workspace");
+  assert.equal((await rest(thread)).status,503);
+  const peer=await restFor("other-researcher");await api(peer,"/api/researcher/bootstrap",{});
+  assert.deepEqual((await api(peer,"/api/workspace/projects")).items,[]);
+  assert.equal((await rest("/api/results/"+result)).status,200);
+  const one=await cycle(env,"missing-conversation",()=>assert.rejects(fx("restore?point=before-project")));
+  assert.equal(one.held_events,1);assert.equal(await decision(),"held");
+  assert.equal((await rest("/api/results/"+result)).status,200);
+  assert.equal((await api(rest,"/api/workspace/projects")).items.length,0);
 });

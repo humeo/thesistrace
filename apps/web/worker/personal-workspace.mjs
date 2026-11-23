@@ -1,4 +1,4 @@
-import {capturePiPage,eventProof,repairCompletion} from "./pi-recovery.mjs";
+import {capturePiPage,captureOrigin,eventProof,repairCompletion} from "./pi-recovery.mjs";
 import {restoreControl} from "./recovery-records.mjs";
 import {requireOpen} from "./recovery-records.mjs";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
@@ -166,6 +166,8 @@ export class PersonalWorkspace {
       if(!(error instanceof ResearchError))throw error;
       await this.arm();return false;
     }
+    const owner=await this.state.storage.get("researcher");
+    if(owner && await this.env.DB.prepare("SELECT 1 FROM recovery_pi_holds WHERE researcher_id=?").bind(owner).first()){await this.arm();return false;}
     this.harness.resume();return true;
   }
   async alarm() {
@@ -188,12 +190,15 @@ export class PersonalWorkspace {
       const marker=await this.env.RECOVERY.get(restoreControl),phase=marker && (await marker.json()).phase;
       const input=await request.json();
       if(phase==="capture" && path==="/maintenance/calls")return Response.json(await capturePiPage(this,researcher,input.cursor));
+      if(phase==="capture" && path==="/maintenance/origin")return Response.json(await captureOrigin(this,input.request_id));
       if(phase==="capture" && path==="/maintenance/event")return Response.json(await eventProof(this,input.event));
       if(["verify_pages","verify_facts"].includes(phase) && path==="/maintenance/complete"){
-        await repairCompletion(this,input);return new Response(null,{status:204});
+        return Response.json(await repairCompletion(this,input));
       }
       return new Response(null,{status:403});
     }
+    if(await this.env.DB.prepare("SELECT 1 FROM recovery_pi_holds WHERE researcher_id=?").bind(researcher).first())
+      return Response.json({error:{code:"TEMPORARILY_UNAVAILABLE",message:"Restored conversation tasks require reconciliation",retryable:true}},{status:503});
     return api.fetch(request,{workspace:this});
   }
 }

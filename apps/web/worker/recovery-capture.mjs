@@ -6,6 +6,7 @@ import {sha256} from "./sha256.mjs";
 // Each entry contains the identity and proof needed to reconcile it, without copying table rows or model text.
 export const sources=[
   ["owners","SELECT id,workos_subject FROM researchers ORDER BY id"],
+  ["folders","SELECT researcher_id,id FROM research_folders WHERE kind='regular' ORDER BY researcher_id,id"],
   ["experiments",`SELECT e.experiment_id,e.researcher_id,e.request_id,e.request_hash,e.state,e.result_ref,e.deleted_at,e.plan_ref,
     json_extract(e.frozen_json,'$.signals') signals,json_extract(e.frozen_json,'$.evidence_policy') policy,
     json_extract(e.frozen_json,'$.source_scopes') scopes,
@@ -17,6 +18,7 @@ export const sources=[
   ["recovered","SELECT * FROM restored_requests ORDER BY researcher_id,operation,request_id"],
   ["cancelExperiment","SELECT * FROM experiment_cancellations ORDER BY researcher_id,request_id"],
   ["cancelBatch","SELECT * FROM batch_cancellations ORDER BY researcher_id,request_id"],
+  ["priorOrigins","SELECT * FROM recovery_request_origins ORDER BY researcher_id,conversation_id,input_id,operation,request_id"],
   ["heldEvents","SELECT event_id FROM recovery_event_holds ORDER BY event_id"],
   ["heldStates","SELECT * FROM recovery_compute_holds ORDER BY resource_id"],
   ["organization","SELECT * FROM organization_receipts ORDER BY researcher_id,operation,request_id"],
@@ -30,6 +32,7 @@ export async function capturePage(env,index,offset){
   const command=(row,op,scopes,receipt)=>({type:"request",owner:row.researcher_id,op,request_id:row.request_id,
     hash:row.request_hash,scopes,receipt});
   for(const row of results){
+    if(type==="folders")facts.push({type:"folder",owner:row.researcher_id,id:row.id});
     if(type==="owners")facts.push({type:"owner",...row});
     if(type==="experiments"){
       if(!row.member)facts.push(command(row,"run_experiment",JSON.parse(row.scopes)??[],{experiment_id:row.experiment_id,plan_ref:row.plan_ref,
@@ -47,6 +50,7 @@ export async function capturePage(env,index,offset){
       facts.push({type:"state",kind:"forward_test",owner:row.researcher_id,id:row.id,state:row.state,result_ref:row.result_ref});
       if(row.deleted_at)facts.push({type:"deleted",kind:"forward_test",owner:row.researcher_id,id:row.id});
     }
+    if(type==="priorOrigins")facts.push({type:"origin",owner:row.researcher_id,op:row.operation,request_id:row.request_id,input:row.input_id,conversation:row.conversation_id});
     if(type==="heldEvents")facts.push({type:"uncertain_event",id:row.event_id});
     if(type==="heldStates")facts.push({type:"hold",id:row.resource_id,reason:row.reason});
     if(type==="recovered")facts.push(command(row,row.operation,JSON.parse(row.scopes),JSON.parse(row.receipt)));
@@ -83,6 +87,11 @@ export async function capturePage(env,index,offset){
       facts.push({...original,evidence:original.evidence.map(e=>e.table_name==="execution_events" && current.has(e.evidence_ref)
         ?{...e,expires_at:current.get(e.evidence_ref).expires_at}:e)});
     }
+  }
+  for(const fact of [...facts]){
+    if(fact.type!=="request" || !["run_experiment","submit_research_batch","cancel_experiment","cancel_research_batch"].includes(fact.op))continue;
+    const origin=await maintenanceObject(env,fact.owner,"origin",{request_id:fact.request_id});
+    if(origin)facts.push({type:"origin",owner:fact.owner,op:fact.op,request_id:fact.request_id,...origin});
   }
   return {facts,count:results.length};
 }

@@ -46,8 +46,10 @@ export async function auditReport(env,{index,digest,evidence}){
   return true;
 }
 
-export async function applyFact(env,fact){
+export async function applyFact(env,fact,cycle){
   const db=env.DB;
+  if(fact.type==="origin")await db.prepare("INSERT OR IGNORE INTO recovery_request_origins VALUES(?,?,?,?,?)").bind(fact.owner,String(fact.conversation),fact.input,fact.op,fact.request_id).run();
+  if(fact.type==="folder")await db.prepare("INSERT OR IGNORE INTO recovery_folder_inventory VALUES(?,?,?)").bind(cycle,fact.owner,fact.id).run();
   if(fact.type==="report")return auditReport(env,fact);
   if(fact.type==="owner"){
     await db.prepare("INSERT INTO researchers(id,workos_subject) VALUES(?,?) ON CONFLICT DO NOTHING").bind(fact.id,fact.workos_subject).run();
@@ -80,12 +82,26 @@ export async function applyFact(env,fact){
   }
   if(fact.type==="uncertain_event")await db.prepare("INSERT OR IGNORE INTO recovery_event_holds VALUES(?,'Completion admission could not be confirmed')").bind(fact.id).run();
   if(fact.type==="event"){
-    if(fact.origin && fact.record)await maintenanceObject(env,fact.owner,"complete",fact);
-    await db.prepare("DELETE FROM recovery_event_holds WHERE event_id=?").bind(fact.event.event_id).run();
-    await db.prepare("UPDATE research_events SET delivered_at=COALESCE(delivered_at,unixepoch()) WHERE event_id=? AND researcher_id=? AND request_id=?")
-    .bind(fact.event.event_id,fact.owner,fact.event.request_id).run();
+    const known=await db.prepare("SELECT 1 FROM recovery_event_decisions WHERE event_id=? AND cycle=?").bind(fact.event.event_id,cycle).first();
+    if(known)return true;
+    const action=fact.record?await maintenanceObject(env,fact.owner,"complete",fact):"held";
+    const statements=[db.prepare("INSERT OR REPLACE INTO recovery_event_decisions VALUES(?,?,?,?)").bind(fact.event.event_id,cycle,action,JSON.stringify(fact))];
+    if(action==="held" || action==="hold_workspace"){
+      statements.push(db.prepare("INSERT OR REPLACE INTO recovery_event_holds VALUES(?,'The original completion destination requires reconciliation')").bind(fact.event.event_id));
+      if(action==="hold_workspace")statements.push(db.prepare("INSERT OR REPLACE INTO recovery_pi_holds VALUES(?,'Restored Pi run predates confirmed completion')").bind(fact.owner));
+    }else{
+      statements.push(db.prepare("DELETE FROM recovery_event_holds WHERE event_id=?").bind(fact.event.event_id));
+      const delivery=action==="redeliver"?"delivered_at=NULL,next_delivery=0":"delivered_at=COALESCE(delivered_at,unixepoch())";
+      statements.push(db.prepare("UPDATE research_events SET "+delivery+" WHERE event_id=? AND researcher_id=? AND request_id=?").bind(fact.event.event_id,fact.owner,fact.event.request_id));
+    }
+    await db.batch(statements);
   }
   if(fact.type==="chat"){
+    if(fact.request_id.startsWith("unconfirmed-")){
+      const prior=await db.prepare("SELECT request_id FROM restored_chat_inputs WHERE researcher_id=? AND conversation_id=? AND input_id=? AND call_id=? AND operation=? AND arguments_hash=? AND response IS NOT NULL")
+        .bind(fact.owner,String(fact.conversation),fact.input,fact.call,fact.op,fact.hash).first("request_id");
+      if(prior && prior!==fact.request_id)return true;
+    }
     const aliases={start_forward_test:"forward.start",refresh_forward_test:"forward.refresh",stop_forward_test:"forward.stop"};
     let result=fact.response;
     if(!result){

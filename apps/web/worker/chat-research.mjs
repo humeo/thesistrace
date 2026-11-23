@@ -88,7 +88,9 @@ export function chatResearch(workspace) {
 export async function receiveCompletion(workspace,event,context) {
   await requireOpen(workspace.env);
   const acknowledged=await previousEvent(workspace.env,event);
-  if(acknowledged.receipt)return acknowledged.receipt;
+  const decision=acknowledged.receipt && await workspace.env.DB.prepare("SELECT action FROM recovery_event_decisions WHERE event_id=?").bind(event.event_id).first("action");
+  if(["held","hold_workspace"].includes(decision))throw new ResearchError("TEMPORARILY_UNAVAILABLE","The completion destination is awaiting reconciliation");
+  if(acknowledged.receipt && decision!=="redeliver")return acknowledged.receipt;
   const origin = await workspace.harness.snapshot(originDoc,event.request_id,context);
   const batch=event.event_type==="batch.finished";
   const target=batch?"batch_id":"experiment_id";
@@ -124,5 +126,6 @@ export async function receiveCompletion(workspace,event,context) {
   },context);
   workspace.state.waitUntil(conversation.waitForIdle(context));
   const receipt={event_id:event.event_id,submission_id:submission.id};
+  if(decision==="redeliver")await workspace.env.DB.prepare("UPDATE recovery_event_decisions SET action='delivered' WHERE event_id=? AND action='redeliver'").bind(event.event_id).run();
   return (await saveOnce(workspace.env.RECOVERY,acknowledged.key,{type:"event",owner:event.researcher_id,event,origin,record:{...record,session_id:origin.session_id},receipt})).receipt;
 }

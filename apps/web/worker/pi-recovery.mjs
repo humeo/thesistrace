@@ -1,5 +1,5 @@
 import {BACKGROUND_CONTEXT as context} from "@earendil-works/chord/context";
-import {defineDocFamily} from "@earendil-works/pi-durable";
+import {defineDocFamily,InboxDoc} from "@earendil-works/pi-durable";
 import {saveOnce} from "./recovery-records.mjs";
 import {contentHash} from "./experiment-intent.mjs";
 import {originDoc,pendingExperiments} from "./chat-research.mjs";
@@ -53,26 +53,42 @@ export async function capturePiPage(workspace,owner,cursor){
   return {facts,cursor:page.next??null};
 }
 
+export async function captureOrigin(workspace,requestId){
+  const origin=await workspace.harness.snapshot(originDoc,requestId,context);
+  if(!origin?.message_id)return null;
+  const input=(await workspace.piStorage.entry(origin.message_id,context))?.entry;
+  const id=input?.data?.request_id??input?.data?.event_id;
+  return id?{conversation:origin.conversation_id,input:id}:null;
+}
 export async function eventProof(workspace,event){
   const origin=await workspace.harness.snapshot(originDoc,event.request_id,context);
   if(!origin)return null;
   const submission=await workspace.piStorage.submissionByRequest(origin.conversation_id,event.event_id,context);
   if(!submission)return null;
   const entry=submission.entry && (await workspace.piStorage.entry(submission.entry,context))?.entry;
-  return {type:"event",owner:event.researcher_id,event,origin,record:entry?.data??null,
+  const queued=submission.status==="queued" && (await workspace.harness.snapshot(InboxDoc,origin.conversation_id,context))?.items.find(i=>i.id===submission.id);
+  return {type:"event",owner:event.researcher_id,event,origin,submission_state:submission.status,record:entry?.data??queued?.entry?.data??null,
     receipt:{event_id:event.event_id,submission_id:submission.id}};
 }
 
 export async function repairCompletion(workspace,fact){
   const {event,origin,record}=fact;
-  if(!origin || !record)return;
+  if(!origin || !record)return "held";
   const chat=await workspace.harness.conversation(origin.conversation_id,context);
-  if(!chat)throw Error("Restore the originating conversation before opening its completed research");
+  if(!chat)return "held";
+  const current=await workspace.piStorage.submissionByRequest(chat.id,event.event_id,context);
+  const pending=["queued","placed"].includes(fact.submission_state);
+  if(pending && !current){
+    await chat.commit(async tx=>Object.assign(await tx.doc(originDoc,event.request_id,origin),origin),context);
+    return "redeliver";
+  }
+  if(!pending && current?.status==="placed")return "hold_workspace";
+  if(!pending && current?.status==="queued")await (await workspace.harness.submission(current.id,context)).abort(context);
+  const present=current?.entry || (pending && current?.status==="queued");
   await chat.commit(async tx=>{
     const marker=await tx.doc(reconstructed,event.event_id,null);
     if(marker.added)return;
-    const original=await tx.submissionByRequest(chat.id,event.event_id);
-    if(!original)await tx.appendEntry(chat.id,{kind:"research.finished",data:record,
+    if(!present)await tx.appendEntry(chat.id,{kind:"research.finished",data:record,
       model:[{role:"user",content:JSON.stringify({type:event.event_type,...record}),timestamp:Date.parse(fact.captured_at) || Date.now()}]});
     const request=await tx.doc(originDoc,event.request_id,origin);
     Object.assign(request,origin,{finished:true,result_ref:event.result_ref,final_state:event.state});
@@ -81,4 +97,5 @@ export async function repairCompletion(workspace,fact){
     if(event.experiment_id)await workspace.conversations.recordExperiment(tx,origin.project_id,{experiment_id:event.experiment_id,result_ref:event.result_ref});
     marker.added=true;
   },context);
+  return "delivered";
 }
