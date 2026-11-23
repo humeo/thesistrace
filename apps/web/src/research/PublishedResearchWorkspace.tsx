@@ -2,6 +2,9 @@ import React from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { Button } from "../components/ui/button";
+import { Alert, AlertDescription } from "../components/ui/alert";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
+import { formatTimestamp } from "../i18n/format";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 
 
@@ -22,7 +25,7 @@ function Failed({ error, retry }: { error: Error; retry: () => void }) {
   if (error instanceof RequestFailure && [403, 404].includes(error.status)) {
     return <p role="status">无法访问这份研究记录。</p>;
   }
-  return <div role="alert">暂时无法读取研究记录。 <Button variant="outline" onClick={retry}>重试</Button></div>;
+  return <Alert variant="destructive"><AlertDescription>暂时无法读取研究记录。 <Button variant="outline" onClick={retry}>重试</Button></AlertDescription></Alert>;
 }
 
 type Manifest = {
@@ -65,11 +68,12 @@ function Report({ resultRef }: { resultRef: string }) {
     <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
       <dt>编号</dt><dd>{report.data.owner.experiment_id ?? report.data.owner.forward_test_id}</dd>
       <dt>版本</dt><dd>{resultRef}</dd><dt>数据快照</dt><dd>{report.data.data_ref}</dd>
-      <dt>发布时间</dt><dd>{report.data.published_at}</dd>
+      <dt>发布时间</dt><dd>{formatTimestamp(report.data.published_at)}</dd>
     </dl>
-    {table && <><label>结果表 <select value={table} onChange={e => setSelected(e.target.value)}>
-      {tables.map(t => <option key={t.name}>{t.name}</option>)}
-    </select></label><ResultTable resultRef={resultRef} table={table} /></>}
+    {table && <><Select value={table} onValueChange={value => { if (value) setSelected(value); }}>
+      <SelectTrigger aria-label="结果表"><SelectValue /></SelectTrigger>
+      <SelectContent>{tables.map(t => <SelectItem key={t.name} value={t.name}>{t.name}</SelectItem>)}</SelectContent>
+    </Select><ResultTable resultRef={resultRef} table={table} /></>}
   </section>;
 }
 
