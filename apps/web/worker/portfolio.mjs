@@ -1,5 +1,6 @@
 import {ResearchError} from "./errors.mjs";
-import {parser} from "@lezer/python";
+import {validateStrategyPrograms} from "./strategy-program.mjs";
+export {validateStrategyPrograms} from "./strategy-program.mjs";
 import {readLanguageCatalog,requireFamilyCoverage,selectResearchData,SnapshotCoverageError} from "./data-versions.mjs";
 import {signalRequirements} from "./factor-expression.mjs";
 import {matchesSchema} from "./contract.mjs";
@@ -9,31 +10,30 @@ const path="/plan/task/strategy";
 const invalid=(message,field)=>{throw new ResearchError("INVALID_PLAN",message,field);};
 const absent=()=>new ResearchError("NOT_FOUND","Source account was not found","/run/initial_state/account_ref");
 
-export function validateStrategyPrograms(policy){
-  function check(program,location,module){
-    if(program?.source===undefined)return;
-    const source=program.source,tree=parser.parse(source),field=path+"/policy/"+location+"/source";
-    tree.iterate({enter(node){if(node.type.isError)invalid("Invalid Python syntax",field);}});
-    const entries=new Set();
-    for(let node=tree.topNode.firstChild;node;node=node.nextSibling){
-      const def=node.name==="DecoratedStatement"?node.getChild("FunctionDefinition"):node;
-      if(def?.name!=="FunctionDefinition")continue;
-      const token=def.getChild("VariableName");
-      const name=source.slice(token.from,token.to);
-      entries.add(name);
-      if(name!=="decide" && name!=="compute")continue;
-      const params=def.getChild("ParamList");
-      let plain=true;
-      for(let part=params.firstChild;part;part=part.nextSibling)
-        if(!["(",")",",","Comment","VariableName"].includes(part.name))plain=false;
-      if(plain && params.getChildren("VariableName").length!==(name==="decide"?3:2))
-        invalid("Python entry point has the wrong number of parameters",field);
-    }
-    if(!entries.has("decide") && (module || !entries.has("compute")))
-      invalid(module?"Framework modules require decide":"Define compute or decide",field);
-  }
-  check(policy.program,"program",false);
-  for(const [slot,module] of Object.entries(policy.modules??{}))check(module.program,"modules/"+slot+"/program",true);
+async function settlementIndex(env,generation){
+  const directory=await env.REPORTS.get("data/settlement/"+generation+".json");
+  if(!directory)throw new ResearchError("TEMPORARILY_UNAVAILABLE","Settlement index is unavailable");
+  const index=await directory.json();
+  if(index.generation_sha256!==generation)
+    throw new ResearchError("TEMPORARILY_UNAVAILABLE","Settlement index differs from its generation");
+  return index;
+}
+
+async function checkOpeningTime(env,manifest,strategy,period){
+  const {policy,schedule,execution}=strategy;
+  const time=period.observe_through.slice(11,19);
+  if(policy.kind!=="buy_notional" || execution.at!=="next_open" || time<"09:30:00" || time>="15:00:00")return;
+  const sessions=manifest.research_sessions;
+  const end=sessions.indexOf(period.observe_through.slice(0,10)),decision=end-1;
+  const start=sessions.indexOf(period.decision_from);
+  if(decision<start || sessions[decision]>period.decision_to)return;
+  const index=await settlementIndex(env,manifest.generation_sha256);
+  const due=schedule.rule==="first_session_of_month" ?
+    (decision===0?index.first_starts_month:sessions[decision-1].slice(0,7)!==sessions[decision].slice(0,7)) :
+    (decision-start)%schedule.every_sessions===0;
+  if(due && !index.opening_intervals["equity:"+policy.asset]?.some(([first,last])=>first<=end && end<=last))
+    throw new SnapshotCoverageError("The dataset does not establish when this asset first traded",
+      "/run/period/observe_through",null,"OPEN_TIME_UNVERIFIABLE");
 }
 
 async function sourceAccount(env,owner,accountRef,useScope){
@@ -63,10 +63,7 @@ async function checkHandover(env,source,period){
       original.data_ref!==source.data_ref || !Array.isArray(original.positions))throw unavailable();
   const held=original.positions.map(p=>p.instrument_id),day=source.as_of.slice(0,10);
   async function read(generation){
-    const directory=await env.REPORTS.get("data/settlement/"+generation+".json");
-    if(!directory)throw unavailable();
-    const index=await directory.json();
-    if(index.generation_sha256!==generation)throw unavailable();
+    const index=await settlementIndex(env,generation);
     const digest=index.sessions[day];
     if(!digest)throw new SnapshotCoverageError("Settlement session missing in selected data","/run/data_ref");
     const object=held.length && await env.REPORTS.get("data/settlement/marks/"+digest+".json");
@@ -134,7 +131,7 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
     }
   }
   if(policy.kind==="direct_python")rule("runtime",policy.program.runtime_ref,path+"/policy/program/runtime_ref");
-  const verify=source && await checkHandover(env,source,run.period);
+  const handover=source && await checkHandover(env,source,run.period);
   const {row:version,value:assessment}=await selectResearchData(env,run.data_ref,plan.catalog_ref,run.period,manifest=>{
     const calendar=manifest.research_sessions;
     const period=run.period,first=calendar.indexOf(period.decision_from),last=calendar.indexOf(period.decision_to);
@@ -168,7 +165,10 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
       {stage:"decision",fields:[],rule_refs:[...universes].sort()},
       {stage:"execution",fields:[execution.at.slice(5)],rule_refs:[execution.market_rules_ref,execution.cost_model_ref]},
       {stage:"valuation",fields:["close"],rule_refs:[]}],estimate:{sessions:total+warmup,max_assets:null,evidence_rows:null,evidence_bytes:null}};
-  },verify);
+  },async manifest=>{
+    if(handover)await handover(manifest);
+    await checkOpeningTime(env,manifest,plan.task.strategy,run.period);
+  });
   return {version,assessment,resolved,account:source,evidence:{level:"standard",tables:["portfolio_summary","portfolio_daily_account","terminal_holdings","execution_events"]
     .map(table=>({table,retention_days:null,renewable:false}))}};
 }

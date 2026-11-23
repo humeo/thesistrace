@@ -46,6 +46,10 @@ test("cash strategy is admitted offline through MCP and retrieved unchanged thro
   const diagnosed=(await actor.callTool({name:"validate_plan",arguments:{plan:invalid.plan,context:{mode:"historical",run:invalid.run}}})).structuredContent;
   assert.equal(diagnosed.valid,false);
   assert.equal(diagnosed.issues[0].path,"/plan/task/strategy/policy/program/source");
+  invalid.plan.task.strategy.policy.program.source="def decide(data: object):\n    return None";
+  const signature=(await actor.callTool({name:"validate_plan",arguments:{plan:invalid.plan,context:{mode:"historical",run:invalid.run}}})).structuredContent;
+  assert.equal(signature.valid,false);
+  assert.equal(signature.issues[0].path,"/plan/task/strategy/policy/program/source");
 });
 
 test("cash settlement and consecutive strategy handover on the real research node",async t=>{
@@ -88,6 +92,15 @@ test("cash settlement and consecutive strategy handover on the real research nod
   assert.equal(intraday.account_snapshot.cash,"3999.70");
   assert.deepEqual((await table(intraday.result_ref,"portfolio_daily_account",["session","net_asset_value"])).rows.map(r=>r.values),
     [{session:days[20],net_asset_value:"5000.00"}]);
+  const unobserved=structuredClone(partial);
+  unobserved.request_id="no-first-trade";
+  unobserved.plan.task.strategy.policy.asset="000002.SZ";
+  const missing=await call("validate_plan",{plan:unobserved.plan,context:{mode:"historical",run:unobserved.run}});
+  assert.equal(missing.valid,false);
+  assert.equal(missing.issues[0].code,"OPEN_TIME_UNVERIFIABLE");
+  const rejectedOpen=await post(unobserved);
+  assert.equal(rejectedOpen.status,422);
+  assert.equal((await rejectedOpen.json()).error.code,"OPEN_TIME_UNVERIFIABLE");
   const large=structuredClone(args);
   large.request_id="split-parent";large.plan.task.strategy.policy.amount="10001000.00";
   large.run.initial_state.amount="11000000.00";
@@ -119,7 +132,7 @@ test("cash settlement and consecutive strategy handover on the real research nod
   hold.request_id="hold-through-gap";
   hold.run.period.decision_to=days[23];
   hold.plan.task.strategy.policy={kind:"direct_python",universe_ref:"top3000",
-    program:{runtime_ref:"python.daily.v5",source:"def decide(data, account, state):\n    return None\n"}};
+    program:{runtime_ref:"python.daily.v5",source:"def hold(data: object, account, state):\n    return None\n\ndecide = hold\n"}};
   const held=await finish(await call("run_experiment",hold));
   assert.equal(held.account_snapshot.cash,"3999.70");
   assert.equal(held.account_snapshot.as_of,days[23]+"T15:00:00+08:00");

@@ -1422,6 +1422,27 @@ class MountedGenerationStore:
                     "basis_carried_from": prior,
                 }
 
+    def first_trade_coverage(self, generation):
+        """Index observed opening times by instrument and contiguous research-session interval."""
+        root = self._read_family_generation_root(generation)
+        if not _family_reference(root, FIRST_TRADE_FAMILY_SPEC.family_id):
+            return {}
+        spec, ref = self._family_table_reference(
+            root, FIRST_TRADE_FAMILY_SPEC.family_id, "first_trades"
+        )
+        table = self._read_table_manifest(spec, ref)
+        indices = {day: index for index, day in enumerate(root["research_sessions"])}
+        ranges = {}
+        for ordinal, item in enumerate(table["objects"]):
+            for row in self._open_partition(spec, item, ordinal):
+                index = indices[row["session"]]
+                intervals = ranges.setdefault(row["instrument_id"], [])
+                if intervals and intervals[-1][1] + 1 == index:
+                    intervals[-1][1] = index
+                else:
+                    intervals.append([index, index])
+        return ranges
+
     def position_scale_changes(self, previous, current, session, instruments):
         """Compare holdings on their last mutually verified mark at settlement."""
         if not instruments or previous == current:

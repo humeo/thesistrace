@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable
+from datetime import date
 from itertools import batched
 
 from botocore.exceptions import ClientError
@@ -14,6 +15,7 @@ from thesistrace.data.daily_basic_evidence import (
     MARKET_SOURCE_RECEIPT_DIRECTORY,
     DailyBasicCheckpoint,
 )
+from thesistrace.data.exchange_calendar import previous_exchange_session
 from thesistrace.data.generation_files import AddressedFileError, AddressedFileStore
 from thesistrace.data.generation_store import GenerationFileRef, MountedGenerationStore
 from thesistrace.publication.serialization import canonical_json_bytes
@@ -91,8 +93,12 @@ def stage_settlement_coverage(store, generation, put, check):
             put(f"data/settlement/marks/{digest}.json", raw, digest)
             staged.add(digest)
         sessions[day] = digest
-    write_json(f"data/settlement/{generation}.json", {
+    first = date.fromisoformat(next(iter(sessions)))
+    previous = previous_exchange_session(first)
+    return write_json(f"data/settlement/{generation}.json", {
         "generation_sha256": generation, "factor_family": factor_family,
+        "opening_intervals": store.first_trade_coverage(generation),
+        "first_starts_month": previous is None or previous.month != first.month,
         "sessions": sessions, "gaps_before": gaps,
     }, put, check)
 

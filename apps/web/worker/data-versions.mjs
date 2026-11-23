@@ -1,7 +1,7 @@
 import {ResearchError} from "./errors.mjs";
 
 export class SnapshotCoverageError extends ResearchError {
-  constructor(message,path,field=null) { super("INVALID_PLAN",message,path); this.field=field; }
+  constructor(message,path,field=null,code="INVALID_PLAN") { super(code,message,path); this.field=field; }
 }
 
 export function requireFamilyCoverage(manifest,family,begin,end) {

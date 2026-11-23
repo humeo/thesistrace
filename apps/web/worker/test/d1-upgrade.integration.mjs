@@ -131,4 +131,17 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
     {ref:"v1"},{ref:"v2"}]);
   assert.deepEqual(await query("SELECT result_ref FROM published_results WHERE owner_id='retained' AND published_sort_time<'2025-01-02T00:00:00.' ORDER BY published_sort_time DESC"),[{result_ref:"v1"}]);
   assert.equal((await query("SELECT name FROM d1_migrations")).length,9);
+  const settlement="0010_settlement_coverage.sql";
+  await invoke("export","DB","--output","before-settlement.sql");
+  assert.match(await readFile(path.join(dir,"before-settlement.sql"),"utf8"),/data_versions/);
+  const retained=await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref");
+  assert.ok(retained.length);
+  await install(settlement);
+  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("all_settlements_certified"));
+  assert.equal((await query("SELECT name FROM d1_migrations")).length,9);
+  await query("CREATE TABLE settlement_upgrade_0009(data_ref TEXT PRIMARY KEY,manifest_key TEXT NOT NULL,index_sha256 TEXT NOT NULL)");
+  await query("INSERT INTO settlement_upgrade_0009 SELECT data_ref,manifest_key,printf('%064x',1) FROM data_versions");
+  await apply();await apply();
+  assert.deepEqual(await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref"),retained);
+  assert.equal((await query("SELECT name FROM d1_migrations")).length,10);
 });

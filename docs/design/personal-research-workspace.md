@@ -177,3 +177,13 @@ python -m thesistrace.migrations.cloud_report_evidence --record <一行报告记
 原来收集过逐股评分的版本，需要从成功发布记录核实 `--completed-at`。旧计算节点在上传前写入的时间不能证明实验何时成功。没有逐股评分的版本可省略此参数。工具验证原报告和各表的身份、文件回执及完整性，保留已有行的顺序和文件字节，为大表添加范围索引。登记文件指向新的清单，原清单仍可用于恢复。已有报告保留原发布时间和列表顺序。经核实的完成时间专用于确定评分到期日，切换前取得的列表游标可继续使用。
 
 依次用 Wrangler 在同一份已备份 D1 执行各版本的登记文件，再应用 0009。任一原始清单没有完成登记时，迁移整体回滚。成功后检查 `d1_migrations` 的版本记录，从旧报告链接翻页，并核对 `report_evidence.expires_at` 与原实验成功时间相隔七天。再次应用相同版本不会延长保留期。遇到缺少原始文件或成功时间的记录时先核实该版本，再切换流量。
+
+### 0009 升级到 0010 的账户接手预检
+
+升级前导出完整 D1，保留私有 R2 行情对象。在 0009 暂停数据发布，用 Wrangler 的 `--json` 导出 `SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref` 到 `versions.json`。这条查询包含已经完成清单认证的历史快照。在能读取私有 R2 的计算节点运行：
+
+```sh
+python -m thesistrace.migrations.cloud_settlement_0010 --versions versions.json --output-sql settlement-0009.sql
+```
+
+工具从原始行情生成持仓收盘价、复权基准及首笔成交时间的可用性索引，逐个回读 R2 校验摘要，全部成功后输出收据 SQL。将收据 SQL 应用到备份对应的 D1，再通过 Wrangler 执行 0010 迁移。迁移会逐条核对快照和原清单路径，缺少收据则事务回滚。修复缺失的原始对象后可以重复认证及升级。原始行情与已发布报告继续使用原引用。
