@@ -6,9 +6,19 @@ export async function loadMomentumReport() {
   const schema = JSON.parse(await readFile(schemaUrl, "utf8"));
   const examples = schema["x-tools"].read_result["x-examples"].map(example => example.result);
   const original = examples.find(result => result.view === "manifest" && result.result_ref === "R1");
-  const daily = examples.find(result => result.result_ref === "R1" && result.table === "factor_daily_stats");
-  const tables = original.tables.filter(table => ["factor_summary", daily.table].includes(table.name));
-  const manifest = { ...original, tables, metrics: original.metrics.filter(metric => metric.key.id === "mean_daily_rank_ic") };
+  const dailyExample = examples.find(result => result.result_ref === "R1" && result.table === "factor_daily_stats");
+  const tables = original.tables.filter(table => ["factor_summary", dailyExample.table].includes(table.name));
+  const coverage = { ...original.coverage, valid_sessions: 1 };
+  const manifest = { ...original, tables, coverage, metrics: original.metrics.filter(metric => metric.key.id === "mean_daily_rank_ic") };
+  // Full rows of the seven-session, thirty-stock case in test_momentum_research.py.
+  // The API example above only selects three columns and shows the first two sessions.
+  const dates = ["2025-09-01", "2025-09-02", "2025-09-03", "2025-09-04", "2025-09-05", "2025-09-08", "2025-09-09"];
+  const daily = { ...dailyExample, coverage, columns: tables.find(table => table.name === dailyExample.table).columns,
+    rows: dates.map((session, index) => ({ values: {
+      session, horizon_sessions: 5, eligible: 30, scored: 30, labeled: index === 0 ? 30 : 0,
+      paired: index === 0 ? 30 : 0, rank_ic: index === 0 ? dailyExample.rows[0].values.rank_ic : null,
+      reason: index === 0 ? null : "sample_insufficient",
+    } })) };
   const summaryTable = tables.find(table => table.name === "factor_summary");
   const observations = daily.rows.map(row => row.values.rank_ic).filter(Number.isFinite);
   const value = observations.reduce((total, observation) => total + observation, 0) / observations.length;

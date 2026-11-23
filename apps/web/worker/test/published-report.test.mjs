@@ -98,6 +98,11 @@ test("an AuthKit session and an independently authorized MCP client read the sam
   const call = (client,args) => client.callTool({name:"read_result",arguments:args});
   assert.deepEqual((await call(reader,{result_ref:"R1"})).structuredContent,manifest);
   assert.deepEqual((await call(reader, {result_ref: "R1", table: defaultTable})).structuredContent, summary);
+  const dailyArgs = { result_ref: "R1", table: page.table };
+  const defaultDaily = await (await rest("/api/results/R1/tables/factor_daily_stats")).json();
+  assert.deepEqual((await call(reader, dailyArgs)).structuredContent, defaultDaily);
+  assert.deepEqual(defaultDaily.rows.map(row => row.values.horizon_sessions), Array(7).fill(5));
+  assert.equal(defaultDaily.rows[1].values.reason, "sample_insufficient");
   const select = page.columns.map(col => col.name);
   const args = {result_ref:"R1",table:page.table,select};
   const fromMcp = (await call(reader,args)).structuredContent;

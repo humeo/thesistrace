@@ -62,7 +62,14 @@ export async function readResult(env, actor, query) {
   if (page.next_cursor || page.rows.length > (query.limit ?? 20)) {
     throw new ResearchError("TEMPORARILY_UNAVAILABLE", "A paginated result index is required for this table");
   }
+  const rows = page.rows.map(row => {
+    const values = {};
+    for (const name of selected) {
+      if (!Object.hasOwn(row.values, name)) throw new ResearchError("TEMPORARILY_UNAVAILABLE", "A published column is missing");
+      values[name] = row.values[name];
+    }
+    return { ...row, values };
+  });
   return { view: "rows", result_ref: record.result_ref, table: table.name, columns,
-    coverage: manifest.coverage, rows: page.rows.map(row => ({ ...row, values: Object.fromEntries(selected.map(name => [name, row.values[name]])) })),
-    next_cursor: null };
+    coverage: manifest.coverage, rows, next_cursor: null };
 }

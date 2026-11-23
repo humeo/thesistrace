@@ -8,7 +8,9 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { exchangeAuthorization, startAuthorization } from "@modelcontextprotocol/sdk/client/auth.js";
 import { getPlatformProxy } from "wrangler";
 import app from "../worker/index.mjs";
-import { createDelegateVerifier } from "../worker/identity.mjs";
+import { createBrowserAuth, createDelegateVerifier } from "../worker/identity.mjs";
+import { Hono } from "hono";
+import { createHash } from "node:crypto";
 import { loadMomentumReport, publishMomentumFixture } from "../worker/test/momentum-fixture.mjs";
 import { bootstrap } from "../worker/reports.mjs";
 
@@ -37,11 +39,14 @@ const ref = fixture.manifest.result_ref;
 const experimentId = fixture.manifest.owner.experiment_id;
 const rankIC = fixture.daily.rows[0].values.rank_ic;
 let preparedFor;
+let researcherTag;
+const pseudonym = value => createHash("sha256").update(value).digest("hex").slice(0,16);
 async function seedFor(subject) {
   if (preparedFor === subject) return;
   if (preparedFor) throw Error("Restart with an empty acceptance database for a different researcher");
   const user = await bootstrap(env,subject);
   await publishMomentumFixture(env,user.researcher_id,fixture);
+  researcherTag = pseudonym(user.researcher_id);
   preparedFor = subject;
 }
 let pending;
@@ -63,10 +68,35 @@ async function verifyReader(code, state) {
     const report = (await read({})).structuredContent;
     const rows = (await read({table:"factor_daily_stats",select:["rank_ic"]})).structuredContent;
     assert.equal(report.owner.experiment_id,experimentId);
+    assert.equal(report.result_ref,ref);
+    assert.equal(rows.result_ref,report.result_ref);
     assert.equal(rows.rows[0].values.rank_ic,rankIC);
-    console.info(JSON.stringify({oauth:"verified",client_id:clientId,scopes:[...actor.scopes],result_ref:ref,experiment_id:experimentId,rank_ic:rankIC}));
+    console.info(JSON.stringify({via:"mcp",client_id:clientId,scopes:[...actor.scopes],researcher:researcherTag,
+      result_ref:report.result_ref,experiment_id:report.owner.experiment_id,rank_ic:rows.rows[0].values.rank_ic}));
   } finally { await client.close(); }
 }
+const webAuth = createBrowserAuth(env);
+const browserEvidence = new Hono();
+const verifiedSessions = new Set();
+browserEvidence.get("/api/results/:ref/tables/factor_summary", async c => {
+  const response = await gateway(c.req.raw);
+  if (!response.ok) return response;
+  const { auth } = await webAuth.withAuth(c);
+  assert.equal(auth.user.id,preparedFor);
+  const currentAccount = await bootstrap(env,auth.user.id);
+  const currentResearcherTag = pseudonym(currentAccount.researcher_id);
+  assert.equal(currentResearcherTag,researcherTag);
+  const report = await (await gateway(new URL("/api/results/" + ref, origin), { headers: c.req.raw.headers })).json();
+  const summary = await response.clone().json();
+  assert.equal(report.owner.experiment_id,experimentId);
+  assert.equal(summary.result_ref,report.result_ref);
+  assert.equal(summary.rows[0].values.value,rankIC);
+  verifiedSessions.add(pseudonym(auth.sessionId));
+  console.info(JSON.stringify({via:"web",researcher:currentResearcherTag,result_ref:report.result_ref,
+    experiment_id:report.owner.experiment_id,rank_ic:summary.rows[0].values.value,distinct_logins:verifiedSessions.size}));
+  return response;
+});
+browserEvidence.all("*", c => gateway(c.req.raw));
 const staticTypes = {js:"application/javascript",css:"text/css",html:"text/html",svg:"image/svg+xml",woff2:"font/woff2"};
 const server = createServer(async (req,res) => {
   try {
@@ -89,7 +119,8 @@ const server = createServer(async (req,res) => {
       const body = await readFile(new URL("dist/"+path,folder));
       res.writeHead(200,{"Content-Type":staticTypes[path.split(".").at(-1)]??"application/octet-stream"}).end(body);return;
     }
-    const response = await gateway(url,{method:req.method,headers:req.headers,...(!["GET","HEAD"].includes(req.method) && {body:req,duplex:"half"})});
+    const request = new Request(url,{method:req.method,headers:req.headers,...(!["GET","HEAD"].includes(req.method) && {body:req,duplex:"half"})});
+    const response = await browserEvidence.fetch(request,env);
     const headers = Object.fromEntries(response.headers);
     if (response.headers.has("set-cookie")) headers["set-cookie"]=response.headers.getSetCookie();
     res.writeHead(response.status,headers).end(Buffer.from(await response.arrayBuffer()));
