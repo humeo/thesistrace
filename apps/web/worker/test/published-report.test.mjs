@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { sessionEncryption } from "@workos/authkit-session";
 import { loadMomentumReport, publishMomentumFixture } from "./momentum-fixture.mjs";
 import { workspaceClient } from "./workspace-client.mjs";
+import {seedReaderBoundaries,verifyReaderBoundaries} from "./reader-qualification.mjs";
 
 test("an AuthKit session and an independently authorized MCP client read the same published version", async t => {
   const { env, origin, rest, subject, account, clientFor, signed, sessionIssuer, revoke } = await workspaceClient(t);
@@ -42,6 +43,8 @@ test("an AuthKit session and an independently authorized MCP client read the sam
   const fromRest = await (await rest("/api/results/R1/tables/factor_daily_stats?" + params)).json();
   assert.deepEqual(fromMcp,fromRest);
   assert.deepEqual(fromMcp.rows,page.rows);
+  await seedReaderBoundaries(env,account.researcher_id);
+  await verifyReaderBoundaries(reader,env.DB);
   assert.equal((await call(await clientFor("user_other","research:read"),{result_ref:"R1"})).structuredContent.error.code,"NOT_FOUND");
   assert.equal((await call(await clientFor(subject,"tracking:read"),{result_ref:"R1"})).structuredContent.error.code,"FORBIDDEN");
   await assert.rejects(() => clientFor(subject,"research:read","https://other.example/mcp"));

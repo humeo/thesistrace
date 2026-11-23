@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { loadMomentumReport, publishMomentumFixture } from "../worker/test/momentum-fixture.mjs";
 import { bootstrap } from "../worker/reports.mjs";
 import { applyMigrations } from "../worker/test/apply-migrations.mjs";
+import {seedReaderBoundaries,verifyReaderBoundaries} from "../worker/test/reader-qualification.mjs";
 
 const origin = "http://localhost:8976";
 const resource = new URL("/mcp", origin);
@@ -46,6 +47,7 @@ async function seedFor(subject) {
   if (preparedFor) throw Error("Restart with an empty acceptance database for a different researcher");
   const user = await bootstrap(env,subject);
   await publishMomentumFixture(env,user.researcher_id,fixture);
+  await seedReaderBoundaries(env,user.researcher_id);
   researcherTag = pseudonym(user.researcher_id);
   preparedFor = subject;
 }
@@ -71,8 +73,9 @@ async function verifyReader(code, state) {
     assert.equal(report.result_ref,ref);
     assert.equal(rows.result_ref,report.result_ref);
     assert.equal(rows.rows[0].values.rank_ic,rankIC);
+    const checks=await verifyReaderBoundaries(client,env.DB);
     console.info(JSON.stringify({via:"mcp",client_id:clientId,scopes:[...actor.scopes],researcher:researcherTag,
-      result_ref:report.result_ref,experiment_id:report.owner.experiment_id,rank_ic:rows.rows[0].values.rank_ic}));
+      result_ref:report.result_ref,experiment_id:report.owner.experiment_id,rank_ic:rows.rows[0].values.rank_ic,checks}));
   } finally { await client.close(); }
 }
 const webAuth = createBrowserAuth(env);
