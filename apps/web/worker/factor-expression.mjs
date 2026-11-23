@@ -39,7 +39,7 @@ export function signalRequirements(source, manifest) {
   const tree = parser.parse(source);
   tree.iterate({ enter(node) { if (node.type.isError) reject("Invalid signal syntax"); } });
   const [statement, extra] = children(tree.topNode);
-  if (extra || statement?.name !== "ExpressionStatement") reject("Expected one expression");
+  if (extra || statement?.name !== "ExpressionStatement" || children(statement).length !== 1) reject("Expected one expression");
   const families = new Set(["equity.eod_price"]);
   const limits = manifest.limits;
   let totalNodes = 0;
@@ -79,8 +79,11 @@ export function signalRequirements(source, manifest) {
       if (!args.every(arg => (logical ? boolean : numeric).has(arg.type))) reject("Invalid binary operands");
       return { type: promoted(args.map(a => a.type), logical || comparison.has(op)), lookback: Math.max(...args.map(a => a.lookback)) };
     }
-    if (node.name !== "CallExpression" || items.length !== 2 || items[0].name !== "VariableName") reject("Unsupported signal expression");
-    const name = text(items[0]);
+    if (node.name !== "CallExpression" || items.length !== 2) reject("Unsupported signal expression");
+    let callee = items[0];
+    while (callee.name === "ParenthesizedExpression") callee = children(callee)[1];
+    if (callee.name !== "VariableName") reject("Expected a named signal operator");
+    const name = text(callee);
     if (!Object.hasOwn(manifest.operators, name)) reject("Unknown signal operator: " + name);
     const op = manifest.operators[name];
     const argumentsList = children(items[1]).filter(n => !["(", ")", ","].includes(n.name));

@@ -38,6 +38,7 @@ if __name__ == "__main__":
         "pct_change(close,20)", "pct_change(close,0x14)", "pct_change(close,020)",
         "close + 1_000", "close + 1__0", "close + 2.", "close + 2.e-3",
         "close + .5", "close + 0x_FF", "close + 01", " pct_change(close,20)",
+        "close,", "close, close", "(pct_change)(close,20)",
     )
     parity = {source: alpha_language.diagnose(source).valid for source in sources}
     (output / "formula-parity.json").write_text(json.dumps(parity))
