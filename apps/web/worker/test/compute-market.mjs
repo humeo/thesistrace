@@ -33,7 +33,7 @@ export async function prepareComputeMarket(t,env,{benchmark=false,rotation=false
   await env.DB.prepare("INSERT INTO data_versions(data_ref,catalog_ref,manifest_key,published_at) VALUES(?,?,?,?)")
     .bind(manifest.data_ref,manifest.catalog_ref,"data/versions/"+manifest.data_ref+".json",new Date().toISOString()).run();
   const revised=revision?JSON.parse(await readFile(path.join(tmp,"revision.json"),"utf8")).data_ref:null;
-  return {input,manifest,formulas,token,revised,pollFrom:origin=>researchPoll(origin,vars,tmp,token)};
+  return {input,manifest,formulas,token,revised,pollFrom:(origin,nodeToken=token)=>researchPoll(origin,vars,tmp,nodeToken)};
 }
 
 function researchPoll(origin,vars,tmp,token){

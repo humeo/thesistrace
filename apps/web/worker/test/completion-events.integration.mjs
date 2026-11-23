@@ -6,7 +6,7 @@ import app from "../index.mjs";
 import {deliverDue} from "../completion-events.mjs";
 import {personalWorkspaceClient} from "./personal-workspace-client.mjs";
 import {publishRunFixture} from "./admission-fixture.mjs";
-import {loadMomentumReport} from "./momentum-fixture.mjs";
+import {stageMomentumAttempt} from "./momentum-fixture.mjs";
 
 test("a Pi research tool returns its receipt immediately and admits each terminal event to its originating conversation once",async t=>{
   const {env,rest,restFor,subject,clientFor,runtime,account}=await personalWorkspaceClient(t);
@@ -72,20 +72,7 @@ test("a Pi research tool returns its receipt immediately and admits each termina
   const watch=process.env.THESISTRACE_TEST_DESKTOP==="1" ?
     await (await import("./workspace-desktop.mjs")).watchCompletionDesktop(t,browser,project.id,origin.split("/").at(-1),id,input) : null;
   assert.equal((await api(rest,"/api/experiments/"+id)).state,"running");
-  const fixture=await loadMomentumReport();
-  const resultRef="result_"+claim.lease_id;
-  Object.assign(fixture.manifest,{result_ref:resultRef,owner:{kind:"experiment",experiment_id:id},
-    plan_ref:claim.frozen.plan_ref,data_ref:claim.frozen.run.data_ref});
-  const files={},table_files={};
-  for(const page of [fixture.summary,fixture.daily]) {
-    page.result_ref=resultRef;
-    page.owner=fixture.manifest.owner;
-    const key=claim.publish_prefix+page.table+".json";
-    const stored=await env.REPORTS.put(key,JSON.stringify(page));
-    files[page.table]={bytes:stored.size,etag:stored.etag};
-    table_files[page.table]=key;
-  }
-  await env.REPORTS.put(claim.publish_prefix+"manifest.json",JSON.stringify({manifest:fixture.manifest,files,table_files}));
+  const resultRef=await stageMomentumAttempt(env.REPORTS,claim);
   await scripts([{text:"实验已经完成，可以打开报告。"}]);
   const objects=env.WORKSPACES;
   let deliveries=0;

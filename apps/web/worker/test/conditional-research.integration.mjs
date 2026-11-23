@@ -7,7 +7,7 @@ import {deliverDue} from "../completion-events.mjs";
 import {personalWorkspaceClient} from "./personal-workspace-client.mjs";
 import {prepareComputeMarket} from "./compute-market.mjs";
 import {nodeBridge} from "./cloud-node-bridge.mjs";
-import {loadMomentumReport} from "./momentum-fixture.mjs";
+import {stageMomentumAttempt} from "./momentum-fixture.mjs";
 
 async function until(check,label){
   const deadline=Date.now()+20000;
@@ -19,19 +19,7 @@ async function publishZero(env,token,id){
   const machine=path=>app.fetch(new Request("https://product.example/internal/compute/"+path,{method:"POST",headers:{Authorization:"Bearer "+token}}),env);
   const lease=await (await machine("claim")).json();
   assert.equal(lease.experiment_id,id);
-  const report=await loadMomentumReport(),ref="result_"+lease.lease_id,owner={kind:"experiment",experiment_id:id};
-  Object.assign(report.manifest,{result_ref:ref,owner,plan_ref:lease.frozen.plan_ref,data_ref:lease.frozen.run.data_ref});
-  report.summary.rows[0].values.value=0;
-  report.daily.rows[0].values.rank_ic=0;
-  const files={},table_files={};
-  for(const page of [report.summary,report.daily]){
-    Object.assign(page,{result_ref:ref,owner});
-    const key=lease.publish_prefix+page.table+".json";
-    const object=await env.REPORTS.put(key,JSON.stringify(page));
-    files[page.table]={etag:object.etag,bytes:object.size};
-    table_files[page.table]=key;
-  }
-  await env.REPORTS.put(lease.publish_prefix+"manifest.json",JSON.stringify({manifest:report.manifest,files,table_files}));
+  await stageMomentumAttempt(env.REPORTS,lease,{rankIC:0});
   const reply=await machine("experiments/"+id+"/leases/"+lease.lease_id+"/publish");
   assert.equal(reply.status,200,await reply.text());
 }

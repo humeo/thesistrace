@@ -21,6 +21,7 @@ function standalone(root) {
   return { ...root, $defs: definitions };
 }
 
+export const reportTableContracts=contract["x-table-contracts"];
 const provider = new CfWorkerJsonSchemaValidator();
 export function matchesSchema(schema,value) {
   return provider.getValidator(schema)(value).valid;

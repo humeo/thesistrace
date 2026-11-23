@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import app from "../index.mjs";
 
 // Expose the test's private R2 and Gateway on loopback to the unmodified Contabo clients.
-export async function nodeBridge(t, env, {corrupt, observe} = {}) {
+export async function nodeBridge(t, env, {corrupt, observe, beforeGateway} = {}) {
   const server = createServer(async (req,res) => {
     try {
       const url = new URL(req.url, "http://localhost");
@@ -35,6 +35,7 @@ export async function nodeBridge(t, env, {corrupt, observe} = {}) {
       for await(const chunk of req) chunks.push(chunk);
       const request=new Request("https://product.example"+url.pathname,{method:req.method,headers:req.headers,
         body:chunks.length ? Buffer.concat(chunks) : undefined});
+      if(beforeGateway)await beforeGateway(url.pathname);
       const response=await app.fetch(request,env);
       if(observe) await observe(url.pathname,response.clone());
       res.writeHead(response.status,Object.fromEntries(response.headers)).end(Buffer.from(await response.arrayBuffer()));

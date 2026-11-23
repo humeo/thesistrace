@@ -1,5 +1,5 @@
 import { ResearchError } from "./errors.mjs";
-import { validateResponse } from "./contract.mjs";
+import { reportTableContracts,validateResponse } from "./contract.mjs";
 import { notifyExperiment } from "./completion-events.mjs";
 import {mountDatasetCompute} from "./dataset-publication.mjs";
 import {sha256} from "./sha256.mjs";
@@ -16,7 +16,7 @@ const failureMessages = new Map([
 ]);
 const leaseSeconds = 120;
 const leaseConflict = () => new ResearchError("STATE_CONFLICT", "This node does not hold the current experiment lease");
-const missingFile = () => new ResearchError("TEMPORARILY_UNAVAILABLE", "Attempt files are incomplete or inconsistent");
+const missingFile = (message="Attempt files are incomplete or inconsistent") => new ResearchError("TEMPORARILY_UNAVAILABLE",message);
 
 async function machineIdentity(c, next) {
   const token = /^Bearer ([A-Za-z0-9._~-]{32,256})$/.exec(c.req.header("Authorization") ?? "")?.[1];
@@ -49,7 +49,7 @@ async function publish(c) {
   const [id, lease, node] = leaseArgs(c);
   const ref = "result_" + lease;
   const previous = () => db.prepare("SELECT 1 FROM experiments WHERE experiment_id=? AND lease_id=? AND lease_node=? AND state='succeeded' AND result_ref=?").bind(id,lease,node,ref).first();
-  const row = await db.prepare("SELECT researcher_id,name,plan_ref,data_ref,kind FROM experiments WHERE " + currentLease)
+  const row = await db.prepare("SELECT researcher_id,name,plan_ref,data_ref,kind,json_extract(frozen_json,'$.evidence_policy.tables') AS required_tables FROM experiments WHERE " + currentLease)
     .bind(id,lease,node).first();
   if (!row) {
     if (await previous()) return c.json({ result_ref: ref });
@@ -59,15 +59,28 @@ async function publish(c) {
   const key = prefix + "manifest.json";
   const file = await c.env.REPORTS.get(key);
   if (!file) throw missingFile();
-  const { manifest, table_files, files, account_file } = await file.json();
+  const { manifest, table_files, files, account_file } = await file.json().catch(()=>null)??{};
   if (!manifest || !table_files || !files || manifest.view !== "manifest" || manifest.result_ref !== ref ||
       manifest.owner?.kind !== "experiment" || manifest.owner.experiment_id !== id || manifest.plan_ref !== row.plan_ref ||
-      manifest.data_ref !== row.data_ref || manifest.kind !== row.kind || !validateResponse("read_result",manifest)) throw missingFile();
+      manifest.data_ref !== row.data_ref || manifest.kind !== row.kind || !validateResponse("read_result",manifest)) throw missingFile("The report manifest does not match the experiment");
+  const needed=new Set(JSON.parse(row.required_tables).map(t=>t.table));
+  const available=new Set();
+  const declared=new Set();
+  for(const table of manifest.tables){
+    const name=table.name;
+    const expected=needed.has(name)?"available":name==="factor_samples" && row.kind==="factor_evaluation"?"not_recorded":null;
+    if(!expected || table.availability!==expected || declared.has(name) || reportTableContracts[name]?.kind!==table.kind)throw missingFile("A declared table conflicts with the frozen evidence policy");
+    declared.add(name);
+    if(expected==="available")available.add(name);
+  }
+  if([...needed].some(name=>!available.has(name)) ||
+    [table_files,files].some(map=>Array.isArray(map) || Object.keys(map).length!==available.size || Object.keys(map).some(name=>!available.has(name))))
+    throw missingFile("The report does not index exactly the required tables");
   if(row.kind==="strategy_backtest"){
     if(account_file?.key!==prefix+"account.json" || manifest.account_snapshot?.account_ref!=="account."+ref)throw missingFile();
     const stored=await c.env.REPORTS.head(account_file.key);
     if(!stored || stored.etag!==account_file.etag || stored.size!==account_file.bytes)throw missingFile();
-  }
+  }else if(account_file || manifest.account_snapshot)throw missingFile("Unexpected account on a factor report");
   for (const table of manifest.tables) {
     if(table.kind==="evidence" && (table.evidence_ref!==table.name+"."+ref || !["not_recorded","available"].includes(table.availability)))
       throw missingFile();
@@ -79,30 +92,32 @@ async function publish(c) {
     if(files[table.name].row_index)await verifyRowIndex(c.env.REPORTS,tableKey,files[table.name].row_index);
   }
   const summaryName = row.kind === "factor_evaluation" ? "factor_summary" : "portfolio_summary";
-  const summary = await c.env.REPORTS.get(table_files[summaryName]);
-  if (!summary) throw missingFile();
-  const page = await summary.json();
-  if (page.table !== summaryName || page.result_ref !== ref || !Array.isArray(page.rows)) throw missingFile();
+  const meta=files[summaryName];
+  const summary = await c.env.REPORTS.get(table_files[summaryName],{onlyIf:{etagMatches:meta.etag}});
+  if (!summary || summary.etag!==meta.etag || summary.size!==meta.bytes || typeof summary.json!=="function") throw missingFile("The submitted summary differs from the verified object");
+  const page = await summary.json().catch(()=>null);
+  if (page?.table !== summaryName || page.result_ref !== ref || !Array.isArray(page.rows)) throw missingFile("The summary has an invalid report identity");
   const metrics = page.rows.map(row => row.values).filter(v => v.reason !== "grouped_result").map(v => ({
     key: { id: v.metric_id, version: v.metric_version, period: { from: v.period_from, to: v.period_to },
       ...(v.horizon_sessions !== undefined && { horizon_sessions: v.horizon_sessions }) },
     unit: v.unit, value: v.value, reason: v.reason,
   }));
-  // Only the INSERT can cross the lease deadline. The second statement follows
-  // that exact insertion within D1's transaction, even at a clock boundary.
+  // The first statement decides ownership at commit time. Index files only while this
+  // same attempt is still running, then change its state and enqueue the terminal event.
   const [insert] = await db.batch([
     db.prepare(`INSERT INTO published_results(result_ref,researcher_id,owner_kind,owner_id,name,published_at,manifest_key)
       SELECT ?,researcher_id,'experiment',experiment_id,name,strftime('%Y-%m-%dT%H:%M:%fZ','now'),? FROM experiments WHERE ` + currentLease)
       .bind(ref,key,id,lease,node),
+    ...manifest.tables.filter(t=>t.kind==="evidence").map(t=>db.prepare(`INSERT INTO report_evidence
+      (evidence_ref,result_ref,table_name,availability,expires_at,object_key)
+      SELECT ?,r.result_ref,?,?,CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ',r.published_at,'+7 days') END,?
+      FROM published_results r JOIN experiments e ON e.experiment_id=r.owner_id
+      WHERE r.result_ref=? AND e.experiment_id=? AND e.lease_id=? AND e.lease_node=? AND e.state='running'`)
+      .bind(t.evidence_ref,t.name,t.availability,Number(t.name==="factor_samples" && t.availability==="available"),
+        t.availability==="available"?table_files[t.name]:null,ref,id,lease,node)),
     db.prepare(`UPDATE experiments SET state='succeeded',result_ref=?,metrics_json=?,completed_sessions=total_sessions
       WHERE experiment_id=? AND lease_id=? AND lease_node=? AND state='running' AND EXISTS
       (SELECT 1 FROM published_results WHERE result_ref=? AND owner_id=?)`).bind(ref,JSON.stringify(metrics),id,lease,node,ref,id),
-    ...manifest.tables.filter(t=>t.kind==="evidence").map(t=>db.prepare(`INSERT INTO report_evidence
-      (evidence_ref,result_ref,table_name,availability,expires_at,object_key)
-      SELECT ?,result_ref,?,?,CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ',published_at,'+7 days') END,?
-      FROM published_results WHERE result_ref=? AND owner_id=? ON CONFLICT(evidence_ref) DO NOTHING`)
-      .bind(t.evidence_ref,t.name,t.availability,Number(t.name==="factor_samples" && t.availability==="available"),
-        t.availability==="available"?table_files[t.name]:null,ref,id)),
   ]);
   if (!insert.meta.changes && !(await previous())) throw leaseConflict();
   await notifyExperiment(c.env,id);
