@@ -43,7 +43,7 @@ export function mountLogin(app, service) {
       const value = c.req.query(key);
       if (value && /^[a-zA-Z0-9][a-zA-Z0-9._~-]{0,127}$/.test(value)) params.set(key,value);
     }
-    const returnPathname = (workspace ? "/workspace" : "/research") + (params.size ? "?" + params : "");
+    const returnPathname = c.req.query("page")==="data" ? "/data" : (workspace ? "/workspace" : "/research") + (params.size ? "?" + params : "");
     const result = await service(c.env).createSignIn(undefined, { returnPathname });
     applyAuthHeaders(c, result.headers);
     return c.redirect(result.url);

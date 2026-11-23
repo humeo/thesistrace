@@ -10,7 +10,7 @@ from test_research_plans import momentum
 
 from thesistrace.alpha_language import alpha_language
 from thesistrace.data.generation_store import MountedGenerationStore
-from thesistrace.research_authoring.edge_catalog import admission_manifest
+from thesistrace.research_authoring.edge_catalog import admission_manifest, catalog_document
 
 if __name__ == "__main__":
     output = Path(sys.argv[1])
@@ -26,6 +26,7 @@ if __name__ == "__main__":
     version = "data_" + generation.manifest_sha256
     admission = admission_manifest(version, store.open_admission(generation.manifest_sha256))
     (output / "admission.json").write_text(json.dumps(admission))
+    (output / "catalog.json").write_text(json.dumps(catalog_document()))
     request = momentum(admission["catalog_ref"], version, admission["research_sessions"])
     request["plan"]["task"]["metrics"] = ["mean_daily_rank_ic"]
     command = {

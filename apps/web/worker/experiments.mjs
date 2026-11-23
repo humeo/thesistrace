@@ -1,13 +1,13 @@
-import { validateInput } from "./contract.mjs";
+import { validDraftFields, validateInput } from "./contract.mjs";
 import { ResearchError } from "./errors.mjs";
-import { contentHash, experimentIntent } from "./experiment-intent.mjs";
+import { contentHash, experimentIntent, normalizeResearch } from "./experiment-intent.mjs";
 import { admitExperiment, experimentDetail, previousReceipt } from "./experiment-store.mjs";
 import { signalRequirements } from "./factor-expression.mjs";
 import { bootstrap } from "./reports.mjs";
 import { notifyExperiment } from "./completion-events.mjs";
-import { selectResearchData, SnapshotCoverageError } from "./data-versions.mjs";
+import { catalogVersion,selectResearchData, SnapshotCoverageError } from "./data-versions.mjs";
 
-function requireScopes(actor, scopes) {
+export function requireScopes(actor, scopes) {
   for (const scope of scopes) {
     if (!actor.owner && !actor.scopes.has(scope)) throw new ResearchError("FORBIDDEN", "Operation requires " + scope);
   }
@@ -66,17 +66,80 @@ function validateFactor(task, run, manifest, definition) {
   if (period.decision_to < period.decision_from) invalid("Decision dates must be ordered","/run/period");
   if (first < 0 || last < 0) throw new SnapshotCoverageError("Expected trading sessions in this data version","/run/period");
   if (period.observe_through !== period.decision_to + "T15:00:00+08:00") invalid("Factor observation ends at the final decision close", "/run/period/observe_through");
-  const { lookback, families, industryWarmup } = signalRequirements(definition.expression, manifest);
+  const { lookback, families, fields, industryWarmup } = signalRequirements(definition.expression, manifest);
   if (first < lookback) throw new SnapshotCoverageError("Insufficient warmup sessions","/run/period/decision_from");
   if (definition.neutralization === "industry") families.add("equity.industry_membership");
+  if (families.has("equity.industry_membership")) fields.add("industry_membership");
   for (const family of families) {
     const from = family === "equity.industry_membership" && !industryWarmup ? first : first - lookback;
     const coverage = manifest.family_coverage[family];
-    if (!coverage || coverage.start > manifest.research_sessions[from] || coverage.end < period.decision_to) {
+    const neededFrom=manifest.research_sessions[from];
+    const observation=manifest.field_coverage?.[family];
+    const gap=observation?.known_gaps.some(range=>range.from<=period.decision_to && range.to>=neededFrom);
+    if (!coverage || coverage.start > neededFrom || coverage.end < period.decision_to || gap ||
+        (observation && (!observation.published_through || observation.published_through<period.decision_to))) {
       throw new SnapshotCoverageError("Required data family does not cover the study period: " + family, "/run/data_ref");
     }
   }
-  return last - first + 1;
+  const total=last-first+1;
+  const maturityIndex=last+task.label.entry_offset_sessions+Math.max(...task.label.holding_sessions);
+  const maturity=manifest.research_sessions[maturityIndex] ?? manifest.calendar_tail?.[maturityIndex-manifest.research_sessions.length];
+  return {total,warmup_sessions:lookback,last_label_matures_at:maturity ? maturity+"T09:30:00+08:00" : null,
+    dependencies:[{stage:"signal",fields:[...fields].sort(),rule_refs:[definition.universe_ref]},
+      {stage:"label",fields:[task.label.price],rule_refs:[]}],
+    estimate:{sessions:total+lookback,max_assets:null,evidence_rows:null,evidence_bytes:null}};
+}
+
+async function compileHistorical(env,owner,input,run,useScope) {
+  const plan = await resolvePlan(env.DB, owner, input, useScope);
+  const task = plan.task;
+  if (task.kind !== "factor_evaluation") invalid("A strategy requires portfolio admission", "/plan/task/kind");
+  normalizeResearch(plan,run);
+  const subject = await resolveSignal(env.DB, owner, plan.catalog_ref, task.signal, useScope);
+  const {row:version,value:assessment}=await selectResearchData(env,run.data_ref,plan.catalog_ref,
+    manifest=>validateFactor(task,run,manifest,subject.definition));
+  run.data_ref=version.data_ref;
+  task.signal = { signal_ref: subject.signal_ref };
+  const resolved = { subject };
+  const compileHash = await contentHash({ plan, context: { mode: "historical", run }, resolved_signals: resolved });
+  const {total,...facts}=assessment;
+  return {preview:{valid:true,scope:"complete",issues:[],compile_hash:compileHash,...facts},
+    frozen:{plan,run,resolved_signals:resolved,signals:{subject:subject.signal_ref},compile_hash:compileHash,
+      plan_ref:"plan_"+await contentHash(plan),data_manifest_key:version.manifest_key,
+      evidence_policy:factorEvidence(task,run.evidence_level),total_sessions:total}};
+}
+
+export async function validatePlan(env,actor,raw) {
+  requireScopes(actor,["research:read"]);
+  const {plan,context}=structuredClone(validateInput("validate_plan",raw));
+  const owner=await env.DB.prepare("SELECT id FROM researchers WHERE workos_subject=?").bind(actor.subject).first("id");
+  const useScope=scope=>requireScopes(actor,[scope]);
+  try {
+    if (context.mode==="draft") {
+      const {manifest}=await catalogVersion(env,context.data_ref,context.catalog_ref ?? plan.catalog_ref);
+      if (plan.catalog_ref && plan.catalog_ref!==manifest.catalog_ref) invalid("Catalog differs from draft context","/plan/catalog_ref");
+      if (plan.language_version!==undefined && plan.language_version!==1) invalid("Unsupported research language","/plan/language_version");
+      const task=plan.task ?? {};
+      const strategy=task.kind==="strategy_backtest" || (!task.kind && !!task.strategy);
+      if (!validDraftFields(strategy ? "StrategyTask" : "FactorTask",task)) invalid("Invalid draft task fields","/plan/task");
+      const policy=task.strategy?.policy;
+      const signals=[task.signal,policy?.score,...Object.values(policy?.signals ?? {})].filter(Boolean);
+      for (const input of signals) {
+        const {definition}=await resolveSignal(env.DB,owner,manifest.catalog_ref,input,useScope);
+        if (definition.expression) signalRequirements(definition.expression,manifest);
+        if (definition.universe_ref && !manifest.universes.includes(definition.universe_ref)) invalid("Unknown stock universe","/plan/task");
+      }
+      if (task.metrics?.some(metric=>!manifest.metrics.includes(metric))) invalid("Unknown factor metric","/plan/task/metrics");
+      return {valid:true,scope:"draft",issues:[]};
+    }
+    if (context.mode!=="historical") invalid("This evaluation requires a historical context","/context/mode");
+    return (await compileHistorical(env,owner,plan,context.run,useScope)).preview;
+  } catch(error) {
+    const issue=error.body?.error;
+    if (issue?.code!=="INVALID_PLAN") throw error;
+    return {valid:false,issues:[{code:issue.code,message:issue.message,
+      path:issue.path.startsWith("/run/") ? "/context"+issue.path : issue.path}]};
+  }
 }
 
 export async function submitExperiment(env, actor, raw) {
@@ -89,23 +152,11 @@ export async function submitExperiment(env, actor, raw) {
   const scopes = new Set();
   function useScope(scope) { authorize([scope]); scopes.add(scope); }
   await resolveOrigin(env.DB, owner, command.derived_from, useScope);
-  const plan = await resolvePlan(env.DB, owner, command.plan, useScope);
-  const task = plan.task;
-  const run = command.run;
-  if (task.kind !== "factor_evaluation") invalid("A strategy requires portfolio admission", "/plan/task/kind");
-  const subject = await resolveSignal(env.DB, owner, plan.catalog_ref, task.signal, useScope);
-  const {row:version,value:total}=await selectResearchData(env,run.data_ref,plan.catalog_ref,
-    manifest=>validateFactor(task,run,manifest,subject.definition));
-  run.data_ref=version.data_ref;
-  task.signal = { signal_ref: subject.signal_ref };
-  const resolved = { subject };
-  const compileHash = await contentHash({ plan, context: { mode: "historical", run }, resolved_signals: resolved });
-  if (command.expected_compile_hash && command.expected_compile_hash !== compileHash) {
+  const {frozen}=await compileHistorical(env,owner,command.plan,command.run,useScope);
+  if (command.expected_compile_hash && command.expected_compile_hash !== frozen.compile_hash) {
     throw new ResearchError("COMPILE_HASH_MISMATCH", "Plan differs from preview", "/expected_compile_hash");
   }
-  const frozen = { plan, run, resolved_signals: resolved, signals: { subject: subject.signal_ref }, compile_hash: compileHash,
-    plan_ref: "plan_" + await contentHash(plan), source_scopes: [...scopes], data_manifest_key: version.manifest_key,
-    evidence_policy: factorEvidence(task, run.evidence_level), total_sessions: total };
+  frozen.source_scopes=[...scopes];
   return admitExperiment(env.DB, owner, command, hash, frozen, authorize,actor.source === "chat");
 }
 

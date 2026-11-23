@@ -7,8 +7,9 @@ import { toolContract } from "./contract.mjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ResearchError } from "./errors.mjs";
-import { cancelExperiment, getExperiment, submitExperiment } from "./experiments.mjs";
+import { cancelExperiment, getExperiment, submitExperiment, validatePlan } from "./experiments.mjs";
 import { readResult } from "./reports.mjs";
+import {lookupCatalog} from "./catalog.mjs";
 
 const id = z.string().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._~-]*$/);
 const resultFields = { result_ref: id, table: id.optional(), select: z.array(id).min(1).max(128).optional(),
@@ -30,7 +31,9 @@ export function researchToolDescriptor(name) {
 export function researchServer(env,actor) {
   const server = new Server({ name: "thesistrace-research", version: "1.0.0" }, { capabilities: { tools: {} } });
   const commands = new Map([
+    ["lookup_catalog",{scopes:["research:read"],execute:lookupCatalog}],
     ["get_experiment", { scopes: ["research:read"], execute: getExperiment }],
+    ["validate_plan", { scopes: ["research:read"], execute: validatePlan }],
     ["run_experiment", { scopes: ["research:execute"], execute: submitExperiment }],
     ["cancel_experiment", { scopes: ["research:cancel"], execute: cancelExperiment }],
     ["read_result", { scopes: ["research:read", "tracking:read"],

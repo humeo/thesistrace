@@ -3,8 +3,9 @@ import { deliverDue } from "./completion-events.mjs";
 import { Hono } from "hono";
 import { applyAuthHeaders, createBrowserAuth, createDelegateVerifier, mountLogin, protectedResource } from "./identity.mjs";
 import { ResearchError } from "./errors.mjs";
-import { cancelExperiment, getExperiment, submitExperiment } from "./experiments.mjs";
+import { cancelExperiment, getExperiment, submitExperiment, validatePlan } from "./experiments.mjs";
 import { ownerUsage } from "./experiment-store.mjs";
+import {dataOverview,lookupCatalog} from "./catalog.mjs";
 import { mountCompute } from "./compute.mjs";
 import { mountWorkspace } from "./personal-workspace.mjs";
 export { PersonalWorkspace } from "./personal-workspace.mjs";
@@ -56,6 +57,13 @@ async function authenticate(c, next) {
 app.use("/api/*", authenticate);
 app.use("/mcp", authenticate);
 mountWorkspace(app);
+app.get("/api/data",async c=>c.json(await dataOverview(c.env,c.get("actor"))));
+app.get("/api/catalog/entries",async c=>{
+  const query=c.req.query();
+  for (const key of ["ids","kinds"]) if (Object.hasOwn(query,key)) query[key]=c.req.queries(key);
+  if (Object.hasOwn(query,"limit")) query.limit=Number(query.limit);
+  return c.json(await lookupCatalog(c.env,c.get("actor"),query));
+});
 app.post("/api/researcher/bootstrap", async c => c.json(await bootstrap(c.env, c.get("actor").subject)));
 app.get("/api/billing/usage", async c => c.json(await ownerUsage(c.env, c.get("actor").subject)));
 app.post("/api/experiments", async c => {
@@ -64,6 +72,8 @@ app.post("/api/experiments", async c => {
   catch { throw new ResearchError("INVALID_INPUT", "Expected JSON request body"); }
   return c.json(await submitExperiment(c.env, c.get("actor"), input), 202);
 });
+app.post("/api/research-plans/validate",async c=>c.json(await validatePlan(c.env,c.get("actor"),
+  await c.req.json().catch(()=>null))));
 app.get("/api/experiments/:id", async c => {
   const params = c.req.query();
   if (Object.hasOwn(params, "include_plan")) {

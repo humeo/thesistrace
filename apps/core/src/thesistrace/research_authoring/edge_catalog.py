@@ -1,10 +1,15 @@
 """Publish the compiler facts the Gateway needs to admit work while compute is offline."""
 
+from bisect import bisect_right
+from datetime import date
+
+from thesistrace.data.admission import family_quality
 from thesistrace.data.dependencies import generation_family_coverage
+from thesistrace.data.exchange_calendar import exchange_sessions
 from thesistrace.data.fields import alpha_field_catalog
 from thesistrace.data.generation_store import MountedGenerationAdmission
 from thesistrace.industry_catalog import SW2021_L1
-from thesistrace.research_authoring.catalog import definitions
+from thesistrace.research_authoring.catalog import coverage_values, definitions
 from thesistrace.research_definition import RESEARCH_UNIVERSES
 from thesistrace.research_kernel.alpha_builtins import BUILTIN_DEFINITIONS
 from thesistrace.research_kernel.common_inputs import COMMON_INPUTS, COMMON_INPUT_WORK
@@ -16,16 +21,38 @@ from thesistrace.research_kernel.expression_limits import (
 )
 
 
+def catalog_document() -> dict:
+    ref, entries, _ = definitions()
+    return {"catalog_ref": ref, "entries": [entry.model_dump(mode="json") for entry in entries]}
+
+
 def admission_manifest(data_ref: str, snapshot: MountedGenerationAdmission) -> dict:
     catalog_ref, entries, _ = definitions()
+    calendar = exchange_sessions()
+    last = date.fromisoformat(snapshot.research_calendar[-1])
+    generation = snapshot.generation
+    through = date.fromisoformat(generation.data_through_session)
+    covered = generation_family_coverage(generation)
+    gaps, watermarks, observations = family_quality(generation)
+    field_coverage = {}
+    for family, bounds in (covered | observations).items():
+        field_coverage[family] = coverage_values(
+            bounds.start, bounds.end, watermarks.get(family, through),
+            [gaps[family]] if family in gaps else [],
+        )
     return {
         "data_ref": data_ref,
         "catalog_ref": catalog_ref,
         "generation_sha256": snapshot.generation.manifest_sha256,
         "research_sessions": list(snapshot.research_calendar),
+        "calendar_tail": [day.isoformat() for day in calendar[bisect_right(calendar, last):]],
+        "data_coverage": coverage_values(
+            date.fromisoformat(snapshot.research_calendar[0]), last, through, sorted(set(gaps.values())),
+        ),
+        "field_coverage": field_coverage,
         "family_coverage": {
             key: bounds.model_dump(mode="json")
-            for key, bounds in generation_family_coverage(snapshot.generation).items()
+            for key, bounds in covered.items()
         },
         "fields": {
             field.alpha.identifier: field.family_id

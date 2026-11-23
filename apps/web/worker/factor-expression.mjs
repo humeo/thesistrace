@@ -42,6 +42,7 @@ export function signalRequirements(source, manifest) {
   const [statement, extra] = children(tree.topNode);
   if (extra || statement?.name !== "ExpressionStatement" || children(statement).length !== 1) reject("Expected one expression");
   const families = new Set(["equity.eod_price"]);
+  const fields = new Set();
   const limits = manifest.limits;
   let totalNodes = 0;
   let work = 0;
@@ -64,6 +65,7 @@ export function signalRequirements(source, manifest) {
       const name = text(node);
       if (!Object.hasOwn(manifest.fields, name)) throw new SnapshotCoverageError("Unavailable signal field: " + name,path);
       families.add(manifest.fields[name]);
+      fields.add(name);
       return { type: "numeric_series", lookback: 0 };
     }
     if (node.name === "UnaryExpression") {
@@ -110,6 +112,7 @@ export function signalRequirements(source, manifest) {
       }
     });
     if (op.result === "common_series") {
+      fields.add("close");
       if (!Object.hasOwn(manifest.fields, "close")) throw new SnapshotCoverageError("Common input needs adjusted close",path);
       if (manifest.common_inputs[name].industry) { industryWarmup = true; families.add("equity.industry_membership"); }
       work += limits.common_work - 1 - args.length;
@@ -128,5 +131,5 @@ export function signalRequirements(source, manifest) {
   const root = inspect(statement.firstChild, 1);
   if (root.type !== "numeric_series") reject("A factor must produce a numeric series for stocks");
   if (root.lookback > limits.lookback || work > limits.work) reject("Signal exceeds the published computation limits");
-  return { lookback: root.lookback, families, industryWarmup };
+  return { lookback: root.lookback, families, fields, industryWarmup };
 }

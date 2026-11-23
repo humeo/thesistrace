@@ -52,6 +52,7 @@ test("offline admission to direct R2 computation to published 5-session Rank IC"
   }
   const manifestKey = "data/versions/" + manifest.data_ref + ".json";
   await env.REPORTS.put(manifestKey,JSON.stringify(manifest));
+  await env.REPORTS.put("data/catalogs/"+manifest.catalog_ref+".json",await readFile(path.join(tmp,"catalog.json")));
   for (const entry of await readdir(path.join(tmp,"data"),{recursive:true,withFileTypes:true})) {
     if (!entry.isFile()) continue;
     const file = path.join(entry.parentPath,entry.name);
@@ -67,6 +68,27 @@ test("offline admission to direct R2 computation to published 5-session Rank IC"
     assert.ok(!response.isError,JSON.stringify(response.structuredContent));
     return response.structuredContent;
   };
+  const overview=await (await rest("/api/data")).json();
+  assert.equal(overview.data_ref,manifest.data_ref);
+  const page=await call("lookup_catalog",{kinds:["field"],limit:2});
+  assert.equal(page.items.length,2);
+  assert.ok(page.items.every(item=>!Object.hasOwn(item,"detail")));
+  const query=new URLSearchParams({kinds:"field",limit:"2",cursor:page.next_cursor});
+  const next=await (await rest("/api/catalog/entries?"+query)).json();
+  assert.equal(next.data_ref,overview.data_ref);
+  assert.equal(next.items.length,2);
+  assert.ok(next.items[0].id>page.items.at(-1).id);
+  const fields=await call("lookup_catalog",{ids:["close"],data_ref:manifest.data_ref});
+  assert.equal(fields.items[0].detail.unit,"CNY/share");
+  assert.equal(fields.items[0].detail.known_at,"after_close");
+  assert.equal(fields.items[0].detail.coverage.published_through,overview.coverage.published_through);
+  if(process.env.THESISTRACE_TEST_DESKTOP==="1"){
+    const {checkPublishedDataDesktop}=await import("./workspace-desktop.mjs");
+    await checkPublishedDataDesktop(t,rest,manifest.data_ref,fields.items[0].detail.coverage);
+  }
+  const preview=await call("validate_plan",{plan:input.plan,context:{mode:"historical",run:input.run}});
+  assert.equal(preview.warmup_sessions,20);
+  input.expected_compile_hash=preview.compile_hash;
   const first = await call("run_experiment",{...input,request_id:"damaged-source"});
   const receipt = await call("run_experiment",input);
   const detail = () => rest("/api/experiments/" + receipt.experiment_id).then(r => r.json());

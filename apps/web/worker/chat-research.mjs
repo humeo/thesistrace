@@ -17,7 +17,7 @@ function modelInput(name) {
 }
 
 export function chatResearch(workspace,env) {
-  const tools = ["run_experiment","get_experiment","cancel_experiment","read_result"].map(name=>({
+  const tools = ["lookup_catalog","validate_plan","run_experiment","get_experiment","cancel_experiment","read_result"].map(name=>({
     ...modelInput(name),replay:"safe",
     async execute(args,api,context) {
       const researcher = await workspace.state.storage.get("researcher");

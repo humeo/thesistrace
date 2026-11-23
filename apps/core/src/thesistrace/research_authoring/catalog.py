@@ -403,6 +403,10 @@ def _coverage(snapshot: DatasetAdmissionSnapshot | None, family: str | None = No
     else:
         gaps = [snapshot.family_gap_ranges[family]] if family in snapshot.family_gap_ranges else []
         published = snapshot.family_published_through.get(family, snapshot.data_through_session)
+    return coverage_values(start, end, published, gaps)
+
+
+def coverage_values(start, end, published, gaps):
     return {
         "available_from": start.isoformat(),
         "available_to": end.isoformat(),

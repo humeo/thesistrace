@@ -24,6 +24,25 @@ async function desktop(t) {
   return {origin,device};
 }
 
+export async function checkPublishedDataDesktop(t,session,version,coverage) {
+  const {origin,device}=await desktop(t);
+  const page=await device(session);
+  await page.goto(origin+"/research");
+  await page.getByRole("link",{name:/^(Data|数据)$/}).click();
+  await expect(page.getByText(version,{exact:true})).toBeVisible();
+  const search=page.getByRole("textbox",{name:/Search fields|搜索字段/});
+  await search.fill("close");
+  await search.press("Enter");
+  const close=page.getByRole("button").filter({has:page.locator("code").filter({hasText:/^close$/})});
+  await close.click();
+  await expect(page.getByText("after_close",{exact:true})).toBeVisible();
+  await expect(page.getByText("CNY/share",{exact:true})).toBeVisible();
+  await expect(page.getByText(coverage.available_from+" – "+coverage.available_to,{exact:true})).toBeVisible();
+  await expect(page.getByRole("definition").filter({hasText:coverage.published_through}).last()).toBeVisible();
+  if(process.env.THESISTRACE_DATA_EVIDENCE) await page.screenshot({path:process.env.THESISTRACE_DATA_EVIDENCE});
+  await page.context().close();
+}
+
 export async function watchCompletionDesktop(t,session,project,chat,experiment,input) {
   const {origin,device}=await desktop(t);
   const page=await device(session);

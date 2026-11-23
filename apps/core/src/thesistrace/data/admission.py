@@ -83,6 +83,33 @@ class DatasetAdmissionSnapshot:
         return len(calculation_sessions), instrument_count
 
 
+def family_quality(generation):
+    """Frozen observation ranges, publication watermarks and known gaps by family."""
+    gaps = {}
+    published = {}
+    observation_ranges = {}
+    for family in generation.families:
+        coverage = family.dataset_coverage
+        if coverage["kind"] == "financial-indicator-observation-range":
+            start = date.fromisoformat(str(coverage["start"]))
+            end = date.fromisoformat(str(coverage["end"]))
+            observation_ranges[family.family_id] = DatasetCoverage(start=start, end=end)
+            watermark = coverage["complete_through_session"]
+            complete = None if watermark is None else date.fromisoformat(str(watermark))
+            published[family.family_id] = complete
+            if coverage["pending_instrument_count"] and (complete is None or complete < end):
+                first_pending = start if complete is None else complete + timedelta(days=1)
+                gaps[family.family_id] = (first_pending, end)
+        elif coverage["kind"] in DISCOVERY_COVERAGE_KINDS:
+            complete = date.fromisoformat(str(coverage["discovery_complete_through_session"]))
+            published[family.family_id] = complete
+            if coverage["discovery_gap_count"]:
+                end = date.fromisoformat(str(coverage["discovery_attempted_through_session"]))
+                if end > complete:
+                    gaps[family.family_id] = (complete + timedelta(days=1), end)
+    return gaps, published, observation_ranges
+
+
 class DatasetAdmissionService:
     """Project current Data into the facts needed by Run admission."""
 
@@ -126,28 +153,7 @@ class DatasetAdmissionService:
         self, admission: MountedGenerationAdmission, *, publication_ref=None, benchmark=None
     ) -> DatasetAdmissionSnapshot:
         sessions = tuple(date.fromisoformat(value) for value in admission.research_calendar)
-        gaps = {}
-        published = {}
-        observation_ranges = {}
-        for family in admission.generation.families:
-            coverage = family.dataset_coverage
-            if coverage["kind"] == "financial-indicator-observation-range":
-                start = date.fromisoformat(str(coverage["start"]))
-                end = date.fromisoformat(str(coverage["end"]))
-                observation_ranges[family.family_id] = DatasetCoverage(start=start, end=end)
-                watermark = coverage["complete_through_session"]
-                complete = None if watermark is None else date.fromisoformat(str(watermark))
-                published[family.family_id] = complete
-                if coverage["pending_instrument_count"] and (complete is None or complete < end):
-                    first_pending = start if complete is None else complete + timedelta(days=1)
-                    gaps[family.family_id] = (first_pending, end)
-            elif coverage["kind"] in DISCOVERY_COVERAGE_KINDS:
-                complete = date.fromisoformat(str(coverage["discovery_complete_through_session"]))
-                published[family.family_id] = complete
-                if coverage["discovery_gap_count"]:
-                    end = date.fromisoformat(str(coverage["discovery_attempted_through_session"]))
-                    if end > complete:
-                        gaps[family.family_id] = (complete + timedelta(days=1), end)
+        gaps, published, observation_ranges = family_quality(admission.generation)
         generation = admission.generation.manifest_sha256
 
         def benchmark_closes(start, end):

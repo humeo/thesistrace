@@ -14,6 +14,16 @@ export async function readPublishedData(env,row) {
   return manifest;
 }
 
+export async function catalogVersion(env,dataRef,catalogRef) {
+  const db=env.DB;
+  const row=dataRef ? await db.prepare("SELECT * FROM data_versions WHERE data_ref=?").bind(dataRef).first() :
+    catalogRef ? await db.prepare("SELECT * FROM data_versions WHERE catalog_ref=? ORDER BY published_at DESC,data_ref DESC LIMIT 1").bind(catalogRef).first() :
+      await db.prepare("SELECT * FROM data_versions ORDER BY published_at DESC,data_ref DESC LIMIT 1").first();
+  if (!row) throw new ResearchError(dataRef || !catalogRef ? "DATA_REF_UNAVAILABLE" : "NOT_FOUND","Published data or catalog was not found");
+  if (catalogRef && catalogRef!==row.catalog_ref) throw new ResearchError("INVALID_INPUT","Requested catalog differs from the data version","/catalog_ref");
+  return {row,manifest:await readPublishedData(env,row)};
+}
+
 // Published rows are immutable. Seek backwards only when an input is missing from a newer snapshot.
 export async function selectResearchData(env,dataRef,catalogRef,inspect) {
   const db=env.DB;

@@ -22,6 +22,20 @@ function standalone(root) {
 
 const provider = new CfWorkerJsonSchemaValidator();
 const tools = new Map();
+const draftValidators=new Map();
+
+export function validDraftFields(name,value) {
+  if (!draftValidators.has(name)) {
+    function partial(node) {
+      if (Array.isArray(node)) return node.map(partial);
+      if (!node || typeof node!=="object") return node;
+      return Object.fromEntries(Object.entries(node).filter(([key])=>key!=="required")
+        .map(([key,item])=>[key==="oneOf" ? "anyOf" : key,partial(item)]));
+    }
+    draftValidators.set(name,provider.getValidator(partial(standalone({$ref:"#/$defs/"+name}))));
+  }
+  return draftValidators.get(name)(value).valid;
+}
 export function toolContract(name) {
   if (!tools.has(name)) {
     const source = contract["x-tools"][name];

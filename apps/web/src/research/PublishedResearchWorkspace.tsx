@@ -10,12 +10,14 @@ import { request, RequestFailure } from "./workspace-request";
 import { useTranslation } from "../i18n";
 import ProjectConversations from "./ProjectConversations";
 import {ExperimentSummary,useExperiment} from "./ExperimentSummary";
+const DataPage=React.lazy(()=>import("./PublishedData").then(({PublishedData})=>({default:PublishedData})));
 
 function Failed({ error, retry }: { error: Error; retry: () => void }) {
   const {t}=useTranslation("projects");
   if (error instanceof RequestFailure && error.status === 401) {
     const params = new URLSearchParams(window.location.search);
     if (window.location.pathname === "/workspace") params.set("page","workspace");
+    if (window.location.pathname === "/data") params.set("page","data");
     return <a href={"/auth/login" + (params.size ? "?" + params : "")}>{t("login")}</a>;
   }
   if (error instanceof RequestFailure && [403, 404].includes(error.status)) {
@@ -109,9 +111,10 @@ export default function Workspace() {
     {account.isPending ? <p role="status">正在打开工作区…</p> : account.isError ?
       <Failed error={account.error} retry={() => void account.refetch()} /> :
       <><header className="flex items-center justify-between"><strong>QAgentis</strong>
-        <nav className="flex gap-4 text-sm"><a href="/workspace">{t("space")}</a><a href="/research">{t("records")}</a></nav>
+        <nav className="flex gap-4 text-sm"><a href="/workspace">{t("space")}</a><a href="/research">{t("records")}</a><a href="/data">{t("data")}</a></nav>
         <form action="/auth/logout" method="post"><Button type="submit" variant="ghost">退出登录</Button></form></header>
-      {window.location.pathname === "/workspace" ? <ProjectConversations /> : report ? <Report resultRef={report} /> :
+      {window.location.pathname === "/workspace" ? <ProjectConversations /> : window.location.pathname === "/data" ?
+        <React.Suspense fallback={<p role="status">{t("loading")}</p>}><DataPage/></React.Suspense> : report ? <Report resultRef={report} /> :
         experiment ? <ExperimentDetails id={experiment} /> : <Records />}</>}
   </main>;
 }

@@ -20,6 +20,16 @@ function marketInstant(value) {
   return local + (fraction && Number(fraction) ? "." + fraction : "") + "+08:00";
 }
 
+export function normalizeResearch(plan,run) {
+  const { period } = run;
+  period.observe_through = marketInstant(period.observe_through ?? period.decision_to + "T15:00:00+08:00");
+  if (!run.initial_state) run.evidence_level ??= "standard";
+  if (plan.task?.kind === "factor_evaluation") {
+    plan.task.metrics.sort();
+    plan.task.label.holding_sessions.sort((a, b) => a - b);
+  }
+}
+
 export async function experimentIntent(raw) {
   validateInput("run_experiment", raw);
   const command = structuredClone(raw);
@@ -28,13 +38,7 @@ export async function experimentIntent(raw) {
   command.hypothesis ??= null;
   command.derived_from ??= null;
   command.expected_compile_hash ??= null;
-  const { period } = command.run;
-  period.observe_through = marketInstant(period.observe_through ?? period.decision_to + "T15:00:00+08:00");
-  if (!command.run.initial_state) command.run.evidence_level ??= "standard";
-  if (command.plan.task?.kind === "factor_evaluation") {
-    command.plan.task.metrics.sort();
-    command.plan.task.label.holding_sessions.sort((a, b) => a - b);
-  }
+  normalizeResearch(command.plan,command.run);
   const { request_id, ...intent } = command;
   return { command, hash: await contentHash(intent) };
 }
