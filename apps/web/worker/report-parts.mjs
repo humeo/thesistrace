@@ -9,6 +9,12 @@ async function range(bucket,key,etag,part,rows=false){
   try{return JSON.parse(rows?"["+text+"]":text);}catch{throw unavailable();}
 }
 
+async function readParts(bucket,index,group){
+  const parts=await range(bucket,index.key,index.etag,group);
+  if(!Array.isArray(parts) || parts.length<1 || parts.length>128)throw unavailable();
+  return parts;
+}
+
 // Every cursor describes an ordinal in an immutable, primary-key-ordered table. Index ranges
 // are private R2 reads and an invocation only opens the groups and row blocks that can match.
 export async function matchingRows(bucket,{key,file,ref,table},selection,after,limit){
@@ -32,8 +38,7 @@ export async function matchingRows(bucket,{key,file,ref,table},selection,after,l
   for(const group of index.groups){
     if(pairs.length>limit)break;
     if(resume>=group.first+group.rows || !selection.overlaps(group.bounds))continue;
-    const parts=await range(bucket,index.key,index.etag,group);
-    if(!Array.isArray(parts) || parts.length>128)throw unavailable();
+    const parts=await readParts(bucket,index,group);
     for(const part of parts){
       if(pairs.length>limit)break;
       if(resume>=part.first+part.rows || !selection.overlaps(part.bounds))continue;
@@ -75,8 +80,7 @@ async function verifyRowIndex(bucket,key,file){
   for(const group of index.groups){
     if(group.offset!==offset || group.first!==first || !Number.isSafeInteger(group.rows) || group.rows<1 ||
       !Number.isSafeInteger(group.length) || group.length<=0)throw unavailable();
-    const parts=await range(bucket,index.key,index.etag,group);
-    if(!Array.isArray(parts) || !parts.length)throw unavailable();
+    const parts=await readParts(bucket,index,group);
     const end=first+group.rows;
     for(const part of parts){
       if(!part || part.first!==first || !Number.isSafeInteger(part.rows) || part.rows<1 ||

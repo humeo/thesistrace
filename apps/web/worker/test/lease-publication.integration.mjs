@@ -206,16 +206,23 @@ test("row directories bind their table and cannot direct a later page beyond the
   const bucket=env.REPORTS,ref="result_new",table="factor_daily_stats",key="attempts/current/"+table+".json";
   const header=JSON.stringify({view:"rows",table,result_ref:ref,next_cursor:null}).slice(0,-1)+',"rows":[';
   const row=JSON.stringify({values:{rank_ic:0}});
-  const data=await bucket.put(key,header+row+","+row+"]}");
+  let data=await bucket.put(key,header+row+","+row+"]}");
   const entries=[0,1].map(i=>({first:i,rows:1,offset:header.length+i*(row.length+1),length:row.length,bounds:{}}));
   const footer={table_key:key,table_bytes:data.size,table_etag:data.etag};
   async function verify(parts,identity){
     const line=JSON.stringify(parts);
     const dir=await bucket.put(key+".index.jsonl",line+"\n"+JSON.stringify(identity));
     return verifyAttemptTable(bucket,key,{bytes:data.size,etag:data.etag,row_index:{
-      key:dir.key,etag:dir.etag,bytes:dir.size,groups:[{offset:0,first:0,length:line.length,rows:2,bounds:{}}]}},ref,table);
+      key:dir.key,etag:dir.etag,bytes:dir.size,groups:[{offset:0,first:0,length:line.length,rows:parts.length,bounds:{}}]}},ref,table);
   }
   assert.equal((await verify(entries,footer)).result_ref,ref);
   await assert.rejects(verify(entries,{...footer,table_etag:"previous-object"}),/unavailable/);
   await assert.rejects(verify([entries[0],{...entries[1],offset:data.size+5}],footer),/unavailable/);
+  for(const count of [128,129]){
+    const blocks=Array.from({length:count},(_,i)=>({...entries[0],first:i,offset:header.length+i*(row.length+1)}));
+    data=await bucket.put(key,header+Array(count).fill(row).join(",")+"]}");
+    const checked=verify(blocks,{table_key:key,table_bytes:data.size,table_etag:data.etag});
+    if(count===128)assert.equal((await checked).result_ref,ref);
+    else await assert.rejects(checked,/unavailable/);
+  }
 });
