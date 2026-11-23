@@ -14,6 +14,7 @@ from thesistrace.data.r2_generation import R2GenerationStore
 from thesistrace.entrypoints.cloud_node import LeaseLost, active_lease, node_clients
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_kernel.factor import FactorDataError
+from thesistrace.research_series import OpenTimeUnverifiable
 from thesistrace.research_run.cloud_factor import calculate_factor, stage_factor
 from thesistrace.research_run.cloud_portfolio import run_portfolio
 from thesistrace.research_run.execution import (
@@ -24,6 +25,8 @@ from thesistrace.research_run.execution import (
 
 
 def failure_reason(error: Exception) -> str:
+    if isinstance(error, OpenTimeUnverifiable):
+        return "OPEN_TIME_UNVERIFIABLE"
     if isinstance(error, (GenerationStoreError, json.JSONDecodeError)):
         return "SNAPSHOT_INVALID"
     if isinstance(error, FactorDataError):
@@ -89,6 +92,7 @@ def run_claim(gateway: httpx.Client, s3, bucket: str, cache: Path) -> bool:
             ResearchExecutionError,
             GenerationStoreError,
             FactorDataError,
+            OpenTimeUnverifiable,
         ) as error:
             check()
             logging.exception("Research calculation failed for %s", claim["experiment_id"])

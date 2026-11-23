@@ -35,6 +35,8 @@ test("batch admission is atomic and only the completed batch notifies its Pi con
   assert.match(rejected.error.path,/^\/items\/7\//);
   for(const [kind,member,path] of [
     ["factor_evaluation",{item_key:"wrong"},"/items/0/plan"],
+    ["factor_evaluation",{item_key:"wrong",plan:{...plan,language_version:2}},"/items/0/plan/language_version"],
+    ["factor_evaluation",{item_key:"wrong",plan,"wrong-name/~":1},"/items/0/wrong-name~1~0"],
     ["independent_strategies",{item_key:"wrong",plan:{plan_ref:"any"},initial_state:{kind:"cash",currency:"CNY"}},"/items/0/initial_state/amount"],
     ["independent_strategies",{item_key:"wrong",plan:{plan_ref:"any"},initial_state:{kind:"snapshot"}},"/items/0/initial_state/account_ref"],
   ]){
@@ -123,6 +125,13 @@ test("batch admission is atomic and only the completed batch notifies its Pi con
   const item={item_key:"first",initial_state,derived_from:source,plan:{language_version:1,catalog_ref:plan.catalog_ref,task:{kind:"strategy_backtest",strategy}}};
   const second=structuredClone(item);second.item_key="second";second.plan.task.strategy.policy.k=5;
   const sweep={batch_kind:"strategy_sweep",scope,items:[item,second],request_id:"sweep"};
+  const unknownScore=structuredClone(sweep);
+  unknownScore.items[0].plan.task.strategy.policy.score={signal_ref:"unknown"};
+  const noSignal=await call("submit_research_batch",unknownScore,true);
+  assert.equal(noSignal.error.path,"/items/0/plan/task/strategy/policy/score/signal_ref");
+  unknownScore.items[0].plan.task.strategy.policy.score={...plan.task.signal,expression:"missing(close)"};
+  const invalidSignal=await call("submit_research_batch",unknownScore,true);
+  assert.equal(invalidSignal.error.path,"/items/0/plan/task/strategy/policy/score/expression");
   const sweepReceipt=await api(route,sweep);
   assert.deepEqual(await call("submit_research_batch",sweep),{...sweepReceipt,replayed:true});
   const sameCutoff=structuredClone(sweep);

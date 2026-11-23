@@ -52,7 +52,7 @@ async function resolvePlan(db, owner, input, useScope) {
   return JSON.parse(plan);
 }
 
-async function resolveSignal(db, owner, catalogRef, input, useScope) {
+async function resolveSignal(db, owner, catalogRef, input, useScope, field="/plan/task/signal") {
   if (!input.signal_ref) {
     const value = { catalog_ref: catalogRef, definition: input };
     return { ...value, signal_ref: "signal_" + await contentHash(value) };
@@ -60,7 +60,7 @@ async function resolveSignal(db, owner, catalogRef, input, useScope) {
   useScope("research:read");
   const row = await db.prepare(`SELECT s.value FROM experiments e, json_each(e.frozen_json,'$.resolved_signals') s
     WHERE e.researcher_id=? AND e.deleted_at IS NULL AND json_extract(s.value,'$.signal_ref')=? LIMIT 1`).bind(owner, input.signal_ref).first();
-  if (!row) throw new ResearchError("NOT_FOUND", "Signal was not found", "/plan/task/signal");
+  if (!row) throw new ResearchError("NOT_FOUND", "Signal was not found", field+"/signal_ref");
   const value = JSON.parse(row.value);
   if (value.catalog_ref !== catalogRef) invalid("Signal belongs to another catalog", "/plan/catalog_ref");
   return value;
@@ -97,7 +97,7 @@ async function compileHistorical(env,owner,input,run,useScope) {
   const plan = await resolvePlan(env.DB, owner, input, useScope);
   const task = plan.task;
   normalizeResearch(plan,run);
-  const resolve=input=>resolveSignal(env.DB,owner,plan.catalog_ref,input,useScope);
+  const resolve=(input,field)=>resolveSignal(env.DB,owner,plan.catalog_ref,input,useScope,field);
   let version,assessment,resolved,evidence,account;
   if(task.kind==="factor_evaluation"){
     const subject=await resolve(task.signal);
@@ -133,11 +133,13 @@ export async function validatePlan(env,actor,raw) {
       if (!validDraftFields(strategy ? "StrategyTask" : "FactorTask",task)) invalid("Invalid draft task fields","/plan/task");
       const policy=task.strategy?.policy;
       if(policy)validateStrategyPrograms(policy);
-      const signals=[task.signal,policy?.score,...Object.values(policy?.signals ?? {})].filter(Boolean);
-      for (const input of signals) {
-        const {definition}=await resolveSignal(env.DB,owner,manifest.catalog_ref,input,useScope);
-        if (definition.expression) signalRequirements(definition.expression,manifest);
-        if (definition.universe_ref && !manifest.universes.includes(definition.universe_ref)) invalid("Unknown stock universe","/plan/task");
+      const signals=[["/plan/task/signal",task.signal],["/plan/task/strategy/policy/score",policy?.score],
+        ...Object.entries(policy?.signals??{}).map(([key,input])=>["/plan/task/strategy/policy/signals/"+key,input])];
+      for (const [field,input] of signals) {
+        if(!input)continue;
+        const {definition}=await resolveSignal(env.DB,owner,manifest.catalog_ref,input,useScope,field);
+        if (definition.expression) signalRequirements(definition.expression,manifest,field+"/expression");
+        if (definition.universe_ref && !manifest.universes.includes(definition.universe_ref)) invalid("Unknown stock universe",field+"/universe_ref");
       }
       if (task.metrics?.some(metric=>!manifest.metrics.includes(metric))) invalid("Unknown factor metric","/plan/task/metrics");
       return {valid:true,scope:"draft",issues:[]};

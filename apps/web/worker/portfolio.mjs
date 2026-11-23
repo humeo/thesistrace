@@ -113,8 +113,9 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
   rule("cost_model",execution.cost_model_ref,path+"/execution/cost_model_ref");
   validateStrategyPrograms(policy);
   const resolved={};
+  const signalPath=name=>path+"/policy/"+(policy.kind==="top_k_equal_weight"?"score":"signals/"+name);
   async function signal(container,key,name){
-    const frozen=await resolve(container[key]);
+    const frozen=await resolve(container[key],signalPath(name));
     resolved[name]=frozen;
     container[key]={signal_ref:frozen.signal_ref};
   }
@@ -147,8 +148,8 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
     const families=new Map([["equity.eod_price",0]]),fields=new Set();
     if(policy.program || Object.values(policy.modules??{}).some(m=>m.program))families.set("equity.industry_membership",0);
     let warmup=0;
-    for(const {definition} of Object.values(resolved)){
-      const r=signalRequirements(definition.expression,manifest);
+    for(const [name,{definition}] of Object.entries(resolved)){
+      const r=signalRequirements(definition.expression,manifest,signalPath(name)+"/expression");
       warmup=Math.max(warmup,r.lookback);
       if(definition.neutralization==="industry")r.families.add("equity.industry_membership");
       for(const family of r.families){

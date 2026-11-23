@@ -6,6 +6,7 @@ import {sha256} from "./sha256.mjs";
 import {verifyRowIndex} from "./report-parts.mjs";
 
 const failureMessages = new Map([
+  ["OPEN_TIME_UNVERIFIABLE","The snapshot does not establish the opening time of a selected security"],
   ["SNAPSHOT_INVALID","The published data snapshot could not be verified"],
   ["FACTOR_DATA_INVALID","The factor inputs could not be evaluated"],
   ["INSUFFICIENT_WARMUP","The available history is too short for this calculation"],
@@ -124,7 +125,8 @@ export function mountCompute(app) {
     const payload=await c.req.json().catch(()=>null);
     const message=failureMessages.get(payload?.reason);
     if(!message || Object.keys(payload).length!==1)throw new ResearchError("INVALID_INPUT","Expected a calculation failure reason");
-    const error={code:"EXECUTION_FAILED",message,retryable:false,issues:[{code:payload.reason,path:"",message}]};
+    const path=payload.reason==="OPEN_TIME_UNVERIFIABLE"?"/run/period/observe_through":"";
+    const error={code:"EXECUTION_FAILED",message,retryable:false,issues:[{code:payload.reason,path,message}]};
     const result = await c.env.DB.prepare("UPDATE experiments SET state='failed',error_json=? WHERE " + currentLease)
       .bind(JSON.stringify(error),...leaseArgs(c)).run();
     if (!result.meta.changes) throw leaseConflict();

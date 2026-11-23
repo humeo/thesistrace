@@ -1,3 +1,4 @@
+import {Validator} from "@cfworker/json-schema";
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker";
 import contract from "../../core/src/thesistrace/research-api.schema.json" with { type: "json" };
 import { ResearchError } from "./errors.mjs";
@@ -24,46 +25,55 @@ const provider = new CfWorkerJsonSchemaValidator();
 export function matchesSchema(schema,value) {
   return provider.getValidator(schema)(value).valid;
 }
-// For a rejected request, ask the same validator about the field supplied in each union.
-const fieldValidators=new WeakMap();
-export function invalidField(schema,value,defs,path="") {
-  if(schema.$ref)return invalidField(defs[schema.$ref.split("/").at(-1)],value,defs,path);
-  if(!fieldValidators.has(schema))fieldValidators.set(schema,provider.getValidator({...schema,$defs:defs}));
-  if(fieldValidators.get(schema)(value).valid)return null;
-  if(value && typeof value==="object" && !Array.isArray(value)){
-    const union=schema.oneOf??schema.anyOf;
-    if(union){
-      const branches=union.map(b=>b.$ref?defs[b.$ref.split("/").at(-1)]:b);
-      const keys=Object.keys(value);
-      const score=branch=>keys.reduce((n,key)=>{
-        const field=branch.properties?.[key];
-        if(!field)return n;
-        if(field.const!==undefined)return n+(value[key]===field.const?100:-100);
-        return n+1;
-      },0);
-      const selected=branches.toSorted((a,b)=>score(b)-score(a))[0];
-      return invalidField(selected,value,defs,path)??path;
+const detailedValidators=new WeakMap();
+const pointerKey=key=>key.replaceAll("~","~0").replaceAll("/","~1");
+function atPointer(root,pointer,defs){
+  return pointer.split("/").slice(1).reduce((value,key)=>key==="$ref" && defs
+    ? defs[value.$ref.split("/").at(-1)] : value?.[key.replaceAll("~1","/").replaceAll("~0","~")],root);
+}
+
+// The validator reports every failed union branch. Use the submitted discriminator or
+// declared properties to keep diagnostics for the branch actually present in the request.
+export function invalidField(schema,value,defs,path){
+  if(!detailedValidators.has(schema))detailedValidators.set(schema,new Validator({...schema,$defs:defs},"2020-12",false));
+  const result=detailedValidators.get(schema).validate(value);
+  if(result.valid)return null;
+  const ignored=[];
+  for(const error of result.errors){
+    if(ignored.some(prefix=>error.keywordLocation.startsWith(prefix)))continue;
+    const {instanceLocation,keywordLocation,keyword}=error;
+    const input=atPointer(value,instanceLocation);
+    if(keyword==="oneOf" || keyword==="anyOf"){
+      if(!input || typeof input!=="object")continue;
+      const branches=atPointer(schema,keywordLocation,defs);
+      let choices=branches.map((b,i)=>({i,fields:(b.$ref?defs[b.$ref.split("/").at(-1)]:b).properties??{}}));
+      for(const [key,v] of Object.entries(input)){
+        const matching=choices.filter(b=>b.fields[key]?.const===v);
+        if(matching.length){choices=matching;continue;}
+        const declared=choices.filter(b=>Object.hasOwn(b.fields,key));
+        if(declared.length)choices=declared;
+      }
+      branches.forEach((_,i)=>{if(!choices.some(b=>b.i===i))ignored.push(keywordLocation+"/"+i+"/");});
+      continue;
     }
-    for(const key of schema.required??[])if(!Object.hasOwn(value,key))return path+"/"+key;
-    for(const [key,child] of Object.entries(schema.properties??{})){
-      if(!Object.hasOwn(value,key))continue;
-      const issue=invalidField(child,value[key],defs,path+"/"+key);
-      if(issue!==null)return issue;
+    const pointer=path+instanceLocation.slice(1);
+    if(keyword==="required" || keyword==="not"){
+      const rule=atPointer(schema,keywordLocation,defs);
+      const key=keyword==="required"?rule.find(k=>!Object.hasOwn(input,k)):rule.required?.find(k=>Object.hasOwn(input,k));
+      if(key)return pointer+"/"+pointerKey(key);
     }
-    if(schema.additionalProperties===false){
-      const key=Object.keys(value).find(key=>!Object.hasOwn(schema.properties??{},key));
-      if(key && /^[a-zA-Z0-9_]{1,128}$/.test(key))return path+"/"+key;
+    if(keyword==="additionalProperties"){
+      const parent=atPointer(schema,keywordLocation.slice(0,keywordLocation.lastIndexOf("/")),defs);
+      const key=Object.keys(input).find(k=>!Object.hasOwn(parent.properties??{},k));
+      if(key!==undefined){
+        const extra=pointer+"/"+pointerKey(key);
+        return extra.length<=1024?extra:pointer;
+      }
     }
-  }
-  if(Array.isArray(value) && schema.items && (!schema.maxItems || value.length<=schema.maxItems)){
-    for(const [i,entry] of value.entries()){
-      const issue=invalidField(schema.items,entry,defs,path+"/"+i);
-      if(issue!==null)return issue;
-    }
+    if(["type","const","enum","pattern","format","minimum","maximum","minLength","maxLength","minItems","maxItems","uniqueItems"].includes(keyword))return pointer;
   }
   return path;
 }
-
 const tools = new Map();
 const draftValidators=new Map();
 const ownerValidators=new Map();

@@ -114,6 +114,16 @@ test("cash settlement and consecutive strategy handover on the real research nod
   assert.equal(diagnostic.code,"OPEN_TIME_UNVERIFIABLE");
   assert.equal(diagnostic.item_key,"opening");
   assert.equal(diagnostic.path,"/scope/period/observe_through");
+  const dynamic=structuredClone(batch);
+  dynamic.request_id="dynamic-opening";
+  dynamic.items[0].initial_state.amount="1000000.00";
+  dynamic.items[0].plan.task.strategy.policy={kind:"top_k_equal_weight",score:market.input.plan.task.signal,k:30,tie_break:"asset_id",fee_budget:"within_target"};
+  const dynamicReceipt=await call("submit_research_batch",dynamic);
+  await poll();
+  const failedBatch=await call("get_research_batch",{id:dynamicReceipt.batch_id});
+  assert.equal(failedBatch.state,"failed");
+  assert.equal(failedBatch.items[0].error.code,"EXECUTION_FAILED");
+  assert.equal(failedBatch.items[0].error.issues[0].code,"OPEN_TIME_UNVERIFIABLE");
   const large=structuredClone(args);
   large.request_id="split-parent";large.plan.task.strategy.policy.amount="10001000.00";
   large.run.initial_state.amount="11000000.00";

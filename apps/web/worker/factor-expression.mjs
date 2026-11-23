@@ -29,8 +29,7 @@ function children(node) {
 
 // Parse the same restricted Python expressions the compute kernel accepts. The
 // published catalog supplies field availability and operator arity, types and cost.
-export function signalRequirements(source, manifest) {
-  const path = "/plan/task/signal/expression";
+export function signalRequirements(source, manifest,path="/plan/task/signal/expression") {
   function reject(message) { throw new ResearchError("INVALID_PLAN", message, path); }
   const firstLine = source.split(/\r?\n/).find(line => line.trim() && !line.trimStart().startsWith("#"));
   if (/^[ \t]/.test(firstLine ?? "")) reject("Unexpected indentation in signal");

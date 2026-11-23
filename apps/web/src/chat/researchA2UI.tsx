@@ -19,7 +19,7 @@ import {
 } from "@thesistrace/contracts/research-a2ui";
 
 import { Alert, App, Card, Collapse, Descriptions, Divider, Flex, Listy, Spin, Table, Tag, Typography } from "antd";
-import {ResearchBatchCard} from "../research/ResearchBatchCard";
+import {BatchContents} from "../research/ResearchBatchCard";
 import {ExperimentSummary,useExperiment} from "../research/ExperimentSummary";
 import { ResearchResourceDetailsContext, ResearchResourceList } from "./ResearchResourceList";
 import { followCoreLink } from "../shell/navigation";
@@ -88,7 +88,9 @@ const researchA2UICatalog = createCatalog(
 function BatchSurface({id}:{id:string}) {
   const {t}=useTranslation("projects");
   const selected=useContext(ResearchResourceDetailsContext);
-  return selected===null || selected.has(id) ? <ResearchBatchCard id={id}/> :
+  return selected===null || selected.has(id) ? <Card size="small" title={t("researchBatch")}>
+    <BatchContents id={id} disclosure={(label,children)=><Collapse size="small" items={[{key:"members",label,children}]}/>}/>
+  </Card> :
     <Typography.Link href={"/research?"+new URLSearchParams({batch:id})}>{t("researchBatch")} <code>{id}</code></Typography.Link>;
 }
 
