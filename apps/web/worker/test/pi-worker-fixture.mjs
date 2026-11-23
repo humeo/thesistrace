@@ -93,7 +93,7 @@ export class TestWorkspace extends PersonalWorkspace {
     return super.fetch(request);
   }
   agent() {
-    const model = fauxProvider({tokensPerSecond:48,tokenSize:{min:1,max:1}});
+    const model = fauxProvider(this.env.SIMULATE_STREAMING===false?{tokenSize:{min:128,max:128}}:{tokensPerSecond:48,tokenSize:{min:1,max:1}});
     this.faux = model;
     model.setResponses(Array.from({length:24},() => async () => {
       if (this.hold) {

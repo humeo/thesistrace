@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { defineDoc, defineDocFamily, InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
 import { ResearchError } from "./errors.mjs";
 import { messageSessionTitle } from "@thesistrace/contracts/chat-title";
-import { experimentSurface } from "@thesistrace/contracts/research-a2ui";
+import { batchSurface,experimentSurface } from "@thesistrace/contracts/research-a2ui";
 import { originDoc, pendingExperiments } from "./chat-research.mjs";
 import {factorSourceEntry} from "./factor-backtest.mjs";
 import {questionDoc} from "./user-questions.mjs";
@@ -30,6 +30,7 @@ async function message(entry,chat,tx) {
       answer:answer?{option_ids:[...answer.option_ids],text:answer.text}:null};
   }
   if(entry.kind==="research.factor-backtest")return {id:entry.id,kind:"factor-backtest",...entry.data};
+  if(entry.data?.batch_id && ["research.control","research.receipt","research.finished"].includes(entry.kind))return researchCard(entry.id,entry.data,entry.kind==="research.finished");
   if (entry.kind==="research.control")return experimentCard(entry.id,entry.data);
   if (entry.kind==="research.receipt") {
     const origin=await tx.doc(originDoc,entry.data.request_id,{});
@@ -47,6 +48,11 @@ async function message(entry,chat,tx) {
   if (!text) return null;
   const input = entry.kind === "research.input" && await tx.submissionByRequest(chat.id,entry.data.request_id);
   return {id:entry.id,kind:contribution.role,text,...(input?.status === "unanswered" && {failure:input.reason})};
+}
+
+function researchCard(id,data,starts=false){
+  if(data.batch_id)return {id,kind:"batch",batch_id:data.batch_id,state:data.state,...(data.counts && {counts:data.counts}),starts_turn:starts,surface:batchSurface(data.batch_id,"batch-"+id)};
+  return experimentCard(id,data);
 }
 
 function experimentCard(id,{experiment_id,state,result_ref,research_kind}) {
@@ -139,7 +145,7 @@ export class Conversations {
     const rows = await chat.commit(tx=>Promise.all(page.items.map(entry => message(entry,chat,tx))),context);
     const inbox = before ? null : await this.harness.snapshot(InboxDoc,chat.id,context);
     const queued = (inbox?.items ?? []).filter(item=>item.mode !== "write")
-      .map(item=>item.entry?.kind==="research.finished" ? experimentCard(item.id,item.entry.data) :
+      .map(item=>item.entry?.kind==="research.finished" ? researchCard(item.id,item.entry.data) :
         {id:item.id,kind:"user",text:visibleText(item.content)});
     return {id,messages:rows.filter(Boolean).reverse(),queued,...activity,before:page.next ? page.items.at(-1).id : null};
   }

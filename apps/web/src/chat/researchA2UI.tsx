@@ -19,6 +19,7 @@ import {
 } from "@thesistrace/contracts/research-a2ui";
 
 import { Alert, App, Card, Collapse, Descriptions, Divider, Flex, Listy, Spin, Table, Tag, Typography } from "antd";
+import {ResearchBatchCard} from "../research/ResearchBatchCard";
 import {ExperimentSummary,useExperiment} from "../research/ExperimentSummary";
 import { ResearchResourceDetailsContext, ResearchResourceList } from "./ResearchResourceList";
 import { followCoreLink } from "../shell/navigation";
@@ -70,6 +71,7 @@ const researchA2UICatalog = createCatalog(
     Formula: ({ props }) => <FormulaSurface expression={props.expression} label={props.label} />,
     AlphaProposal: ({ props }) => <AlphaProposalSurface props={props} />,
     ResearchRun: ({ props }) => <ResearchResourceList kind="run" ids={[props.runId]} />,
+    ResearchBatch: ({props})=><ResearchBatchCard id={props.batch_id} />,
     Experiment: ({props})=><ExperimentCard {...props} />,
     ResearchComparison: ({ props }) => <ResearchResourceList kind="run" ids={props.runIds} />,
     DailyTrack: ({ props }) => <ResearchResourceList kind="track" ids={[props.trackId]} />,

@@ -62,6 +62,7 @@ export const RESEARCH_A2UI_DEFINITIONS = {
     }).strict(),
   },
   ResearchRun: { description: "Current ResearchRun from Core.", props: z.object({ runId: z.string().regex(/^run_[a-f0-9]{20}$/) }).strict() },
+  ResearchBatch: {description:"A research batch with current member progress and report references.",props:z.object({batch_id:z.string().min(1).max(128)}).strict()},
   Experiment: {description:"An admitted experiment and its published report version.",props:z.object({
     experiment_id:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._~-]{0,127}$/),
     state:z.enum(["queued","running","cancelling","cancelled","failed","succeeded"]),
@@ -164,6 +165,10 @@ export function createResearchA2UIView(input, surfaceId) {
       ? { component: "DailyTrack", trackId: input.trackId }
       : { component: "AlphaProposal", ...input.proposal };
   return surface(surfaceId,component);
+}
+
+export function batchSurface(batch_id,surfaceId) {
+  return surface(surfaceId,{component:"ResearchBatch",...RESEARCH_A2UI_DEFINITIONS.ResearchBatch.props.parse({batch_id})});
 }
 
 export function experimentSurface(receipt,surfaceId) {

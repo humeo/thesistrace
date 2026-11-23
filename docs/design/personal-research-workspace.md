@@ -189,3 +189,9 @@ python -m thesistrace.migrations.cloud_settlement_0010 --versions versions.json 
 ```
 
 工具从原始行情生成持仓收盘价、复权基准及首笔成交时间的可用性索引，逐个回读 R2 校验摘要，全部成功后输出收据 SQL。将收据 SQL 应用到备份对应的 D1，再通过 Wrangler 执行 0010 迁移。迁移会逐条核对快照和原清单路径，缺少收据则事务回滚。修复缺失的原始对象后可以重复认证及升级。原始行情与已发布报告继续使用原引用。
+
+### 0010 升级到 0011 的批次与成员预检
+
+升级前备份 D1，并导出该备份对应的全部 `data_ref,manifest_key`。在有私有 R2 读写权限的计算节点运行 `python -m thesistrace.migrations.cloud_membership_0011 --versions versions.json --output-sql membership-0010.sql`。该命令从每份原有快照的股票池数据生成按证券分片的入池区间，回读并核实每个对象后输出收据。把收据应用到对应 D1 后运行 Wrangler 的 0011 迁移。Wrangler 在同一事务中核对所有快照、增加批次存储并迁移原有完成事件，保留已确认、待投递及投递中的状态。
+
+通过 Chat 提交的批次在原对话给出一个批次编号。成员实验沿用单实验的计算和发布流程，成员报告一经发布就能读取。全部成员终结时，D1 在最后一次有效状态变更中登记唯一的 `batch.finished`。Pi 从原对话调用 `get_research_batch` 查看各项，批次卡从同一个业务入口读取进度、成员失败原因与各自的报告链接。

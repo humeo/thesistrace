@@ -26,6 +26,21 @@ async function desktop(t) {
   return {origin,device};
 }
 
+export async function checkBatchDesktop(t,session,project,chat,summary){
+  const {origin,device}=await desktop(t);
+  const page=await device(session);
+  await page.goto(origin+"/workspace?"+new URLSearchParams({project,chat}));
+  const control=page.getByRole("button",{name:/Batch members|批次成员/}).last();
+  await control.click();
+  const succeeded=summary.items.find(item=>item.state==="succeeded");
+  const link=page.getByRole("link",{name:succeeded.item_key,exact:true}).last();
+  await expect(link).toHaveAttribute("href","/research?report="+succeeded.result_ref);
+  await expect(page.getByText("Experiment execution failed",{exact:false}).first()).toBeVisible();
+  await page.screenshot({path:".local/issue-11/batch-summary.png"});
+  await link.click();
+  await expect(page).toHaveURL(new RegExp(succeeded.result_ref+"$"));
+}
+
 export async function checkRankingDesktop(t,session){
   const {origin,device}=await desktop(t);
   const page=await device(session);

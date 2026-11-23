@@ -17,8 +17,9 @@ type Reference = {experiment_id:string;result_ref:string};
 type Project = Named & {conversations:{id:string;title:string|null}[];reports:{experiment_id:string;result_ref:string|null}[]};
 type Message = {id:number;kind:"user" | "assistant";text:string;failure?:string} | ({id:number;kind:"report";research_kind:string} & Reference) | UserQuestion |
   ({id:number;kind:"factor-backtest";signal_ref:string;run:{data_ref:string;period:{decision_from:string;decision_to:string}}} & Reference) |
+  {id:number;kind:"batch";batch_id:string;surface:Record<string,unknown>;starts_turn?:boolean} |
   {id:number;kind:"experiment";research_kind?:string;experiment_id:string;result_ref:string|null;surface:Record<string,unknown>;starts_turn?:true};
-type Queued = {id:number;kind:"user";text:string} | Extract<Message,{kind:"experiment"}>;
+type Queued = {id:number;kind:"user";text:string} | Extract<Message,{kind:"experiment"|"batch"}>;
 type History = {messages:Message[];before:number | null;running:boolean;partial:string;queued:Queued[];awaiting_completion:boolean};
 const projects = "/api/workspace/projects";
 const reportLink = (ref:string) => "/research?" + new URLSearchParams({report:ref});
@@ -35,10 +36,10 @@ function Notice({retry}:{retry?:()=>void}) {
 }
 
 const linksOnly=new Set<string>();
-function ExperimentActivity({item,details}:{item:Extract<Message,{kind:"experiment"}>;details:ReadonlySet<string>}) {
+function ExperimentActivity({item,details}:{item:Extract<Message,{kind:"experiment"|"batch"}>;details:ReadonlySet<string>}) {
   const {t}=useTranslation("projects");
   return <React.Suspense fallback={<p role="status">{t("loading")}</p>}>
-    <ResearchActivity key={item.result_ref ?? "receipt"} detailIds={details}
+    <ResearchActivity key={item.kind==="batch"?item.batch_id:item.result_ref ?? "receipt"} detailIds={details}
       message={{role:"activity",activityType:"a2ui-surface",id:"a2ui-surface-"+item.id,content:item.surface}} />
   </React.Suspense>;
 }
@@ -76,7 +77,7 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
   });
   const latest = history.data?.pages[0];
   const items = history.data?.pages.slice().reverse().flatMap(page => page.messages) ?? [];
-  const turnStart=items.map(item=>item.kind==="user" || (item.kind==="experiment" && !!item.starts_turn)).lastIndexOf(true);
+  const turnStart=items.map(item=>item.kind==="user" || ((item.kind==="experiment" || item.kind==="batch") && !!item.starts_turn)).lastIndexOf(true);
   const latestRefs=[...items.slice(Math.max(0,turnStart)),...(latest?.queued ?? [])]
     .filter(item=>item.kind==="experiment").map(item=>item.experiment_id).reverse();
   const details=new Set([...new Set(latestRefs)].slice(0,5));
@@ -87,7 +88,7 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
     <Bubble.List aria-live="polite" className="flex-1" items={items.map((item,index) => ({
       key:item.id, role:item.kind === "user" ? "user" : "ai",
       placement:item.kind === "user" ? "end" : "start", variant:item.kind === "user" ? "filled" : "borderless",
-      content:item.kind === "experiment" || item.kind==="report" ? <>
+      content:item.kind==="batch"? <ExperimentActivity item={item} details={linksOnly}/> : item.kind === "experiment" || item.kind==="report" ? <>
         {item.kind==="experiment" ? <ExperimentActivity item={item} details={index>=turnStart ? details : linksOnly}/> :
           <a href={reportLink(item.result_ref)}>{t("openReport")} <code>{item.result_ref}</code></a>}
         {item.result_ref && item.research_kind==="factor_evaluation" &&
@@ -100,7 +101,7 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
     }))} />
     {latest?.running && <p role="status" className="whitespace-pre-wrap text-sm text-muted-foreground">{latest.partial || t("working")}</p>}
     {latest?.queued.map(item=><div key={item.id}><p role="status">{t(latest.running ? "queued" : "paused")}{item.kind==="user" && " · "+item.text}</p>
-      {item.kind==="experiment" && <ExperimentActivity item={item} details={details}/>}</div>)}
+      {(item.kind==="experiment" || item.kind==="batch") && <ExperimentActivity item={item} details={details}/>}</div>)}
     <div className="flex items-center gap-2">
       <Select value={ref} onValueChange={value => setRef(value ?? "")}>
         <SelectTrigger aria-label={t("chooseReport")}><SelectValue placeholder={t("chooseReport")} /></SelectTrigger>

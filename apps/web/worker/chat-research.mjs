@@ -19,9 +19,13 @@ function modelInput(name) {
     required:root.required.filter(key=>key!=="request_id"),$defs:schema.$defs}};
 }
 
+const submits=new Set(["run_experiment","submit_research_batch"]);
+const cancels=new Set(["cancel_experiment","cancel_research_batch"]);
+
 export function chatResearch(workspace) {
   const tools = ["lookup_catalog","validate_plan","run_experiment","get_experiment","list_experiments",
-    "list_research_folders","cancel_experiment","read_result","read_evidence"].map(name=>({
+    "list_research_folders","cancel_experiment","read_result","read_evidence",
+    "submit_research_batch","get_research_batch","list_research_batches","cancel_research_batch"].map(name=>({
     ...modelInput(name),replay:"safe",
     async execute(args,api,context) {
       let input,actor;
@@ -32,7 +36,7 @@ export function chatResearch(workspace) {
         if(!(error instanceof ResearchError))throw error;
         return {output:[{type:"text",text:JSON.stringify(error.body)}],isError:true};
       }
-      const write = name==="run_experiment" || name==="cancel_experiment";
+      const write = submits.has(name) || cancels.has(name);
       const requestId = write ? await api.memo("request_id",crypto.randomUUID(),context) : undefined;
       const {message_id,project_id,session_id,live}=input;
       if (write) {
@@ -44,9 +48,10 @@ export function chatResearch(workspace) {
         write ? {...args,request_id:requestId} : args);
       if (!result.isError && write) {
         const receipt=result.structuredContent;
-        const cancelling=name==="cancel_experiment";
-        const card=cancelling?result._meta.current:{experiment_id:receipt.experiment_id,state:receipt.state,result_ref:null};
-        if(cancelling)result.content.push({type:"text",text:JSON.stringify({current_experiment:card})});
+        const cancelling=cancels.has(name);
+        const card=receipt.batch_id?{batch_id:receipt.batch_id,state:receipt.state}:cancelling?result._meta.current:
+          {experiment_id:receipt.experiment_id,state:receipt.state,result_ref:null};
+        if(name==="cancel_experiment")result.content.push({type:"text",text:JSON.stringify({current_experiment:card})});
         await api.commit(async tx=>{
           const origin=await tx.doc(originDoc,requestId,{});
           if(origin.receipt)return;
@@ -56,12 +61,12 @@ export function chatResearch(workspace) {
             return;
           }
           if(!origin.finished)(await tx.doc(pendingExperiments,api.conversationId)).ids.push(requestId);
-          await workspace.conversations.recordExperiment(tx,origin.project_id,card);
+          if(!card.batch_id)await workspace.conversations.recordExperiment(tx,origin.project_id,card);
           await tx.appendEntry(api.conversationId,{kind:"research.receipt",data:{...card,request_id:requestId}});
         },context);
       }
       // Pi ends a tool round when every slot agrees. Reads alone still need a model answer.
-      const terminate = name==="run_experiment" ? !result.isError : live.tools?.some(slot=>slot.name==="run_experiment");
+      const terminate = submits.has(name) ? !result.isError : live.tools?.some(slot=>submits.has(slot.name));
       return {output:result.content,isError:result.isError===true,...(terminate && {control:{terminate:true}})};
     },
   }));
@@ -70,24 +75,32 @@ export function chatResearch(workspace) {
 
 export async function receiveCompletion(workspace,event,context) {
   const origin = await workspace.harness.snapshot(originDoc,event.request_id,context);
-  if (!origin || (origin.receipt && origin.receipt.experiment_id!==event.experiment_id)) {
+  const batch=event.event_type==="batch.finished";
+  const target=batch?"batch_id":"experiment_id";
+  if (!origin || !event[target] || (origin.receipt && origin.receipt[target]!==event[target])) {
     throw new ResearchError("NOT_FOUND","The originating research request was not found");
   }
   const conversation = await workspace.harness.conversation(origin.conversation_id,context);
-  const kind=await workspace.env.DB.prepare("SELECT kind FROM experiments WHERE experiment_id=? AND researcher_id=?")
+  const kind=batch?null:await workspace.env.DB.prepare("SELECT kind FROM experiments WHERE experiment_id=? AND researcher_id=?")
     .bind(event.experiment_id,event.researcher_id).first("kind");
-  const record = {event_id:event.event_id,experiment_id:event.experiment_id,state:event.state,result_ref:event.result_ref,research_kind:kind,project_id:origin.project_id};
+  const record={event_id:event.event_id,[target]:event[target],state:event.state,project_id:origin.project_id};
+  if(batch){
+    record.counts=await workspace.env.DB.prepare("SELECT queued,running,cancelling,succeeded,failed,cancelled FROM batch_progress WHERE researcher_id=? AND batch_id=?")
+      .bind(event.researcher_id,event.batch_id).first();
+    if(!record.counts)throw new ResearchError("NOT_FOUND","Batch was not found");
+  }else Object.assign(record,{result_ref:event.result_ref,research_kind:kind});
   await workspace.arm();
   const submission = await conversation.submit({requestId:event.event_id,type:"input",whenBusy:"followUp",
-    content:JSON.stringify({type:"experiment.finished",...record}),entry:{kind:"research.finished",data:{...record,session_id:origin.session_id}}},context);
+    content:JSON.stringify({type:event.event_type,...record}),entry:{kind:"research.finished",data:{...record,session_id:origin.session_id}}},context);
   await conversation.commit(async tx=>{
     const request=await tx.doc(originDoc,event.request_id,{});
     request.finished=true;
     request.result_ref=event.result_ref;
     request.research_kind=kind;
+    request.final_state=event.state;
     const pending = await tx.doc(pendingExperiments,conversation.id);
     pending.ids=pending.ids.filter(id=>id!==event.request_id);
-    await workspace.conversations.recordExperiment(tx,origin.project_id,record);
+    if(!batch)await workspace.conversations.recordExperiment(tx,origin.project_id,record);
   },context);
   workspace.state.waitUntil(conversation.waitForIdle(context));
   return {event_id:event.event_id,submission_id:submission.id};
