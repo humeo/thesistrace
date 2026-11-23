@@ -23,6 +23,12 @@ if __name__ == "__main__":
     mount.mkdir()
     store = MountedGenerationStore(mount)
     market = momentum_market()
+    if "benchmark" in sys.argv[3:]:
+        market["first_trades"] = [{
+            "session": "2025-09-02",
+            "instrument_id": "equity:000001.SZ",
+            "first_trade_at": "2025-09-02T10:30:00+08:00",
+        }]
     if "rotation" in sys.argv[3:]:
         from test_rebalance_settlement import rotation_market
 
@@ -51,6 +57,23 @@ if __name__ == "__main__":
         store, generation.manifest_sha256, benchmark, sys.argv[2], put, lambda: None
     )
     (output / "release-receipt.json").write_text(json.dumps(receipt))
+    if "revision" in sys.argv[3:]:
+        from test_account_handover import _suspend_first_stock
+
+        missing_day = "2025-09-02"
+        _suspend_first_stock(market, missing_day)
+        market["first_trades"] = []
+        for state in market["trading_states"]:
+            if state["session"] == missing_day and state["instrument_id"] == "equity:000001.SZ":
+                state["state"] = "data_unavailable"
+        revised = store.materialize(
+            market, prepared_at=datetime(2025, 10, 2, tzinfo=UTC),
+            source_name="acceptance", source_lineage={"scenario": "missing baseline close"},
+        )
+        revised_release = stage_dataset(
+            store, revised.manifest_sha256, benchmark, "revision", put, lambda: None,
+        )
+        (output / "revision.json").write_text(json.dumps(revised_release))
     version = receipt["data_ref"]
     admission = json.loads(
         (output / "upload" / "data" / "versions" / f"{version}.json").read_bytes()

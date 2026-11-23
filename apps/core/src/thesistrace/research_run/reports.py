@@ -539,9 +539,9 @@ class ResearchResults:
                     cached_orders = {}
                     cached_part = None
 
-                    def parent_quantity(raw):
+                    def parent_quantity(key):
                         nonlocal cached_part, cached_orders
-                        i = bisect_left(order_ends, [raw["session"], raw["order_id"]])
+                        i = bisect_left(order_ends, list(key))
                         if i >= len(order_parts):
                             raise ValueError("Fill has no published parent order")
                         part = order_parts[i]["name"]
@@ -553,7 +553,7 @@ class ResearchResults:
                                 )
                             }
                             cached_part = part
-                        return cached_orders[raw["order_id"]]
+                        return cached_orders[key[1]]
 
                     selected = []
                     size = query.limit + 1
@@ -574,10 +574,9 @@ class ResearchResults:
 
                         def candidates(section, part):
                             for raw in read_strategy_event_partition(section, payload(part)):
-                                for row in execution_event_rows(section, raw, report):
-                                    if section == "strategy_fills":
-                                        row["target_shares"] = parent_quantity(raw)
-                                    row["event_id"] = row["session"] + "." + row["event_id"]
+                                for row in execution_event_rows(
+                                    section, raw, report, parent_quantity
+                                ):
                                     if (not after or [row["event_id"]] > after) and _matches(
                                         row, filters, timestamp_fields
                                     ):
@@ -729,14 +728,14 @@ def portfolio_daily_rows(observations, report, low, high):
         previous = nav
 
 
-def execution_event_rows(section, raw, report):
+def execution_event_rows(section, raw, report, parent_quantity):
     target = raw["target_id"]
     if section == "strategy_targets":
         if target != report["pending_target_id"]:
             return
         for asset in report["pending_assets"]:
             yield {
-                "event_id": target + "." + asset,
+                "event_id": raw["decision_session"] + "." + target + "." + asset,
                 "decision_id": target,
                 "order_id": None,
                 "session": raw["decision_session"],
@@ -760,9 +759,9 @@ def execution_event_rows(section, raw, report):
         requested, filled = raw["legal_quantity"], None if raw["submitted_quantity"] else 0
     else:
         identifier, kind, cause = raw["fill_id"], "filled", None
-        requested = filled = raw["quantity"]
+        requested, filled = parent_quantity((raw["session"], raw["order_id"])), raw["quantity"]
     yield {
-        "event_id": identifier,
+        "event_id": raw["session"] + "." + identifier,
         "decision_id": target,
         "order_id": raw.get("order_id"),
         "session": raw["session"],

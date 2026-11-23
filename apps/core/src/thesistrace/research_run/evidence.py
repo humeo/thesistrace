@@ -427,6 +427,19 @@ class ResultEvidence:
     def closing_performance(self):
         return {"peak": str(self._closing_peak), "drawdown": str(self._closing_drawdown)}
 
+    def observe_portfolio_chunk(self, chunk):
+        self.observe_close_rows(chunk["strategy_daily_observations"])
+        self._strategy.observe_fills(chunk["strategy_events"].get("strategy_fills", ()))
+
+    def portfolio_report(self, final_values):
+        if self._closing_nav is None:
+            raise ResearchResultError("Strategy did not produce a closing valuation")
+        return portfolio_report(
+            self.scope.input.research_plan, final_values, self.scope.sessions,
+            self._strategy.buys_on, self.scope.input.execution_terms,
+            self._closing_nav, self._closing_drawdown,
+        )
+
     def bind_strategy_partitions(
         self,
         partitions: Sequence[tuple[int, StagedPayload, int, str, str]],
@@ -618,10 +631,5 @@ class ResultEvidence:
         else:
             payloads.update(self._strategy.finish())
             if (frozen := self.scope.input.research_plan) is not None:
-                payloads["research_report"] = portfolio_report(
-                    frozen, final_values, self.scope.sessions,
-                    self._strategy.buys_on,
-                    self.scope.input.execution_terms,
-                    self._closing_nav, self._closing_drawdown,
-                )
+                payloads["research_report"] = self.portfolio_report(final_values)
         return AssembledResultEvidence(payloads, holdings, self.scope.sessions)

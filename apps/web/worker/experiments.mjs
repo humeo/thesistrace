@@ -5,8 +5,8 @@ import { admitExperiment, experimentDetail, previousReceipt } from "./experiment
 import { signalRequirements } from "./factor-expression.mjs";
 import { bootstrap } from "./reports.mjs";
 import { notifyExperiment } from "./completion-events.mjs";
-import { catalogVersion,selectResearchData, SnapshotCoverageError } from "./data-versions.mjs";
-import {portfolioInputs} from "./portfolio.mjs";
+import { catalogVersion,requireFamilyCoverage,selectResearchData, SnapshotCoverageError } from "./data-versions.mjs";
+import {portfolioInputs,validateStrategyPrograms} from "./portfolio.mjs";
 
 export function requireScopes(actor, scopes) {
   for (const scope of scopes) {
@@ -73,14 +73,7 @@ function validateFactor(task, run, manifest, definition) {
   if (families.has("equity.industry_membership")) fields.add("industry_membership");
   for (const family of families) {
     const from = family === "equity.industry_membership" && !industryWarmup ? first : first - lookback;
-    const coverage = manifest.family_coverage[family];
-    const neededFrom=manifest.research_sessions[from];
-    const observation=manifest.field_coverage?.[family];
-    const gap=observation?.known_gaps.some(range=>range.from<=period.decision_to && range.to>=neededFrom);
-    if (!coverage || coverage.start > neededFrom || coverage.end < period.decision_to || gap ||
-        (observation && (!observation.published_through || observation.published_through<period.decision_to))) {
-      throw new SnapshotCoverageError("Required data family does not cover the study period: " + family, "/run/data_ref");
-    }
+    requireFamilyCoverage(manifest,family,manifest.research_sessions[from],period.decision_to);
   }
   const total=last-first+1;
   const maturityIndex=last+task.label.entry_offset_sessions+Math.max(...task.label.holding_sessions);
@@ -130,6 +123,7 @@ export async function validatePlan(env,actor,raw) {
       const strategy=task.kind==="strategy_backtest" || (!task.kind && !!task.strategy);
       if (!validDraftFields(strategy ? "StrategyTask" : "FactorTask",task)) invalid("Invalid draft task fields","/plan/task");
       const policy=task.strategy?.policy;
+      if(policy)validateStrategyPrograms(policy);
       const signals=[task.signal,policy?.score,...Object.values(policy?.signals ?? {})].filter(Boolean);
       for (const input of signals) {
         const {definition}=await resolveSignal(env.DB,owner,manifest.catalog_ref,input,useScope);

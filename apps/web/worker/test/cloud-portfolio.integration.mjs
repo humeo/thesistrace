@@ -17,7 +17,8 @@ test("cash strategy is admitted offline through MCP and retrieved unchanged thro
   const {env,rest,subject,clientFor}=await workspaceClient(t);
   const {manifest}=await publishRunFixture(env);
   await env.REPORTS.put("data/catalogs/"+manifest.catalog_ref+".json",JSON.stringify({catalog_ref:manifest.catalog_ref,entries:[
-    {kind:"market_rules",id:"cn_a_daily_lots_v1"},{kind:"cost_model",id:"cn_a_commission_3bp_v1"}]}));
+    {kind:"market_rules",id:"market",detail:{definition_ref:"cn_a_daily_lots_v1"}},
+    {kind:"cost_model",id:"commission",detail:{definition_ref:"cn_a_commission_3bp_v1"}}]}));
   const args=cashBacktest(manifest.catalog_ref,manifest.data_ref,"2025-09-01","2025-09-02");
   const actor=await clientFor(subject,"research:execute research:read");
   const preview=(await actor.callTool({name:"validate_plan",arguments:{plan:args.plan,context:{mode:"historical",run:args.run}}})).structuredContent;
@@ -36,11 +37,20 @@ test("cash strategy is admitted offline through MCP and retrieved unchanged thro
   const replay=(await actor.callTool({name:"run_experiment",arguments:args})).structuredContent;
   assert.equal(replay.experiment_id,id);
   assert.equal(replay.replayed,true);
+  const invalid=structuredClone(args);
+  invalid.plan.task.strategy.policy={kind:"direct_python",universe_ref:"top3000",
+    program:{runtime_ref:"python.daily.v5",source:"def missing(:"}};
+  const canonical=await (await env.REPORTS.get("data/catalogs/"+manifest.catalog_ref+".json")).json();
+  canonical.entries.push({kind:"runtime",id:"python",detail:{definition_ref:"python.daily.v5"}});
+  await env.REPORTS.put("data/catalogs/"+manifest.catalog_ref+".json",JSON.stringify(canonical));
+  const diagnosed=(await actor.callTool({name:"validate_plan",arguments:{plan:invalid.plan,context:{mode:"historical",run:invalid.run}}})).structuredContent;
+  assert.equal(diagnosed.valid,false);
+  assert.equal(diagnosed.issues[0].path,"/plan/task/strategy/policy/program/source");
 });
 
 test("cash settlement and consecutive strategy handover on the real research node",async t=>{
   const {env,rest,subject,clientFor}=await workspaceClient(t);
-  const market=await prepareComputeMarket(t,env,{benchmark:true});
+  const market=await prepareComputeMarket(t,env,{benchmark:true,revision:true});
   const poll=market.pollFrom(await nodeBridge(t,env));
   const {catalog_ref,data_ref,research_sessions:days}=market.manifest;
   const client=await clientFor(subject,"research:execute research:read");
@@ -70,6 +80,23 @@ test("cash settlement and consecutive strategy handover on the real research nod
   const evidence=a.tables.find(t=>t.name==="execution_events").evidence_ref;
   const events=await call("read_evidence",{evidence_ref:evidence,select:["event_kind","filled_shares"]});
   assert.deepEqual(events.rows.map(r=>r.values.event_kind).sort(),["filled","pending_at_cutoff"]);
+  const partial=structuredClone(args);
+  partial.request_id="settled-open";
+  partial.run.period={decision_from:days[20],decision_to:days[20],observe_through:days[21]+"T10:30:00+08:00"};
+  const intraday=await finish(await call("run_experiment",partial));
+  assert.equal(intraday.last_valued_at,days[20]+"T15:00:00+08:00");
+  assert.equal(intraday.account_snapshot.cash,"3999.70");
+  assert.deepEqual((await table(intraday.result_ref,"portfolio_daily_account",["session","net_asset_value"])).rows.map(r=>r.values),
+    [{session:days[20],net_asset_value:"5000.00"}]);
+  const large=structuredClone(args);
+  large.request_id="split-parent";large.plan.task.strategy.policy.amount="10001000.00";
+  large.run.initial_state.amount="11000000.00";
+  const big=await finish(await call("run_experiment",large));
+  const bigEvidence=big.tables.find(t=>t.name==="execution_events").evidence_ref;
+  const split=await call("read_evidence",{evidence_ref:bigEvidence,select:["event_id","event_kind","target_shares","filled_shares"]});
+  const fills=split.rows.map(r=>r.values).filter(r=>r.event_kind==="filled");
+  assert.deepEqual(fills.map(r=>r.filled_shares).sort((x,y)=>x-y),[100,1_000_000]);
+  assert.ok(fills.every(r=>r.target_shares===1_000_100 && r.event_id.startsWith(days[21]+".")));
   const b=structuredClone(args);
   b.request_id="cash-takeover";
   b.run.period={decision_from:days[22],decision_to:days[22]};
@@ -105,6 +132,15 @@ test("cash settlement and consecutive strategy handover on the real research nod
   const readonly=await clientFor(subject,"research:read");
   assert.equal((await readonly.callTool({name:"run_experiment",arguments:b})).structuredContent.error.code,"FORBIDDEN");
   assert.equal((await noRead.callTool({name:"run_experiment",arguments:b})).structuredContent.error.code,"FORBIDDEN");
+  await env.DB.prepare("INSERT INTO data_versions(data_ref,catalog_ref,manifest_key,published_at) VALUES(?,?,?,?)")
+    .bind(market.revised,catalog_ref,"data/versions/"+market.revised+".json","2099-01-01").run();
+  const revision=structuredClone(b);revision.request_id="missing-close";revision.run.data_ref=market.revised;
+  const rejected=await post(revision);
+  assert.equal(rejected.status,422,await rejected.clone().text());
+  assert.equal((await rejected.json()).error.path,"/run/initial_state/account_ref");
+  delete revision.run.data_ref;
+  const compatible=await call("run_experiment",revision);
+  assert.equal((await (await rest("/api/experiments/"+compatible.experiment_id)).json()).run.data_ref,data_ref);
 });
 
 test("same-stage sales finance whole-lot purchases under either execution time",async t=>{

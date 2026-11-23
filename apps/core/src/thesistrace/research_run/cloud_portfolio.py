@@ -2,23 +2,24 @@
 
 import json
 from bisect import bisect_right
-from collections import Counter, defaultdict
 from datetime import UTC, date, datetime
-from decimal import Decimal, localcontext
+from decimal import localcontext
 from hashlib import sha256
+from tempfile import TemporaryFile
 
 from thesistrace.alpha_language import alpha_language
 from thesistrace.benchmark.snapshot import decode_snapshot
 from thesistrace.data.admission import snapshot_from_generation
 from thesistrace.data.exchange_calendar import exchange_sessions
+from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_authoring.experiments import strategy_command
 from thesistrace.research_authoring.plans import handover_portfolio, strategy_observation
 from thesistrace.research_authoring.programs import compile_program_policy
 from thesistrace.research_kernel.numeric import ACCOUNTING_CONTEXT
 from thesistrace.research_run.cloud_table import stage_table
+from thesistrace.research_run.evidence import ResultEvidence
 from thesistrace.research_run.execution import calculate_generation_chunks
 from thesistrace.research_run.models import FrozenResearchPlan
-from thesistrace.research_run.reporting import portfolio_report
 from thesistrace.research_run.reports import (
     execution_event_rows,
     portfolio_daily_rows,
@@ -114,41 +115,47 @@ def run_portfolio(claim, store, dataset, read, write, check):
         check()
         return False
 
+    evidence = ResultEvidence(immutable)
     daily = []
-    events = defaultdict(list)
-    for message in calculate_generation_chunks(
-        store, generation, immutable, cancel_requested=cancelled
-    ):
-        chunk = message["chunk"]
-        daily.extend(chunk["strategy_daily_observations"])
-        for section in (
-            "strategy_fills",
-            "strategy_orders",
-            "strategy_targets",
-            "strategy_execution_constraints",
+    final = None
+    with TemporaryFile() as events:
+        for message in calculate_generation_chunks(
+            store, generation, immutable, cancel_requested=cancelled
         ):
-            events[section].extend(chunk["strategy_events"].get(section, ()))
-        final = chunk["final_values"]
-    if not final or not daily:
-        raise ValueError("Strategy did not produce a closing account")
-    terms = immutable.execution_terms
-    sessions = [row["session"] for row in daily]
-    priced = daily[:-1] if terms.get("settled_at") else daily
-    peak = Decimal(command.initial_cash_cny)
-    drawdown = Decimal(0)
-    for row in priced:
-        closing = Decimal(row["net_nav"]).quantize(Decimal("0.01"))
-        peak = max(peak, closing)
-        drawdown = max(drawdown, 1 - closing / peak)
+            chunk = message["chunk"]
+            evidence.observe_portfolio_chunk(chunk)
+            daily.extend(chunk["strategy_daily_observations"])
+            events.write(canonical_json_bytes({
+                section: chunk["strategy_events"].get(section, [])
+                for section in ("strategy_fills", "strategy_orders", "strategy_targets",
+                                "strategy_execution_constraints")
+            }) + b"\n")
+            final = chunk["final_values"]
+        if not final:
+            raise ValueError("Strategy did not produce a closing account")
+        report = evidence.portfolio_report(final).value
+        events.seek(0)
+        stage_portfolio(claim, dataset, frozen, final, daily, report, events, write)
 
-    def locked(session):
-        result = Counter()
-        for fill in events["strategy_fills"]:
-            if fill["side"] == "buy" and fill["session"] == session:
-                result[fill["instrument_id"]] += fill["quantity"]
-        return dict(result)
 
-    report = portfolio_report(frozen, final, sessions, locked, terms, closing, drawdown).value
+def event_rows(events, report):
+    for line in events:
+        sections = json.loads(line)
+        orders = {
+            (row["session"], row["order_id"]): row["legal_quantity"]
+            for row in sections["strategy_orders"]
+        }
+
+        rows = (
+            row
+            for section, items in sections.items()
+            for item in items
+            for row in execution_event_rows(section, item, report, orders.__getitem__)
+        )
+        yield from sorted(rows, key=lambda row: row["event_id"])
+
+
+def stage_portfolio(claim, dataset, frozen, final, daily, report, events, write):
     ref = "result_" + claim["lease_id"]
     prefix = claim["publish_prefix"]
     account = {**report["account_snapshot"], "account_ref": "account." + ref}
@@ -159,22 +166,17 @@ def run_portfolio(claim, store, dataset, read, write, check):
         {
             "account": account,
             "positions": positions,
-            "generation_sha256": generation,
+            "generation_sha256": dataset["generation_sha256"],
             "data_ref": dataset["data_ref"],
         },
     )
     values = {
         "portfolio_summary": report["summary"],
         "portfolio_daily_account": portfolio_daily_rows(
-            priced, report, sessions[0], report["last_valued_at"][:10]
+            daily, report, daily[0]["session"], report["last_valued_at"][:10]
         ),
         "terminal_holdings": terminal_holdings_rows(positions, report),
-        "execution_events": (
-            row
-            for section, items in events.items()
-            for item in items
-            for row in execution_event_rows(section, item, report)
-        ),
+        "execution_events": event_rows(events, report),
     }
     files, keys = {}, {}
     for table in report["tables"]:
@@ -182,7 +184,10 @@ def run_portfolio(claim, store, dataset, read, write, check):
         if table["kind"] == "evidence":
             table["evidence_ref"] = name + "." + ref
         keys[name] = prefix + name + ".json"
-        files[name] = stage_table(keys[name], ref, table, values[name], report["coverage"], write)
+        files[name] = stage_table(
+            keys[name], ref, table, values[name], report["coverage"], write,
+            ordered=name == "execution_events",
+        )
     manifest = {
         "view": "manifest",
         "result_ref": ref,

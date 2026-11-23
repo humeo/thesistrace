@@ -4,6 +4,15 @@ export class SnapshotCoverageError extends ResearchError {
   constructor(message,path,field=null) { super("INVALID_PLAN",message,path); this.field=field; }
 }
 
+export function requireFamilyCoverage(manifest,family,begin,end) {
+  const bounds=manifest.family_coverage[family],quality=manifest.field_coverage?.[family];
+  if(!bounds || bounds.start>begin || bounds.end<end ||
+     (quality && (!quality.published_through || quality.published_through<end ||
+        quality.known_gaps.some(g=>g.from<=end && g.to>=begin)))) {
+    throw new SnapshotCoverageError("Required data family does not cover the study period: "+family,"/run/data_ref");
+  }
+}
+
 export async function readLanguageCatalog(env,catalogRef){
   const file=await env.REPORTS.get("data/catalogs/"+catalogRef+".json");
   const catalog=file && await file.json();
@@ -33,7 +42,7 @@ export async function catalogVersion(env,dataRef,catalogRef) {
 }
 
 // Published rows are immutable. Seek backwards only when an input is missing from a newer snapshot.
-export async function selectResearchData(env,dataRef,catalogRef,period,inspect) {
+export async function selectResearchData(env,dataRef,catalogRef,period,inspect,verify) {
   const db=env.DB;
   let row=dataRef ? await db.prepare("SELECT * FROM data_versions WHERE data_ref=?").bind(dataRef).first() :
     await db.prepare("SELECT * FROM data_versions WHERE catalog_ref=? ORDER BY published_at DESC,data_ref DESC LIMIT 1").bind(catalogRef).first();
@@ -50,7 +59,9 @@ export async function selectResearchData(env,dataRef,catalogRef,period,inspect) 
         inspect({...language,...JSON.parse(row.coverage_json)});
         manifest=await readPublishedData(env,row);
       }
-      return {row,manifest,value:inspect(manifest)};
+      const value=inspect(manifest);
+      if(verify)await verify(manifest);
+      return {row,manifest,value};
     }
     catch(error){
       if(dataRef || !(error instanceof SnapshotCoverageError)) throw error;

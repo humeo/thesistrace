@@ -1,11 +1,40 @@
 import {ResearchError} from "./errors.mjs";
-import {readLanguageCatalog,selectResearchData,SnapshotCoverageError} from "./data-versions.mjs";
+import {parser} from "@lezer/python";
+import {readLanguageCatalog,requireFamilyCoverage,selectResearchData,SnapshotCoverageError} from "./data-versions.mjs";
 import {signalRequirements} from "./factor-expression.mjs";
 import {matchesSchema} from "./contract.mjs";
+import {sha256} from "./sha256.mjs";
 
 const path="/plan/task/strategy";
 const invalid=(message,field)=>{throw new ResearchError("INVALID_PLAN",message,field);};
 const absent=()=>new ResearchError("NOT_FOUND","Source account was not found","/run/initial_state/account_ref");
+
+export function validateStrategyPrograms(policy){
+  function check(program,location,module){
+    if(program?.source===undefined)return;
+    const source=program.source,tree=parser.parse(source),field=path+"/policy/"+location+"/source";
+    tree.iterate({enter(node){if(node.type.isError)invalid("Invalid Python syntax",field);}});
+    const entries=new Set();
+    for(let node=tree.topNode.firstChild;node;node=node.nextSibling){
+      const def=node.name==="DecoratedStatement"?node.getChild("FunctionDefinition"):node;
+      if(def?.name!=="FunctionDefinition")continue;
+      const token=def.getChild("VariableName");
+      const name=source.slice(token.from,token.to);
+      entries.add(name);
+      if(name!=="decide" && name!=="compute")continue;
+      const params=def.getChild("ParamList");
+      let plain=true;
+      for(let part=params.firstChild;part;part=part.nextSibling)
+        if(!["(",")",",","Comment","VariableName"].includes(part.name))plain=false;
+      if(plain && params.getChildren("VariableName").length!==(name==="decide"?3:2))
+        invalid("Python entry point has the wrong number of parameters",field);
+    }
+    if(!entries.has("decide") && (module || !entries.has("compute")))
+      invalid(module?"Framework modules require decide":"Define compute or decide",field);
+  }
+  check(policy.program,"program",false);
+  for(const [slot,module] of Object.entries(policy.modules??{}))check(module.program,"modules/"+slot+"/program",true);
+}
 
 async function sourceAccount(env,owner,accountRef,useScope){
   if(!accountRef.startsWith("account."))throw absent();
@@ -25,6 +54,48 @@ async function sourceAccount(env,owner,accountRef,useScope){
   return {...account_file,account_ref:accountRef,as_of:manifest.last_valued_at,data_ref:manifest.data_ref};
 }
 
+async function checkHandover(env,source,period){
+  const unavailable=()=>new ResearchError("TEMPORARILY_UNAVAILABLE","Source settlement evidence is unavailable");
+  const body=await env.REPORTS.get(source.key,{onlyIf:{etagMatches:source.etag}});
+  if(!body || !("json" in body))throw unavailable();
+  const original=await body.json();
+  if(original.account.account_ref!==source.account_ref || original.account.as_of!==source.as_of ||
+      original.data_ref!==source.data_ref || !Array.isArray(original.positions))throw unavailable();
+  const held=original.positions.map(p=>p.instrument_id),day=source.as_of.slice(0,10);
+  async function read(generation){
+    const directory=await env.REPORTS.get("data/settlement/"+generation+".json");
+    if(!directory)throw unavailable();
+    const index=await directory.json();
+    if(index.generation_sha256!==generation)throw unavailable();
+    const digest=index.sessions[day];
+    if(!digest)throw new SnapshotCoverageError("Settlement session missing in selected data","/run/data_ref");
+    const object=held.length && await env.REPORTS.get("data/settlement/marks/"+digest+".json");
+    if(held.length && !object)throw unavailable();
+    if(!held.length)return {index};
+    const bytes=await object.arrayBuffer();
+    if(await sha256(bytes)!==digest)throw unavailable();
+    const marks=JSON.parse(new TextDecoder().decode(bytes));
+    return {index,valued:new Set(marks.valued),today:new Set(marks.basis_today),carried:marks.basis_carried_from};
+  }
+  let prior;
+  return async manifest=>{
+    const current=await read(manifest.generation_sha256);
+    if(current.index.gaps_before.some(d=>d>=period.decision_from && d<=period.observe_through.slice(0,10)))
+      throw new SnapshotCoverageError("Missing exchange sessions during handover","/run/data_ref");
+    for(const asset of held)if(!current.valued.has(asset))
+      throw new SnapshotCoverageError("Missing baseline close for "+asset,"/run/initial_state/account_ref");
+    if(!held.length || manifest.generation_sha256===original.generation_sha256)return;
+    prior??=await read(original.generation_sha256);
+    if(current.index.factor_family===prior.index.factor_family)return;
+    const basis=(marks,asset)=>marks.today.has(asset)?day:marks.carried[asset];
+    for(const asset of held){
+      const target=basis(current,asset);
+      if(!target || target!==basis(prior,asset))
+        throw new SnapshotCoverageError("Missing common settlement basis for "+asset,"/run/initial_state/account_ref");
+    }
+  };
+}
+
 export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
   const {policy,execution}=plan.task.strategy;
   if(!run.initial_state)invalid("Strategy backtests require a starting account","/run/initial_state");
@@ -34,12 +105,13 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
   if(source && source.next_session!==run.period.decision_from)invalid("Start on the next exchange session after the source close","/run/initial_state/account_ref");
   const catalog=await readLanguageCatalog(env,plan.catalog_ref);
   const rule=(kind,ref,field)=>{
-    const item=catalog.entries.find(x=>x.kind===kind && (x.detail?.definition_ref??x.id)===ref);
+    const item=catalog.entries.find(x=>x.kind===kind && x.detail?.definition_ref===ref);
     if(!item)invalid("Unknown "+kind+" reference",field);
     return item;
   };
   rule("market_rules",execution.market_rules_ref,path+"/execution/market_rules_ref");
   rule("cost_model",execution.cost_model_ref,path+"/execution/cost_model_ref");
+  validateStrategyPrograms(policy);
   const resolved={};
   async function signal(container,key,name){
     const frozen=await resolve(container[key]);
@@ -62,6 +134,7 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
     }
   }
   if(policy.kind==="direct_python")rule("runtime",policy.program.runtime_ref,path+"/policy/program/runtime_ref");
+  const verify=source && await checkHandover(env,source,run.period);
   const {row:version,value:assessment}=await selectResearchData(env,run.data_ref,plan.catalog_ref,run.period,manifest=>{
     const calendar=manifest.research_sessions;
     const period=run.period,first=calendar.indexOf(period.decision_from),last=calendar.indexOf(period.decision_to);
@@ -71,31 +144,31 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
     if(first<0 || last<0 || end<0)throw new SnapshotCoverageError("Trading sessions are missing","/run/period");
     if(source && source.as_of!==calendar[first-1]+"T15:00:00+08:00")throw new SnapshotCoverageError("The dataset lacks the previous settled close","/run/data_ref");
     const universes=new Set(policy.universe_ref?[policy.universe_ref]:[]);
-    const families=new Set(["equity.eod_price"]),fields=new Set();
-    if(policy.program || Object.values(policy.modules??{}).some(m=>m.program))families.add("equity.industry_membership");
+    const families=new Map([["equity.eod_price",0]]),fields=new Set();
+    if(policy.program || Object.values(policy.modules??{}).some(m=>m.program))families.set("equity.industry_membership",0);
     let warmup=0;
     for(const {definition} of Object.values(resolved)){
       const r=signalRequirements(definition.expression,manifest);
       warmup=Math.max(warmup,r.lookback);
-      for(const family of r.families)families.add(family);
+      if(definition.neutralization==="industry")r.families.add("equity.industry_membership");
+      for(const family of r.families){
+        const history=family==="equity.industry_membership" && !r.industryWarmup?0:r.lookback;
+        families.set(family,Math.max(families.get(family)??0,history));
+      }
       for(const field of r.fields)fields.add(field);
-      if(definition.neutralization==="industry")families.add("equity.industry_membership");
+      if(r.families.has("equity.industry_membership"))fields.add("industry_membership");
       universes.add(definition.universe_ref);
     }
     if([...universes].some(u=>!manifest.universes.includes(u)))invalid("Unknown strategy universe",path+"/policy");
     if(first<warmup)throw new SnapshotCoverageError("Insufficient warmup sessions","/run/period/decision_from");
-    for(const family of families){
-      const bounds=manifest.family_coverage[family],quality=manifest.field_coverage?.[family],begin=calendar[first-warmup];
-      if(!bounds || bounds.start>begin || bounds.end<cutoff || (quality && (!quality.published_through || quality.published_through<cutoff ||
-          quality.known_gaps.some(g=>g.from<=cutoff && g.to>=begin))))throw new SnapshotCoverageError("Insufficient strategy data coverage: "+family,"/run/data_ref");
-    }
+    for(const [family,history] of families)requireFamilyCoverage(manifest,family,calendar[first-history],cutoff);
     const total=end-first+1;
     return {total,warmup_sessions:warmup,last_label_matures_at:null,dependencies:[
       ...(fields.size?[{stage:"signal",fields:[...fields].sort(),rule_refs:[...universes].sort()}]:[]),
       {stage:"decision",fields:[],rule_refs:[...universes].sort()},
       {stage:"execution",fields:[execution.at.slice(5)],rule_refs:[execution.market_rules_ref,execution.cost_model_ref]},
       {stage:"valuation",fields:["close"],rule_refs:[]}],estimate:{sessions:total+warmup,max_assets:null,evidence_rows:null,evidence_bytes:null}};
-  });
+  },verify);
   return {version,assessment,resolved,account:source,evidence:{level:"standard",tables:["portfolio_summary","portfolio_daily_account","terminal_holdings","execution_events"]
     .map(table=>({table,retention_days:null,renewable:false}))}};
 }

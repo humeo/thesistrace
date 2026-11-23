@@ -13,6 +13,7 @@ from thesistrace.data.cloud_publication import (
     put_immutable,
     restore_dataset,
     stage_inventory,
+    stage_settlement_coverage,
     write_json,
 )
 from thesistrace.data.generation_store import MountedGenerationStore
@@ -47,6 +48,7 @@ def certify(source, version, manifest_key, read, put):
     ):
         raise ValueError("Retained language catalog differs from the published generation")
     current["benchmark_sha256"] = raw_hash
+    stage_settlement_coverage(source, generation, put, check)
     catalog = catalog_document()
     write_json(f"data/catalogs/{catalog['catalog_ref']}.json", catalog, put, check)
     body = canonical_json_bytes(current)

@@ -1378,6 +1378,50 @@ class MountedGenerationStore:
             start = (end - 1) - (end - 1) % GENERATION_SESSION_PARTITION_COUNT
         return marks
 
+    def settlement_coverage(self, generation):
+        """Stream availability of marks at each close for offline account admission."""
+        root = self._read_family_generation_root(generation)
+        calendar = root["research_sessions"]
+        prices = self._family_table_reference(root, "equity.eod_price", "eod_prices")
+        states = self._family_table_reference(root, "equity.trading_state", "trading_states")
+        factors = self._family_table_reference(
+            root, "equity.adjustment_factor", "adjustment_factors"
+        )
+        family = _family_reference(root, "equity.adjustment_factor")["manifest_sha256"]
+        closed, basis = set(), {}
+        def by_day(days, table, day_field, fields, eligible):
+            result = {day: set() for day in days}
+            for row in self._open_table_sessions(
+                *table, selected_sessions=set(days), columns={day_field, "instrument_id", *fields}
+            ):
+                if eligible(row):
+                    result[str(row[day_field])].add(row["instrument_id"])
+            return result
+
+        for start in range(0, len(calendar), GENERATION_SESSION_PARTITION_COUNT):
+            days = calendar[start:start + GENERATION_SESSION_PARTITION_COUNT]
+            quotes = by_day(
+                days, prices, "session_date", ["close_adj"], lambda r: (r["close_adj"] or 0) > 0
+            )
+            observations = by_day(days, factors, "session_date", [], lambda _: True)
+            suspended = by_day(
+                days, states, "session", ["state"],
+                lambda r: r["state"] == "full_session_suspension",
+            )
+            for index, day in enumerate(days, start):
+                continuous = _has_previous_exchange_session(calendar, index)
+                carry = suspended[day] if continuous else set()
+                closed = quotes[day] | (carry & closed)
+                retained = (carry - observations[day]) & basis.keys()
+                basis = {asset: basis[asset] for asset in retained}
+                prior = dict(sorted(basis.items()))
+                basis.update(dict.fromkeys(observations[day], day))
+                yield day, continuous, family, {
+                    "valued": sorted(closed),
+                    "basis_today": sorted(observations[day]),
+                    "basis_carried_from": prior,
+                }
+
     def position_scale_changes(self, previous, current, session, instruments):
         """Compare holdings on their last mutually verified mark at settlement."""
         if not instruments or previous == current:

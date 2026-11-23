@@ -41,6 +41,7 @@ def stage_dataset(
     data_ref = "data_" + hashlib.sha256(canonical_json_bytes(identity)).hexdigest()
     admission = admission_manifest(data_ref, generations.open_admission(generation))
     admission["benchmark_sha256"] = benchmark_hash
+    stage_settlement_coverage(generations, generation, put, check)
 
     pages = stage_inventory(
         generations,
@@ -73,6 +74,27 @@ def write_json(key, document, put, check):
     check()
     put(key, content, digest)
     return digest
+
+
+def stage_settlement_coverage(store, generation, put, check):
+    """Precompute availability only. Instruments with the same coverage share one R2 object."""
+    sessions, gaps, staged = {}, [], set()
+    factor_family = None
+    for day, continuous, family, record in store.settlement_coverage(generation):
+        check()
+        factor_family = family
+        if not continuous:
+            gaps.append(day)
+        raw = canonical_json_bytes(record)
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest not in staged:
+            put(f"data/settlement/marks/{digest}.json", raw, digest)
+            staged.add(digest)
+        sessions[day] = digest
+    write_json(f"data/settlement/{generation}.json", {
+        "generation_sha256": generation, "factor_family": factor_family,
+        "sessions": sessions, "gaps_before": gaps,
+    }, put, check)
 
 
 def stage_inventory(

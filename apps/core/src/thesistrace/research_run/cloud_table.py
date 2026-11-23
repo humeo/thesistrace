@@ -87,12 +87,16 @@ class TableDirectory:
 
 
 def stage_table(
-    key: str, ref: str, table: dict, values: Iterable[dict], coverage: dict, write: Callable
+    key: str, ref: str, table: dict, values: Iterable[dict], coverage: dict, write: Callable,
+    *, ordered=False,
 ) -> dict:
     name = table["name"]
     columns = [column["name"] for column in table["columns"]]
     primary = table["primary_key"]
-    ordered = sorted(values, key=lambda row: tuple((row[k] is not None, row[k]) for k in primary))
+    if not ordered:
+        values = sorted(
+            values, key=lambda row: tuple((row[k] is not None, row[k]) for k in primary)
+        )
     header = {
         "view": "rows",
         "result_ref": ref,
@@ -107,7 +111,7 @@ def stage_table(
     ):
         index = TableDirectory(table, directory)
         payload.write(canonical_json_bytes(header)[:-1] + b',"rows":[')
-        for ordinal, row in enumerate(ordered):
+        for ordinal, row in enumerate(values):
             item = {"values": {col: row[col] for col in columns}}
             if name == "factor_daily_stats":
                 item["evidence_ref"] = "factor_samples." + ref
