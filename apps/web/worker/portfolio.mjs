@@ -4,6 +4,7 @@ import {validateStrategyPrograms} from "./strategy-program.mjs";
 export {validateStrategyPrograms} from "./strategy-program.mjs";
 import {readLanguageCatalog,requireFamilyCoverage,selectResearchData,SnapshotCoverageError} from "./data-versions.mjs";
 import {signalRequirements} from "./factor-expression.mjs";
+import {resolveFrozenRule} from "./experiments.mjs";
 import {matchesSchema} from "./contract.mjs";
 import {sha256} from "./sha256.mjs";
 
@@ -114,7 +115,7 @@ export async function trackingBasisGap(env,track,manifest){
 
 const signalPath=(policy,name)=>path+"/policy/"+(policy.kind==="top_k_equal_weight"?"score":"signals/"+name);
 
-export async function resolvePortfolio(env,plan,resolve){
+export async function resolvePortfolio(env,owner,plan,resolve,useScope){
   const {policy,execution}=plan.task.strategy;
   const catalog=await readLanguageCatalog(env,plan.catalog_ref);
   const rule=(kind,ref,field)=>{
@@ -123,7 +124,15 @@ export async function resolvePortfolio(env,plan,resolve){
     return item;
   };
   rule("market_rules",execution.market_rules_ref,path+"/execution/market_rules_ref");
-  rule("cost_model",execution.cost_model_ref,path+"/execution/cost_model_ref");
+  const resolved_rules={};
+  async function bind(ref,field){
+    const definition=await resolveFrozenRule(env.DB,owner,ref,useScope,field);
+    resolved_rules[ref]=definition;
+    return definition;
+  }
+  const costField=path+"/execution/cost_model_ref";
+  if(/^cost_[a-f0-9]{64}$/.test(execution.cost_model_ref))await bind(execution.cost_model_ref,costField);
+  else rule("cost_model",execution.cost_model_ref,costField);
   validateStrategyPrograms(policy);
   const resolved={};
   async function signal(container,key,name){
@@ -137,6 +146,12 @@ export async function resolvePortfolio(env,plan,resolve){
     for(const [slot,module] of Object.entries(policy.modules)){
       const root=path+"/policy/modules/"+slot;
       if(module.program){rule("runtime",module.program.runtime_ref,root+"/program/runtime_ref");continue;}
+      if(/^module_[a-f0-9]{64}$/.test(module.module_ref)){
+        const terms=await bind(module.module_ref,root+"/module_ref");
+        if(terms.slot!==slot || Object.keys(module.params??{}).length)
+          invalid("Module differs from the frozen framework step",root);
+        continue;
+      }
       const entry=rule("module",module.module_ref,root+"/module_ref");
       if(entry.detail.slot!==slot)invalid("Framework module belongs to another stage",root);
       const params=module.params??{};
@@ -147,7 +162,7 @@ export async function resolvePortfolio(env,plan,resolve){
     }
   }
   if(policy.kind==="direct_python")rule("runtime",policy.program.runtime_ref,path+"/policy/program/runtime_ref");
-  return resolved;
+  return {resolved,resolved_rules};
 }
 
 export function portfolioDependencies(plan,resolved,manifest){
@@ -182,7 +197,7 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
   if(run.initial_state.kind==="cash" && Number(run.initial_state.amount)>1_000_000_000)invalid("Initial cash exceeds the supported limit","/run/initial_state/amount");
   const source=run.initial_state.kind==="snapshot"?await sourceAccount(env,owner,run.initial_state.account_ref,useScope):null;
   if(source && source.next_session!==run.period.decision_from)invalid("Start on the next exchange session after the source close","/run/initial_state/account_ref");
-  const resolved=await resolvePortfolio(env,plan,resolve);
+  const {resolved,resolved_rules}=await resolvePortfolio(env,owner,plan,resolve,useScope);
   const handover=source && await checkHandover(env,source,run.period);
   const {row:version,value:assessment}=await selectResearchData(env,run.data_ref,plan.catalog_ref,run.period,manifest=>{
     const calendar=manifest.research_sessions;
@@ -201,6 +216,6 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
     if(handover)await handover(manifest);
     await checkOpeningTime(env,manifest,plan.task.strategy,run.period);
   });
-  return {version,assessment,resolved,account:source,evidence:{level:"standard",tables:["portfolio_summary","portfolio_daily_account","terminal_holdings","execution_events"]
+  return {version,assessment,resolved,resolved_rules,account:source,evidence:{level:"standard",tables:["portfolio_summary","portfolio_daily_account","terminal_holdings","execution_events"]
     .map(table=>({table,retention_days:table==="execution_events"?7:null,renewable:table==="execution_events"}))}};
 }

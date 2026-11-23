@@ -56,6 +56,12 @@ async function referenceValue(db,owner,ref,lookup,useScope,field){
   throw new ResearchError("NOT_FOUND","Research reference was not found",field);
 }
 
+export async function resolveFrozenRule(db,owner,ref,useScope,field) {
+  return referenceValue(db,owner,ref,table=>"SELECT r.value FROM "+table+
+    " e,json_each(e.frozen_json,'$.resolved_rules') r WHERE e.researcher_id=? AND e.deleted_at IS NULL AND r.key=? LIMIT 1",
+    useScope,field);
+}
+
 export async function resolvePlan(db, owner, input, useScope) {
   if (!input.plan_ref) return input;
   return referenceValue(db,owner,input.plan_ref,table=>"SELECT json_extract(frozen_json,'$.plan') AS value FROM "+table+
@@ -105,7 +111,7 @@ async function compileHistorical(env,owner,input,run,useScope) {
   const task = plan.task;
   normalizeResearch(plan,run);
   const resolve=(input,field)=>resolveSignal(env.DB,owner,plan.catalog_ref,input,useScope,field);
-  let version,assessment,resolved,evidence,account;
+  let version,assessment,resolved,evidence,account,resolved_rules={};
   if(task.kind==="factor_evaluation"){
     const subject=await resolve(task.signal);
     ({row:version,value:assessment}=await selectResearchData(env,run.data_ref,plan.catalog_ref,run.period,
@@ -114,13 +120,13 @@ async function compileHistorical(env,owner,input,run,useScope) {
     resolved={subject};
     evidence=factorEvidence(task,run.evidence_level);
   }else{
-    ({version,assessment,resolved,evidence,account}=await portfolioInputs(env,owner,plan,run,resolve,useScope));
+    ({version,assessment,resolved,evidence,account,resolved_rules}=await portfolioInputs(env,owner,plan,run,resolve,useScope));
   }
   run.data_ref=version.data_ref;
   const compileHash = await contentHash({ plan, context: { mode: "historical", run }, resolved_signals: resolved });
   const {total,...facts}=assessment;
   return {preview:{valid:true,scope:"complete",issues:[],compile_hash:compileHash,...facts},
-    frozen:{plan,run,resolved_signals:resolved,signals:Object.fromEntries(Object.entries(resolved).map(([name,s])=>[name,s.signal_ref])),compile_hash:compileHash,
+    frozen:{plan,run,resolved_signals:resolved,resolved_rules,signals:Object.fromEntries(Object.entries(resolved).map(([name,s])=>[name,s.signal_ref])),compile_hash:compileHash,
       plan_ref:"plan_"+await contentHash(plan),data_manifest_key:version.manifest_key,
       ...(account && {source_account:account}),evidence_policy:evidence,total_sessions:total}};
 }

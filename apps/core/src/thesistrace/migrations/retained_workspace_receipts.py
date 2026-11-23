@@ -6,11 +6,15 @@ from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 
+from pydantic import TypeAdapter
+
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_authoring.batches import BatchCommand, member_command
 from thesistrace.research_authoring.experiments import ExperimentCommand, _request_fingerprint
 from thesistrace.research_authoring.forward import StartForward
 from thesistrace.research_contract import canonical_json_numbers
+from thesistrace.research_run.models import ResearchRunSubmissionCommand
+from thesistrace.research_run.service import _admission_fingerprint
 
 
 def source_hash(op, raw):
@@ -116,6 +120,34 @@ def translate(doc, supplied, root):
 
     for item in doc["experiments"]:
         d = item["detail"]
+        key = item["request_id"]
+        original = originals.get((item["owner"], "research-runs.admit/v1", key))
+        if key and (original is not None or item.get("archived_header_ref")):
+            if original is not None:
+                command = TypeAdapter(ResearchRunSubmissionCommand).validate_python(original)
+                if _admission_fingerprint(command) != item["request_hash"]:
+                    doc["needs_review"].append(
+                        {
+                            "kind": "research-runs.admit/v1",
+                            "id": d["experiment_id"],
+                            "request_id": key,
+                            "reason": "Original v1 admission fingerprint differs",
+                        }
+                    )
+                    continue
+            # The 0018 projection certifies that the source had an archived report. The v1
+            # receipt still reserves its key; reusing it with a different v2 intent conflicts.
+            doc["retired_admissions"].append(
+                {
+                    "operation": "research-runs.admit/v1",
+                    "owner": item["owner"],
+                    "id": d["experiment_id"],
+                    "request_id": key,
+                    "source_hash": item["request_hash"],
+                    "header_ref": item.get("archived_header_ref"),
+                }
+            )
+            continue
         candidates = (
             [
                 {

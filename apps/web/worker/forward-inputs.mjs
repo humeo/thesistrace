@@ -17,13 +17,14 @@ export async function forwardInputs(env,owner,input,context,useScope){
   if(Number(context.initial_state.amount)>1_000_000_000)throw invalid("Initial cash exceeds the supported limit","/context/initial_state/amount");
   plan.task.strategy.execution.unfilled??="cancel_remainder";
   const {manifest}=await catalogVersion(env,undefined,plan.catalog_ref);
-  const resolved=await resolvePortfolio(env,plan,(value,field)=>resolveSignal(env.DB,owner,plan.catalog_ref,value,useScope,field));
+  const {resolved,resolved_rules}=await resolvePortfolio(env,owner,plan,
+    (value,field)=>resolveSignal(env.DB,owner,plan.catalog_ref,value,useScope,field),useScope);
   const {warmup,families,dependencies}=portfolioDependencies(plan,resolved,{...manifest,fields:manifest.catalog_fields});
   const compile_hash=await contentHash({plan,context,resolved_signals:resolved});
   const signals=Object.fromEntries(Object.entries(resolved).map(([name,s])=>[name,s.signal_ref]));
   return {manifest,preview:{valid:true,scope:"complete",issues:[],compile_hash,dependencies,warmup_sessions:warmup,
     last_label_matures_at:null,estimate:{sessions:null,max_assets:null,evidence_rows:null,evidence_bytes:null}},
-    frozen:{plan,plan_ref:"plan_"+await contentHash(plan),compile_hash,resolved_signals:resolved,signals,
+    frozen:{plan,plan_ref:"plan_"+await contentHash(plan),compile_hash,resolved_signals:resolved,signals,resolved_rules,
       initial_state:context.initial_state,calculation_initial_state:context.initial_state,evidence_policy:evidencePolicy,dependencies,families:Object.fromEntries(families),warmup}};
 }
 

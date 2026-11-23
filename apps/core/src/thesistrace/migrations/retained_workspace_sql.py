@@ -164,7 +164,11 @@ def statements(doc, digest):
             k: d[k]
             for k in ("run", "plan", "plan_ref", "signals", "resolved_signals", "evidence_policy")
         }
-        frozen.update(compile_hash=f["compile_hash"], source_scopes=grants(f.get("source_grants")))
+        frozen.update(
+            resolved_rules=item["resolved_rules"],
+            compile_hash=f["compile_hash"],
+            source_scopes=grants(f.get("source_grants")),
+        )
         progress = d["progress"]
         insert(
             "experiments",
@@ -306,6 +310,7 @@ def statements(doc, digest):
             )
         }
         frozen.update(item["dependencies"])
+        frozen["resolved_rules"] = item["resolved_rules"]
         frozen["calculation_initial_state"] = origin["calculation_initial_state"]
         context = {
             "mode": "forward",

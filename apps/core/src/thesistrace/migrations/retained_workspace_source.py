@@ -9,12 +9,24 @@ from thesistrace.data.cloud_publication import stage_dataset
 from thesistrace.data.exchange_calendar import exchange_sessions
 from thesistrace.data.generation_store import MountedGenerationStore
 from thesistrace.data.lifecycle import DatasetLifecycle
+from thesistrace.migrations.research_versions_0018 import MIGRATION
 from thesistrace.migrations.research_versions_0018 import TARGET as PG_SOURCE
 from thesistrace.migrations.retained_workspace_reports import export_report
 from thesistrace.research_access import ResearchActor
 from thesistrace.research_authoring.experiments import ExperimentQuery
 from thesistrace.research_authoring.forward import GetForward
+from thesistrace.research_authoring.plans import definition_ref, frozen_rule_refs
 from thesistrace.research_errors import ResearchOperationError
+
+
+def certified_rules(plan, bindings):
+    rules = {}
+    for kind, ref in frozen_rule_refs(plan):
+        terms = bindings.get(ref)
+        if not isinstance(terms, dict) or definition_ref(kind, terms) != ref:
+            raise ValueError("Original definition is unavailable for " + ref)
+        rules[ref] = terms
+    return rules
 
 
 def capture(runtime, settings, identities, objects):
@@ -50,6 +62,7 @@ def capture(runtime, settings, identities, objects):
         "tracks": [],
         "tombstones": [],
         "archived_submissions": [],
+        "retired_admissions": [],
         "forward_actions": [],
         "needs_review": [],
     }
@@ -167,7 +180,16 @@ def capture(runtime, settings, identities, objects):
                     "request_hash": row["request_fingerprint"],
                     "quota_state": row["quota_state"],
                 }
+                record["resolved_rules"] = certified_rules(
+                    detail["plan"], frozen.get("resolved_rules", {})
+                )
                 if detail["result_ref"]:
+                    documents = runtime.results.references.result_documents(detail["result_ref"])
+                    if documents.header.provenance == {
+                        "source": detail["result_ref"],
+                        "migration": MIGRATION,
+                    }:
+                        record["archived_header_ref"] = documents.header.manifest_sha256
                     package["reports"].append(
                         {
                             **export_report(
@@ -250,6 +272,9 @@ def capture(runtime, settings, identities, objects):
                     "blocked",
                 }:
                     raise ValueError("Finish the active tracking advance before migration")
+                row["resolved_rules"] = certified_rules(
+                    detail["plan"], row["origin"].get("resolved_rules", {})
+                )
                 head = lifecycle.snapshot_publication()
                 if not head:
                     raise ValueError("The source tracking catalog is unavailable")
@@ -311,6 +336,7 @@ def capture(runtime, settings, identities, objects):
                         "owner": owner,
                         "detail": detail,
                         "origin": row["origin"],
+                        "resolved_rules": row["resolved_rules"],
                         "publications": refs,
                         "selected": row["quota_selected"],
                         "catalog_data_ref": head[0],

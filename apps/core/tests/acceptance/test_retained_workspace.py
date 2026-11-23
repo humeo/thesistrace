@@ -54,31 +54,7 @@ def isolated_clone(settings, root):
             conn.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
 
 
-@pytest.mark.skipif(not core_environment_is_configured(), reason="isolated source cluster required")
-def test_retained_workspace(tmp_path, monkeypatch):
-    from thesistrace.researcher.quota import QuotaPolicy
-
-    policy = QuotaPolicy(
-        timezone="Asia/Shanghai",
-        weekly_model_budget_nanodollars=None,
-        daily_run_limit=20,
-        active_daily_track_limit=10,
-    )
-    monkeypatch.setattr(
-        "thesistrace.entrypoints.runtime.quota_policy_lookup", lambda _origin: lambda _id: policy
-    )
-    evidence_dir = Path(os.getenv("THESISTRACE_RETAINED_EVIDENCE", tmp_path))
-    evidence_dir.mkdir(exist_ok=True, parents=True)
-    journal = evidence_dir / f"retained-{uuid4().hex}.jsonl"
-
-    def record(phase, **observed):
-        with journal.open("a") as log:
-            log.write(
-                json.dumps({"time": datetime.now(UTC).isoformat(), "phase": phase, **observed})
-                + "\n"
-            )
-
-    settings = isolated_core_settings(tmp_path / "data")
+def use_source_postgres_tools(tmp_path, monkeypatch):
     # Use the same PostgreSQL major as the isolated source and clone.
     project = os.environ["THESISTRACE_TEST_PROJECT_NAME"]
     containers = subprocess.check_output(
@@ -104,6 +80,34 @@ def test_retained_workspace(tmp_path, monkeypatch):
         )
         executable.chmod(0o700)
     monkeypatch.setenv("PATH", str(directory) + os.pathsep + os.environ["PATH"])
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="isolated source cluster required")
+def test_retained_workspace(tmp_path, monkeypatch):
+    from thesistrace.researcher.quota import QuotaPolicy
+
+    policy = QuotaPolicy(
+        timezone="Asia/Shanghai",
+        weekly_model_budget_nanodollars=None,
+        daily_run_limit=20,
+        active_daily_track_limit=10,
+    )
+    monkeypatch.setattr(
+        "thesistrace.entrypoints.runtime.quota_policy_lookup", lambda _origin: lambda _id: policy
+    )
+    evidence_dir = Path(os.getenv("THESISTRACE_RETAINED_EVIDENCE", tmp_path))
+    evidence_dir.mkdir(exist_ok=True, parents=True)
+    journal = evidence_dir / f"retained-{uuid4().hex}.jsonl"
+
+    def record(phase, **observed):
+        with journal.open("a") as log:
+            log.write(
+                json.dumps({"time": datetime.now(UTC).isoformat(), "phase": phase, **observed})
+                + "\n"
+            )
+
+    settings = isolated_core_settings(tmp_path / "data")
+    use_source_postgres_tools(tmp_path, monkeypatch)
     settings.data_mount.mkdir(parents=True)
     drop_product_schemas(settings)
     initialize_core(settings.database_url)
@@ -330,4 +334,133 @@ def test_retained_workspace(tmp_path, monkeypatch):
         record("failed", error_type=type(error).__name__)
         raise
     finally:
+        drop_product_schemas(settings)
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="isolated source cluster required")
+def test_archived_strategy_keeps_its_request_and_runs_with_original_costs(
+    tmp_path, monkeypatch, pro_quota_policy
+):
+    from pydantic import TypeAdapter
+    from research_agent_mcp_runtime import field_catalog, publish_current_data
+    from test_core_current_head_research_run_execution import _canonical
+    from test_python_direct_strategy import SESSIONS, command
+
+    from thesistrace._postgres import PostgresDatabase, initialize_schemas
+    from thesistrace._postgres.schema import verify_schemas
+    from thesistrace.entrypoints import runtime as services
+    from thesistrace.entrypoints import schema as core_schema
+    from thesistrace.migrations import research_versions_0018 as upgrade
+    from thesistrace.research_definition import default_simulation_costs
+    from thesistrace.research_run.models import ResearchRunSubmissionCommand, StartTrackingCommand
+    from thesistrace.researcher import ResearcherService
+
+    settings = isolated_core_settings(tmp_path / "market")
+    settings.data_mount.mkdir(parents=True)
+    use_source_postgres_tools(tmp_path, monkeypatch)
+    drop_product_schemas(settings)
+    db = PostgresDatabase(settings.database_url)
+    db.open()
+    try:
+        initialize_schemas(db, upgrade.previous_schemas())
+        ResearcherService(db).bootstrap(TEST_RESEARCHER)
+        market = _canonical(SESSIONS, price_offset=0, available_field_id="price.close.adjusted")
+        market["field_catalog"] = field_catalog(SESSIONS[0])
+        publish_current_data(settings, market=market)
+        owner = TEST_RESEARCHER.researcher_id
+        raw = command("archived-private-cost")
+        raw["costs"] = {**default_simulation_costs().model_dump(mode="json"), "slippage_bps": "10"}
+        raw["program"] = {
+            "source": "from quantgrove import target_weights\n"
+            "def decide(data, account, state):\n"
+            f"    if data.session >= {SESSIONS[3]!r}:\n"
+            "        return target_weights({data.candidates[0]: 0.5})\n"
+            "    return None\n"
+        }
+        with monkeypatch.context() as old:
+            old.setattr(
+                "thesistrace.research_run.service.record_result",
+                lambda pub, tx, prepared, data_ref, *, expiring_payloads: pub.record(
+                    tx, prepared, expiring_payloads=expiring_payloads
+                ),
+            )
+            old.setattr(
+                services,
+                "verify_core_schema",
+                lambda conn: verify_schemas(conn, upgrade.previous_schemas()),
+            )
+            old.setattr(core_schema, "verify_core_schema", services.verify_core_schema)
+            core_schema.configure_core_runtime_access(settings.database_url)
+            with open_core_runtime(settings) as runtime:
+                run = runtime.research_runs.admit(
+                    owner, TypeAdapter(ResearchRunSubmissionCommand).validate_python(raw)
+                )
+                assert runtime.research_runs.process_next()
+                track = runtime.research_runs.start_tracking(
+                    owner, run.id, StartTrackingCommand(request_id="original-track")
+                )
+                assert (
+                    upgrade.migrate(db, runtime.publication, settings, apply=True)["status"]
+                    == "applied"
+                )
+        archive = tmp_path / "backup"
+        digest = backup(settings, archive)
+        target = tmp_path / "target"
+        with isolated_clone(settings, tmp_path) as clone:
+            key, doc = prepare(
+                clone,
+                archive,
+                digest,
+                {str(owner): "user_archived"},
+                target,
+                [{"owner": str(owner), "operation": "research-runs.admit/v1", "arguments": raw}],
+            )
+            assert not doc["needs_review"], doc["needs_review"]
+            assert [r["id"] for r in doc["retired_admissions"]] == [run.id]
+            assert doc["retired_admissions"][0]["header_ref"]
+            rule = next(iter(doc["tracks"][0]["resolved_rules"].values()))
+            assert str(rule["slippage_bps"]) == "10"
+            with storage(clone) as s3:
+                bucket = "retained-r2-" + uuid4().hex
+                s3.create_bucket(Bucket=bucket)
+                stage(target, key, s3, bucket, target / "import.sql")
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            runtime = rest.app.state.core_runtime
+            runtime.forward_tests.clock = lambda: datetime.fromisoformat(
+                SESSIONS[-1] + "T16:00:00+08:00"
+            )
+            path = "/api/forward-tests/" + track.id
+            original = rest.get(path).json()
+            assert (
+                rest.post(path + "/refresh", json={"request_id": "advance"}).json()["outcome"]
+                == "queued"
+            )
+            assert runtime.forward_worker.process_next(
+                capacity=settings.tracking_execution_memory_bytes
+            )
+            now = rest.get(path).json()
+            assert now["decision_through"] == SESSIONS[-1], now
+            report = rest.get("/api/results/" + now["result_ref"]).json()
+            positions = rest.get(
+                "/api/results/" + now["result_ref"] + "/tables/terminal_holdings"
+            ).json()["rows"]
+            assert positions
+            expected = {
+                "track": track.id,
+                "experiment": run.id,
+                "key": raw["request_id"],
+                "old_ref": original["result_ref"],
+                "day": SESSIONS[-1],
+                "cash": report["account_snapshot"]["cash"],
+                "positions": positions,
+            }
+            (target / "expected.json").write_text(json.dumps(expected))
+        subprocess.run(
+            ["node", "--test", "apps/web/worker/test/retained-archive.acceptance.mjs"],
+            cwd=Path(__file__).resolve().parents[4],
+            check=True,
+            env={**os.environ, "THESISTRACE_RETAINED_PACKAGE": str(target)},
+        )
+    finally:
+        db.close()
         drop_product_schemas(settings)

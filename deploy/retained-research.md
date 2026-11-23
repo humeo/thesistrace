@@ -8,7 +8,7 @@
    uv run --project apps/core python -m thesistrace.migrations.retained_workspace backup /private/archive/research-0018
    ```
 
-2. 对已删除的提交、策略批次以及无法从冻结方案还原的原始命令，给 `prepare` 传入 `--requests /private/admissions.json`。每项包含 `owner`（源 UUID）、`operation`（如 `submit_research_batch`）和 `arguments`（最初的完整 MCP 参数，含 `request_id`）。命令会比对源凭据，再用仓库内的 Node 网关实现生成目标凭据。缺原件时按请求编号列入 `needs_review`。在已安装 pnpm 工作区依赖的检出目录执行准备步骤。
+2. 对已删除的提交、策略批次以及无法从冻结方案还原的原始命令，给 `prepare` 传入 `--requests /private/admissions.json`。每项包含 `owner`（源 UUID）、`operation`（如 `submit_research_batch`）和 `arguments`（最初的完整 MCP 参数，含 `request_id`）。命令会比对源凭据，再用仓库内的 Node 网关实现生成目标凭据。缺原件时按请求编号列入 `needs_review`。对 0018 已认证的旧报告，清单的 `retired_admissions` 单列其 `research-runs.admit/v1` 凭据、原编号和指纹。该键继续占用，新命令使用此键会冲突。无投影证明时也可提供该旧操作名及最初命令，准备步骤按原协议核对指纹。迁移在已安装 pnpm 工作区依赖的检出目录执行。
 
    将 Core 环境改为有相同数据库角色的空克隆库、空对象桶、空行情和指数目录。下面的命令核对备份中每个文件，实际恢复数据库、挂载和对象，再从克隆读取研究记录。输出目录保存 `package.json` 和带校验值的对象。清单列出选中与排除的研究者、原实验与报告引用、批次成员、跟踪发布和删除事实。核对 `needs_review` 与备份摘要。仍在执行的研究或缺少原始证据的记录必须先在源端核实。
 

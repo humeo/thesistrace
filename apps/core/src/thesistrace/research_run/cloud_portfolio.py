@@ -46,6 +46,7 @@ def run_portfolio(claim, store, dataset, read, write, check):
         definition=data["plan"],
         run=data["run"],
         resolved_signals=data["resolved_signals"],
+        resolved_rules=data.get("resolved_rules", {}),
         compile_hash=data["compile_hash"],
         evidence_policy=data["evidence_policy"],
         derived_from=data.get("derived_from"),
@@ -93,7 +94,9 @@ def run_portfolio(claim, store, dataset, read, write, check):
                 source["data_ref"],
                 original_snapshot,
             )
-    program = compile_program_policy(strategy["policy"], frozen.resolved_signals)
+    program = compile_program_policy(
+        strategy["policy"], frozen.resolved_signals, frozen_rules=frozen.resolved_rules
+    )
     observation = strategy_observation(snapshot, strategy, run["period"])
     common = {
         "request_id": claim.get("advance_id") or claim["experiment_id"],
