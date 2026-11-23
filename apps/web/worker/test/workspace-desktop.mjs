@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { chromium, expect } from "@playwright/test";
+import { preview } from "vite";
+
+// Use the production bundle with an independently sealed Gateway session per browser context.
+export async function checkWorkspaceDesktop(t, firstDevice, secondDevice, resultRef) {
+  const root = fileURLToPath(new URL("../../",import.meta.url));
+  const server = await preview({root,configFile:false,preview:{host:"127.0.0.1",port:0},logLevel:"error"});
+  t.after(() => server.close());
+  const origin = "http://127.0.0.1:" + server.httpServer.address().port;
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  async function device(rest) {
+    const context = await browser.newContext({viewport:{width:1440,height:900},locale:"en-US"});
+    await context.route(origin + "/api/**",async route => {
+      const req = route.request();
+      const path = new URL(req.url());
+      const response = await rest(path.pathname + path.search,{method:req.method(),body:req.postData()});
+      await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
+    });
+    return context.newPage();
+  }
+  const first = await device(firstDevice);
+  await first.goto(origin + "/research?report=" + encodeURIComponent(resultRef));
+  await first.getByRole("link",{name:/Discuss in workspace|在工作区讨论/}).click();
+  await first.getByRole("textbox",{name:/Project name|项目名称/}).fill("桌面验收项目");
+  await first.getByRole("button",{name:/Create project|创建项目/}).click();
+  await first.getByRole("button",{name:/New conversation|新建对话/}).click();
+  await first.getByRole("textbox",{name:/Ask a research question|输入研究问题/}).fill("请解释这份动量报告");
+  await first.getByRole("button",{name:/^Send$|^发送$/}).click();
+  await expect(first.getByText("回复已保存。",{exact:true})).toBeVisible();
+  await first.getByRole("button",{name:/Add report to this conversation|引用到当前对话/}).click();
+  const reportCard = {name:/Open report|打开报告/};
+  await expect(first.getByRole("link",reportCard)).toBeVisible();
+  const location = new URL(first.url());
+  assert.ok(location.searchParams.get("chat"));
+  location.searchParams.delete("attach");
+  await first.context().close();
+  const second = await device(secondDevice);
+  await second.goto(location.href);
+  await expect(second.getByRole("heading",{name:"桌面验收项目"})).toBeVisible();
+  await expect(second.getByText("请解释这份动量报告",{exact:true})).toBeVisible();
+  await expect(second.getByText("回复已保存。",{exact:true})).toBeVisible();
+  if (process.env.THESISTRACE_DESKTOP_EVIDENCE) await second.screenshot({path:process.env.THESISTRACE_DESKTOP_EVIDENCE});
+  await second.getByRole("link",reportCard).click();
+  await expect(second.getByRole("heading",{name:"研究报告"})).toBeVisible();
+  await expect(second.getByText(resultRef,{exact:true})).toBeVisible();
+  await expect(second.getByText("0.9973303670745273",{exact:true})).toBeVisible();
+}

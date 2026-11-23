@@ -1,0 +1,18 @@
+export const projectsEn = {
+  space:"Research workspace", projects:"Projects", title:"Project name", create:"Create project",
+  createChat:"New conversation", chat:"Conversation", chats:"Conversations", reports:"Referenced reports",
+  records:"Research records", openReport:"Open report", reference:"Add report to this conversation",
+  chooseReport:"Choose a published report", start:"Start a conversation in this project.",
+  select:"Choose a project or create one to begin.", error:"The workspace request failed.", retry:"Retry",
+  message:"Ask a research question", send:"Send", older:"Earlier messages", you:"You", assistant:"Research Agent",
+  working:"Preparing a reply…", loading:"Loading…", referenceAction:"Discuss in workspace",
+} as const;
+export const projectsZh = {
+  space:"研究工作区", projects:"项目", title:"项目名称", create:"创建项目",
+  createChat:"新建对话", chat:"对话", chats:"对话", reports:"引用的报告",
+  records:"研究记录", openReport:"打开报告", reference:"引用到当前对话",
+  chooseReport:"选择已发布的报告", start:"在这个项目中开始一段对话。",
+  select:"选择或创建一个项目，开始研究。", error:"工作区请求失败。", retry:"重试",
+  message:"输入研究问题", send:"发送", older:"较早的消息", you:"你", assistant:"研究助手",
+  working:"正在生成回复…", loading:"正在读取…", referenceAction:"在工作区讨论",
+} satisfies Record<keyof typeof projectsEn,string>;

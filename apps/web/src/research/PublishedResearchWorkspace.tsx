@@ -6,16 +6,9 @@ import { Alert, AlertDescription } from "../components/ui/alert";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { formatTimestamp } from "../i18n/format";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
-
-
-class RequestFailure extends Error {
-  constructor(readonly status: number) { super("访问研究工作区失败"); }
-}
-async function request<T>(url: string, signal: AbortSignal, method = "GET"): Promise<T> {
-  const response = await fetch(url, { signal, method, credentials: "same-origin", cache: "no-store" });
-  if (!response.ok) throw new RequestFailure(response.status);
-  return response.json() as Promise<T>;
-}
+import { request, RequestFailure } from "./workspace-request";
+import { useTranslation } from "../i18n";
+import ProjectConversations from "./ProjectConversations";
 
 function Failed({ error, retry }: { error: Error; retry: () => void }) {
   if (error instanceof RequestFailure && error.status === 401) {
@@ -53,6 +46,7 @@ function ResultTable({ resultRef, table }: { resultRef: string; table: string })
 }
 
 function Report({ resultRef }: { resultRef: string }) {
+  const { t } = useTranslation("projects");
   const [selected, setSelected] = React.useState("");
   const report = useQuery({
     queryKey: ["result", resultRef],
@@ -64,6 +58,7 @@ function Report({ resultRef }: { resultRef: string }) {
   const table = selected || tables[0]?.name;
   return <section className="space-y-4">
     <a href="/research">返回研究记录</a>
+    <a className="ml-4" href={"/workspace?" + new URLSearchParams({attach:resultRef})}>{t("referenceAction")}</a>
     <h1 className="text-xl">研究报告</h1>
     <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
       <dt>编号</dt><dd>{report.data.owner.experiment_id ?? report.data.owner.forward_test_id}</dd>
@@ -92,13 +87,15 @@ function Records() {
 }
 
 export default function Workspace() {
+  const { t } = useTranslation("projects");
   const account = useQuery({ queryKey: ["account"], queryFn: ({ signal }) => request("/api/researcher/bootstrap", signal, "POST") });
   const report = new URLSearchParams(window.location.search).get("report");
   return <main className="mx-auto max-w-5xl space-y-6 p-8">
     {account.isPending ? <p role="status">正在打开工作区…</p> : account.isError ?
       <Failed error={account.error} retry={() => void account.refetch()} /> :
       <><header className="flex items-center justify-between"><strong>QAgentis</strong>
+        <nav className="flex gap-4 text-sm"><a href="/workspace">{t("space")}</a><a href="/research">{t("records")}</a></nav>
         <form action="/auth/logout" method="post"><Button type="submit" variant="ghost">退出登录</Button></form></header>
-      {report ? <Report resultRef={report} /> : <Records />}</>}
+      {window.location.pathname === "/workspace" ? <ProjectConversations /> : report ? <Report resultRef={report} /> : <Records />}</>}
   </main>;
 }
