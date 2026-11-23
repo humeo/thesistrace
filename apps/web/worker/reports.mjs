@@ -103,8 +103,10 @@ export async function readResult(env, actor, query) {
       const {results}=await env.DB.prepare(`SELECT p.seq,r.manifest_key,p.result_ref FROM tracking_report_segments p JOIN published_results r USING(result_ref)
         JOIN tracking_report_segments last ON p.series=last.series AND p.seq<=last.seq
         WHERE last.result_ref=? AND p.seq>=? AND (p.through_session IS NULL OR ? IS NULL OR p.through_session>=?)
-        AND (p.from_session IS NULL OR ? IS NULL OR p.from_session<=?) ORDER BY p.seq LIMIT 16`)
-        .bind(record.result_ref,seq,lo,lo,hi,hi).all();
+        AND (p.from_session IS NULL OR ? IS NULL OR p.from_session<=?)
+        AND (p.from_session IS NULL OR ? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) WHERE value BETWEEN p.from_session AND p.through_session))
+        ORDER BY p.seq LIMIT 16`)
+        .bind(record.result_ref,seq,lo,lo,hi,hi,exact?JSON.stringify(exact):null,exact?JSON.stringify(exact):null).all();
       for(const part of results){
         const output=await readObject(env.REPORTS,part.manifest_key);
         const rows=await matchingRows(env.REPORTS,{key:output.table_files[table.name],file:output.files[table.name],ref:part.result_ref,table:table.name},

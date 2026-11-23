@@ -124,6 +124,11 @@ test("manual progression keeps the closing account, historical reports and deleg
   const mondayBytes=await (await env.REPORTS.get(mondayKey)).arrayBuffer();await env.REPORTS.delete(mondayKey);
   assert.equal((await call(readOnly,"read_result",{result_ref:wednesday.track.result_ref,table:"portfolio_daily_account",where:{session:wed},select:["session"]})).rows[0].values.session,wed);
   await env.REPORTS.put(mondayKey,mondayBytes);
+  const midKey=await env.DB.prepare("SELECT manifest_key FROM published_results WHERE result_ref=?").bind(ref).first("manifest_key");
+  const midBytes=await (await env.REPORTS.get(midKey)).arrayBuffer();await env.REPORTS.delete(midKey);
+  const disjoint=await call(readOnly,"read_result",{result_ref:wednesday.track.result_ref,table:"portfolio_daily_account",where:{session:{in:[mon,wed]}},select:["session"]});
+  assert.deepEqual(disjoint.rows.map(r=>r.values.session),[mon,wed]);
+  await env.REPORTS.put(midKey,midBytes);
   const daily=await call(readOnly,"read_result",{result_ref:ref,table:"portfolio_daily_account",select:["session","cash"],limit:5});
   assert.deepEqual(daily.rows.map(r=>r.values),[{session:mon,cash:"5000.00"},{session:tue,cash:"3999.70"}]);
   const retainedRef="retained-track-report",storedKey="retained/complete-manifest.json",dailyKey="retained/daily-table.json";
