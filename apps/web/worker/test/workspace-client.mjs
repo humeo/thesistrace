@@ -12,7 +12,7 @@ const origin = "https://product.example";
 const issuer = "https://tenant.authkit.app";
 const sessionIssuer = "https://api.workos.com";
 
-export async function workspaceClient(t,bindings,beforeBootstrap) {
+export async function workspaceClient(t,bindings,initialize = env => applyMigrations(env.DB)) {
   if (!bindings) {
     const platform = createTestHarness({workers:[{configPath:fileURLToPath(new URL("../../wrangler.jsonc", import.meta.url))}]});
     await platform.listen();
@@ -28,8 +28,7 @@ export async function workspaceClient(t,bindings,beforeBootstrap) {
     WORKOS_CONNECT_CLIENT_SECRET: "test-introspection",
     WORKOS_COOKIE_PASSWORD: crypto.randomUUID(),
   };
-  await applyMigrations(env.DB);
-  if (beforeBootstrap) await beforeBootstrap(env);
+  await initialize(env);
 
   const { privateKey, publicKey } = await generateKeyPair("RS256");
   const jwk = { ...await exportJWK(publicKey), alg: "RS256", kid: "fixture" };

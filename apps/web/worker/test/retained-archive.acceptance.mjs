@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import path from "node:path";
 import {test} from "node:test";
 import {unstable_splitSqlQuery} from "wrangler";
-import {workspaceClient} from "./workspace-client.mjs";
+import {retainedWorkspaceClient} from "./retained-workspace-client.mjs";
 import {nodeBridge} from "./cloud-node-bridge.mjs";
 import {researchPoll} from "./compute-market.mjs";
 
@@ -13,13 +13,11 @@ const folder=process.env.THESISTRACE_RETAINED_PACKAGE;
 test("a historical account trades with its certified original cost and keeps its v1 key", {skip:!folder},async t=>{
   const read=name=>readFile(path.join(folder,name));
   const doc=JSON.parse(await read("package.json")),expected=JSON.parse(await read("expected.json"));
-  const {env,restFor,clientFor}=await workspaceClient(t,undefined,async({DB,REPORTS})=>{
+  const {env,restFor,clientFor}=await retainedWorkspaceClient(t,async({DB,REPORTS})=>{
     for(const [key,proof] of Object.entries(doc.objects)){
       const saved=await REPORTS.put(key,await read(path.join("objects",key)),{customMetadata:{sha256:proof.sha256}});
       assert.equal(saved.etag,proof.etag);
     }
-    await DB.batch([DB.prepare("CREATE TABLE d1_migrations(id INTEGER PRIMARY KEY,name TEXT NOT NULL)"),
-      DB.prepare("INSERT INTO d1_migrations VALUES(14,'0014_retained_research.sql')")]);
     const statements=unstable_splitSqlQuery((await read("import.sql")).toString());
     await DB.batch(statements.map(s=>DB.prepare(s)));
   });

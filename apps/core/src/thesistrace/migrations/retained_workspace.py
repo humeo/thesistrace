@@ -1,4 +1,4 @@
-"""Offline cutover from PostgreSQL 0018 to an empty D1 0014 and private R2 destination."""
+"""Offline cutover from PostgreSQL 0018 to the empty release D1 and private R2 bucket."""
 
 import argparse
 import base64

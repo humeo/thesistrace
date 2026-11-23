@@ -7,7 +7,7 @@ import {researchPoll} from "./compute-market.mjs";
 import {join} from "node:path";
 import {test} from "node:test";
 import {unstable_splitSqlQuery} from "wrangler";
-import {workspaceClient} from "./workspace-client.mjs";
+import {retainedWorkspaceClient} from "./retained-workspace-client.mjs";
 
 const folder=process.env.THESISTRACE_RETAINED_PACKAGE;
 test("original research and tracking accounts survive interrupted import and one-time cutover", {skip:!folder}, async t=>{
@@ -16,15 +16,14 @@ test("original research and tracking accounts survive interrupted import and one
   const read=name=>readFile(join(folder,name));
   const doc=JSON.parse(await read("package.json")), expected=JSON.parse(await read("expected.json"));
   const commands=unstable_splitSqlQuery((await read("import.sql")).toString());
-  const {env,restFor,clientFor}=await workspaceClient(t,undefined,async ({DB,REPORTS})=>{
+  const {env,restFor,clientFor}=await retainedWorkspaceClient(t,async ({DB,REPORTS})=>{
     for(const [key,proof] of Object.entries(doc.objects)){
       const saved=await REPORTS.put(key,await read(join("objects",key)),{customMetadata:{sha256:proof.sha256}});
       assert.equal(saved.etag,proof.etag);
     }
+    const latest = await DB.prepare("SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1").first("name");
+    assert.equal(doc.target, "workspace-d1-" + latest.split("_")[0]);
     const prepare=sql=>DB.prepare(sql);
-    // The test harness applies migration files directly. Wrangler maintains this ledger in deployment.
-    await DB.batch([prepare("CREATE TABLE d1_migrations(id INTEGER PRIMARY KEY,name TEXT NOT NULL)"),
-      prepare("INSERT INTO d1_migrations VALUES(14,\x270014_retained_research.sql\x27)")]);
     const interrupted=commands.map(prepare);
     const half=commands.findIndex(s=>s.startsWith("INSERT INTO forward_publications"));
     assert.ok(half>0 && half<commands.length-1);
@@ -50,6 +49,12 @@ test("original research and tracking accounts survive interrupted import and one
     await assert.rejects(DB.batch(differentBackup.map(prepare)));
     await record("target_import_replayed",{backup:ledger.backup_sha256,source:ledger.source_version,
       target:ledger.target_version,counts:JSON.parse(ledger.counts_json),list_revision:revision});
+  }, async previous => {
+    const latest = await previous.prepare("SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1").first("name");
+    await assert.rejects(previous.batch(commands.map(sql => previous.prepare(sql))), /CHECK constraint failed: ok=1/);
+    assert.equal(await previous.prepare("SELECT count(*) n FROM researchers").first("n"), 0);
+    assert.equal(await previous.prepare("SELECT count(*) n FROM retained_workspace_import").first("n"), 0);
+    await record("older_destination_refused", { latest, target: doc.target });
   });
   const rest=await restFor("user_retained"),client=await clientFor("user_retained","research:read tracking:read");
   async function get(path){const r=await rest(path);assert.equal(r.status,200,path+" "+await r.clone().text());return r.json();}

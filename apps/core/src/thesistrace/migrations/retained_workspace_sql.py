@@ -1,4 +1,4 @@
-"""Publish one certified PostgreSQL 0018 capture into an isolated D1 0014 database."""
+"""Publish one certified PostgreSQL 0018 capture into the release D1 database."""
 
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -7,7 +7,8 @@ from zoneinfo import ZoneInfo
 from thesistrace.migrations.research_versions_0018 import TARGET as SOURCE
 from thesistrace.publication.serialization import canonical_json_bytes
 
-TARGET = "workspace-d1-0014"
+TARGET_MIGRATION = "0015_compute_node_roles.sql"
+TARGET = "workspace-d1-" + TARGET_MIGRATION.split("_", 1)[0]
 
 
 def packed(doc):
@@ -48,7 +49,7 @@ def statements(doc, digest):
         "CREATE TABLE retained_import_guard(ok INTEGER NOT NULL CHECK(ok=1))",
         "CREATE TABLE retained_import_text(slot INTEGER PRIMARY KEY, value TEXT NOT NULL)",
         "INSERT INTO retained_import_guard SELECT COALESCE((SELECT name FROM d1_migrations "
-        "ORDER BY id DESC LIMIT 1)='0014_retained_research.sql',0)",
+        f"ORDER BY id DESC LIMIT 1)={quote(TARGET_MIGRATION)},0)",
         "INSERT INTO retained_import_guard SELECT NOT EXISTS(SELECT 1 FROM "
         "retained_workspace_import WHERE backup_sha256<>"
         + quote(doc["backup"])

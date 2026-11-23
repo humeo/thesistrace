@@ -12,6 +12,7 @@ from thesistrace.data.lifecycle import DatasetLifecycle
 from thesistrace.migrations.research_versions_0018 import MIGRATION
 from thesistrace.migrations.research_versions_0018 import TARGET as PG_SOURCE
 from thesistrace.migrations.retained_workspace_reports import export_report
+from thesistrace.migrations.retained_workspace_sql import TARGET as D1_TARGET
 from thesistrace.research_access import ResearchActor
 from thesistrace.research_authoring.experiments import ExperimentQuery
 from thesistrace.research_authoring.forward import GetForward
@@ -51,7 +52,7 @@ def capture(runtime, settings, identities, objects):
         )
     package = {
         "source": PG_SOURCE,
-        "target": "workspace-d1-0014",
+        "target": D1_TARGET,
         "selected_owners": sorted(identities),
         "excluded_owners": sorted(owners - set(identities)),
         "owners": [],
