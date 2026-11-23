@@ -137,12 +137,15 @@ test("Folder menu supports keyboard navigation and anchored management forms", a
   const actionsMenu = page.getByRole("menu", { name: "Signals Folder actions", exact: true });
   await expect(signalsRow.getByRole("menuitem")).toHaveCount(2);
   await expect(actionsMenu).toHaveCount(0);
-  const signalsBounds = await menu.getByRole("menuitem", { name: "Signals", exact: true }).boundingBox();
-  const overflowBounds = await overflowAction.boundingBox();
-  expect(signalsBounds).not.toBeNull();
-  expect(overflowBounds).not.toBeNull();
-  expect(overflowBounds!.x).toBeGreaterThanOrEqual(signalsBounds!.x + signalsBounds!.width);
-  expect(Math.abs(overflowBounds!.y + overflowBounds!.height / 2 - signalsBounds!.y - signalsBounds!.height / 2)).toBeLessThan(2);
+  // Measure both items in one frame while their shared popup animates.
+  const [linkBounds, actionBounds] = await signalsRow.getByRole("menuitem").evaluateAll(items =>
+    items.map(item => {
+      const { left, right, top, height } = item.getBoundingClientRect();
+      return { left, right, centerY: top + height / 2 };
+    }),
+  );
+  expect(actionBounds.left).toBeGreaterThanOrEqual(linkBounds.right);
+  expect(Math.abs(actionBounds.centerY - linkBounds.centerY)).toBeLessThan(2);
   await overflowAction.hover();
   await expect(actionsMenu).toHaveCount(0);
   await overflowAction.click();
