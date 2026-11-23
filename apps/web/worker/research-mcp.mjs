@@ -10,6 +10,7 @@ import { ResearchError } from "./errors.mjs";
 import { cancelExperiment, getExperiment, submitExperiment, validatePlan } from "./experiments.mjs";
 import { readResult } from "./reports.mjs";
 import {lookupCatalog} from "./catalog.mjs";
+import {listExperiments,listResearchFolders} from "./research-lists.mjs";
 
 const id = z.string().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._~-]*$/);
 const resultFields = { result_ref: id, table: id.optional(), select: z.array(id).min(1).max(128).optional(),
@@ -32,6 +33,8 @@ export function researchServer(env,actor) {
   const server = new Server({ name: "thesistrace-research", version: "1.0.0" }, { capabilities: { tools: {} } });
   const commands = new Map([
     ["lookup_catalog",{scopes:["research:read"],execute:lookupCatalog}],
+    ["list_experiments",{scopes:["research:read"],execute:listExperiments}],
+    ["list_research_folders",{scopes:["research:read"],execute:listResearchFolders}],
     ["get_experiment", { scopes: ["research:read"], execute: getExperiment }],
     ["validate_plan", { scopes: ["research:read"], execute: validatePlan }],
     ["run_experiment", { scopes: ["research:execute"], execute: submitExperiment }],

@@ -26,7 +26,7 @@ async function resolveOrigin(db, owner, origin, useScope) {
   const experiment = origin.kind === "experiment";
   useScope(experiment ? "research:read" : "tracking:read");
   const row = experiment
-    ? await db.prepare("SELECT 1 FROM experiments WHERE researcher_id=? AND experiment_id=? UNION ALL SELECT 1 FROM published_results WHERE researcher_id=? AND owner_kind='experiment' AND owner_id=? LIMIT 1")
+    ? await db.prepare("SELECT 1 FROM experiments WHERE researcher_id=? AND experiment_id=? AND deleted_at IS NULL UNION ALL SELECT 1 FROM published_results r WHERE researcher_id=? AND owner_kind='experiment' AND owner_id=? AND NOT EXISTS (SELECT 1 FROM experiments e WHERE e.experiment_id=r.owner_id AND e.researcher_id=r.researcher_id) LIMIT 1")
       .bind(owner, origin.experiment_id, owner, origin.experiment_id).first()
     : await db.prepare("SELECT 1 FROM published_results WHERE researcher_id=? AND owner_kind='forward_test' AND result_ref=?")
       .bind(owner, origin.result_ref).first();
@@ -36,7 +36,7 @@ async function resolveOrigin(db, owner, origin, useScope) {
 async function resolvePlan(db, owner, input, useScope) {
   if (!input.plan_ref) return input;
   useScope("research:read");
-  const plan = await db.prepare("SELECT json_extract(frozen_json,'$.plan') FROM experiments WHERE researcher_id=? AND plan_ref=? LIMIT 1")
+  const plan = await db.prepare("SELECT json_extract(frozen_json,'$.plan') FROM experiments WHERE researcher_id=? AND plan_ref=? AND deleted_at IS NULL LIMIT 1")
     .bind(owner, input.plan_ref).first("json_extract(frozen_json,'$.plan')");
   if (!plan) throw new ResearchError("NOT_FOUND", "Plan was not found", "/plan/plan_ref");
   return JSON.parse(plan);
@@ -49,7 +49,7 @@ async function resolveSignal(db, owner, catalogRef, input, useScope) {
   }
   useScope("research:read");
   const row = await db.prepare(`SELECT s.value FROM experiments e, json_each(e.frozen_json,'$.resolved_signals') s
-    WHERE e.researcher_id=? AND json_extract(s.value,'$.signal_ref')=? LIMIT 1`).bind(owner, input.signal_ref).first();
+    WHERE e.researcher_id=? AND e.deleted_at IS NULL AND json_extract(s.value,'$.signal_ref')=? LIMIT 1`).bind(owner, input.signal_ref).first();
   if (!row) throw new ResearchError("NOT_FOUND", "Signal was not found", "/plan/task/signal");
   const value = JSON.parse(row.value);
   if (value.catalog_ref !== catalogRef) invalid("Signal belongs to another catalog", "/plan/catalog_ref");
@@ -178,7 +178,7 @@ export async function cancelExperiment(env,actor,query) {
   const [insert,,read] = await db.batch([
     db.prepare(`INSERT INTO experiment_cancellations(researcher_id,request_id,experiment_id,state)
       SELECT researcher_id,?,experiment_id,CASE WHEN state IN ('queued','running') THEN 'cancelling' ELSE state END
-      FROM experiments WHERE researcher_id=? AND experiment_id=? ON CONFLICT DO NOTHING`).bind(request_id,owner,id),
+      FROM experiments WHERE researcher_id=? AND experiment_id=? AND deleted_at IS NULL ON CONFLICT DO NOTHING`).bind(request_id,owner,id),
     db.prepare(`UPDATE experiments SET state='cancelled',lease_expires=NULL,
       quota_state=CASE WHEN quota_state='reserved' THEN 'released' ELSE quota_state END
       WHERE researcher_id=? AND experiment_id=? AND state IN ('queued','running','cancelling')

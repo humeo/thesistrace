@@ -7,10 +7,12 @@ import { cancelExperiment, getExperiment, submitExperiment, validatePlan } from 
 import { ownerUsage } from "./experiment-store.mjs";
 import {dataOverview,lookupCatalog} from "./catalog.mjs";
 import {mountDataOperations} from "./operator-data.mjs";
+import {mountOrganization} from "./research-organization.mjs";
 import { mountCompute } from "./compute.mjs";
 import { mountWorkspace } from "./personal-workspace.mjs";
 export { PersonalWorkspace } from "./personal-workspace.mjs";
-import { bootstrap, publishedExperiments, readResult } from "./reports.mjs";
+import { bootstrap, readResult } from "./reports.mjs";
+import {listExperiments,listResearchFolders} from "./research-lists.mjs";
 
 const app = new Hono();
 const sessions = new WeakMap();
@@ -61,6 +63,7 @@ app.use("/api/*", authenticate);
 app.use("/mcp", authenticate);
 mountWorkspace(app);
 mountDataOperations(app);
+mountOrganization(app);
 app.get("/api/data",async c=>c.json(await dataOverview(c.env,c.get("actor"))));
 app.get("/api/catalog/entries",async c=>{
   const query=c.req.query();
@@ -94,10 +97,17 @@ app.post("/api/experiments/:id/cancel",async c=>{
   }
   return c.json(await cancelExperiment(c.env,c.get("actor"),{...input,id:c.req.param("id")}));
 });
-app.get("/api/experiments", async c => {
-  const page = await publishedExperiments(c.env, c.get("actor"));
-  return c.json({ items: page.results.map(row => ({ ...row, state: "succeeded" })), next_cursor: null });
-});
+function listQuery(c) {
+  const query=c.req.query();
+  for(const key of ["filters","order_by","metric"])if(Object.hasOwn(query,key)){
+    try{query[key]=JSON.parse(query[key]);}catch{throw new ResearchError("INVALID_INPUT","Expected a JSON query parameter","/"+key);}
+  }
+  if(Object.hasOwn(query,"select"))query.select=c.req.queries("select");
+  if(Object.hasOwn(query,"limit"))query.limit=Number(query.limit);
+  return query;
+}
+app.get("/api/experiments",async c=>c.json(await listExperiments(c.env,c.get("actor"),listQuery(c))));
+app.get("/api/research-folders",async c=>c.json(await listResearchFolders(c.env,c.get("actor"),listQuery(c))));
 app.get("/api/results/:ref", async c => c.json(await readResult(c.env, c.get("actor"), validatedResult({
   ...c.req.query(), result_ref: c.req.param("ref"),
 }))));

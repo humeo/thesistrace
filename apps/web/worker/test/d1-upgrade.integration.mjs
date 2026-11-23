@@ -83,4 +83,16 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   await apply();
   assert.equal((await query("SELECT name FROM d1_migrations")).length,7);
   assert.equal((await query("SELECT manifest_key FROM published_results"))[0].manifest_key,"fixture/report.json");
+  const organization="0008_research_organization.sql";
+  await invoke("export","DB","--output","before-organization.sql");
+  assert.match(await readFile(path.join(dir,"before-organization.sql"),"utf8"),/fixture\/report\.json/);
+  await writeFile(path.join(migrations,organization),(await readFile(new URL(organization,source),"utf8"))+"\nDROP TABLE deliberately_missing;");
+  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("deliberately_missing"));
+  assert.equal((await query("SELECT name FROM pragma_table_info('experiments') WHERE name='deleted_at'")).length,0);
+  await install(organization);
+  await apply();
+  await apply();
+  assert.equal((await query("SELECT name FROM d1_migrations")).length,8);
+  assert.deepEqual(await query("SELECT id,json_extract(fields,'$.result_ref') AS ref FROM research_list_revisions WHERE resource='experiment'"),
+    [{id:"exp",ref:"result"}]);
 });

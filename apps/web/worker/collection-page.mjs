@@ -4,16 +4,23 @@ import {ResearchError} from "./errors.mjs";
 
 const bytes=new TextEncoder();
 
-export async function collectionPage(env,subject,name,query,cursor) {
+export async function collectionPage(env,subject,name,query,cursor,lifetimeSeconds) {
   const identity=await contentHash([subject,name,query]);
   const key=bytes.encode(env.WORKOS_COOKIE_PASSWORD);
   let position=null;
+  let deadline=lifetimeSeconds ? Math.floor(Date.now()/1000)+lifetimeSeconds : undefined;
   if (cursor) {
     try {
       const {payload}=await jwtVerify(cursor,key,{audience:"research-page",algorithms:["HS256"]});
       if (payload.sub!==identity || typeof payload.version!=="string" || !Array.isArray(payload.after)) throw Error();
+      if(lifetimeSeconds){
+        if(!Number.isSafeInteger(payload.deadline))throw Error();
+        if(payload.deadline<=Math.floor(Date.now()/1000))throw new ResearchError("CURSOR_EXPIRED","Start a new list query","/cursor");
+        deadline=payload.deadline;
+      }
       position=payload;
-    } catch {
+    } catch(error) {
+      if(error instanceof ResearchError)throw error;
       throw new ResearchError("INVALID_INPUT","Cursor is invalid for this query","/cursor");
     }
   }
@@ -21,7 +28,7 @@ export async function collectionPage(env,subject,name,query,cursor) {
     let count=Math.min(limit,pairs.length);
     for (;;) {
       const more=count<pairs.length;
-      const next=more && count ? await new SignJWT({after:pairs[count-1].key,version}).setAudience("research-page")
+      const next=more && count ? await new SignJWT({after:pairs[count-1].key,version,deadline}).setAudience("research-page")
         .setSubject(identity).setProtectedHeader({alg:"HS256"}).sign(key) : null;
       const page=build(pairs.slice(0,count).map(row=>row.item),next);
       if (bytes.encode(JSON.stringify(page)).length<=32768) return page;

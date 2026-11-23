@@ -18,14 +18,6 @@ export async function bootstrap(env, subject) {
   };
 }
 
-export function publishedExperiments(env, actor) {
-  return env.DB.prepare(
-    "SELECT r.owner_id AS experiment_id, r.name, r.result_ref FROM published_results r " +
-    "JOIN researchers u ON r.researcher_id=u.id WHERE u.workos_subject=? AND r.owner_kind='experiment' " +
-    "ORDER BY r.published_at DESC, r.result_ref LIMIT 20"
-  ).bind(actor.subject).all();
-}
-
 async function readObject(bucket, key) {
   const object = await bucket.get(key);
   if (!object) throw new ResearchError("TEMPORARILY_UNAVAILABLE", "Published report file is unavailable");
@@ -35,7 +27,8 @@ async function readObject(bucket, key) {
 export async function readResult(env, actor, query) {
   const record = await env.DB.prepare(
     "SELECT r.* FROM published_results r JOIN researchers u ON u.id=r.researcher_id " +
-    "WHERE u.workos_subject=? AND r.result_ref=?"
+    "WHERE u.workos_subject=? AND r.result_ref=? AND (r.owner_kind<>'experiment' OR NOT EXISTS "+
+    "(SELECT 1 FROM experiments e WHERE e.experiment_id=r.owner_id AND e.researcher_id=r.researcher_id AND e.deleted_at IS NOT NULL))"
   ).bind(actor.subject, query.result_ref).first();
   if (!record) throw new ResearchError("NOT_FOUND", "Published report was not found");
   const scope = record.owner_kind === "experiment" ? "research:read" : "tracking:read";

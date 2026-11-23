@@ -85,13 +85,13 @@ export async function admitExperiment(db, owner, command, hash, frozen, authoriz
 }
 
 export async function experimentDetail(db, owner, { id, include_plan }) {
-  const row = await db.prepare("SELECT * FROM experiments WHERE researcher_id=? AND experiment_id=?").bind(owner, id).first();
+  const row = await db.prepare("SELECT * FROM experiments WHERE researcher_id=? AND experiment_id=? AND deleted_at IS NULL").bind(owner, id).first();
   if (!row) throw new ResearchError("NOT_FOUND", "Experiment was not found");
   const frozen = JSON.parse(row.frozen_json);
   return {
     experiment_id: id, state: row.state, kind: row.kind, folder_id: row.folder_id, name: row.name,
     hypothesis: row.hypothesis, created_at: row.created_at, plan_ref: row.plan_ref, result_ref: row.result_ref,
-    metrics: JSON.parse(row.metrics_json), derived_from: JSON.parse(row.origin_json), signals: frozen.signals,
+    metrics: JSON.parse(row.metrics_json).slice(0,64), derived_from: JSON.parse(row.origin_json), signals: frozen.signals,
     run: frozen.run, progress: { stage: row.state === "succeeded" ? "published" : row.state,
       completed: row.completed_sessions, total: row.total_sessions, unit: "session" },
     evidence_policy: frozen.evidence_policy, error: JSON.parse(row.error_json),

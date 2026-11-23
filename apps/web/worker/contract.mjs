@@ -23,6 +23,17 @@ function standalone(root) {
 const provider = new CfWorkerJsonSchemaValidator();
 const tools = new Map();
 const draftValidators=new Map();
+const ownerValidators=new Map();
+
+export function validateOwnerCommand(operation,input) {
+  if(!ownerValidators.has(operation)){
+    const contractEntry=contract["x-acceptance"].owner_rest_only[operation];
+    ownerValidators.set(operation,provider.getValidator(standalone(contractEntry.inputSchema)));
+  }
+  if(!ownerValidators.get(operation)(input).valid)
+    throw new ResearchError("INVALID_INPUT","Input does not satisfy the "+operation+" contract");
+  return input;
+}
 
 export function validDraftFields(name,value) {
   if (!draftValidators.has(name)) {

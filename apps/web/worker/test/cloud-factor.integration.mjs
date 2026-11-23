@@ -130,4 +130,23 @@ test("offline admission to direct R2 computation to published 5-session Rank IC"
   const repeated = await appRequest("/internal/compute/experiments/" + receipt.experiment_id + "/leases/" + claimed.lease_id + "/publish",
     {method:"POST", headers:{Authorization:"Bearer " + token}});
   assert.deepEqual(await repeated.json(),{result_ref:ref});
+  const multi=structuredClone(input);
+  delete multi.expected_compile_hash;
+  multi.request_id="multi-horizon";
+  multi.plan.task.label.holding_sessions=[1,5,20];
+  const accepted=await call("run_experiment",multi);
+  await poll();
+  const evaluated=await call("get_experiment",{id:accepted.experiment_id});
+  assert.equal(evaluated.state,"succeeded");
+  const summary=await call("read_result",{result_ref:evaluated.result_ref,table:"factor_summary",
+    select:["metric_id","horizon_sessions","value","valid_sessions","reason"]});
+  assert.deepEqual(summary.rows.map(r=>r.values.horizon_sessions),[1,5,20]);
+  const [one,five,twenty]=summary.rows.map(r=>r.values);
+  assert.ok(one.valid_sessions>five.valid_sessions);
+  assert.equal(five.value,published.metrics[0].value);
+  assert.equal(twenty.valid_sessions,0);
+  assert.equal(twenty.reason,"no_valid_sessions");
+  const ranked=await call("list_experiments",{metric:{key:{id:"mean_daily_rank_ic",version:"1",horizon_sessions:5}}});
+  assert.deepEqual(ranked.items.map(r=>r.experiment_id),[receipt.experiment_id,accepted.experiment_id].sort());
+  for(const record of ranked.items)assert.equal(record.metrics[0].value,five.value);
 });

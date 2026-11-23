@@ -55,7 +55,7 @@ export async function workspaceClient(t,bindings) {
       password: env.WORKOS_COOKIE_PASSWORD, ttl: 0,
     });
     const headers = { Cookie: "__Host-thesistrace=" + encodeURIComponent(seal), Origin: origin };
-    return (path, opts = {}) => app.fetch(new Request(origin + path, { headers, ...opts }), env);
+    return (path, opts = {}) => app.fetch(new Request(origin + path, { ...opts, headers:{...headers,...opts.headers} }), env);
   }
   const rest = await restFor(subject);
   const setup = await rest("/api/researcher/bootstrap", { method: "POST" });
