@@ -78,7 +78,8 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
       <Button size="sm" variant="outline" disabled={!ref || attach.isPending} onClick={()=>attach.mutate()}>{t("reference")}</Button>
     </div>
     {attach.isError && <Notice />}
-    <Sender aria-label={t("message")} placeholder={t("message")} value={draft}
+    <p id="research-chat-label" className="text-sm text-foreground">{t("message")}</p>
+    <Sender aria-labelledby="research-chat-label" aria-label={t("message")} value={draft}
       disabled={send.isPending} onChange={text=>setDraft(text.slice(0,32000))}
       onSubmit={text=>{if (text.trim() && !send.isPending) send.mutate(text.trim());}}
       suffix={(_, {components:{SendButton}})=><SendButton aria-label={t("send")} disabled={!draft.trim() || send.isPending} />} />
