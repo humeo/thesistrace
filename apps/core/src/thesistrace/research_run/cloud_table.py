@@ -1,4 +1,4 @@
-"""Write a complete sorted table and an optional private byte-range index for large tables."""
+"""Write immutable report tables with a byte-range directory for large tables."""
 
 from collections.abc import Callable, Iterable
 from tempfile import SpooledTemporaryFile
@@ -19,14 +19,78 @@ def _merge(bounds: dict, name: str, low, high, nulls: bool) -> None:
     entry["nulls"] |= nulls
 
 
+class TableDirectory:
+    """Index the original row ordinals and byte positions in a JSON array."""
+
+    def __init__(self, table, directory):
+        self.fields = [
+            c["name"] for c in table["columns"] if c["filter_ops"] and c["type"] != "timestamp"
+        ]
+        self.directory = directory
+        self.groups = []
+        self.parts = []
+        self.block = None
+        self.ordinal = 0
+
+    def observe(self, offset, end, values):
+        block = self.block
+        if block and (block["rows"] >= PART_ROWS or end - block["offset"] > PART_BYTES):
+            self._finish_block()
+            block = None
+        if block is None:
+            block = self.block = {"offset": offset, "first": self.ordinal, "rows": 0, "bounds": {}}
+        block["length"] = end - block["offset"]
+        block["rows"] += 1
+        self.ordinal += 1
+        for field in self.fields:
+            value = values[field]
+            _merge(block["bounds"], field, value, value, value is None)
+
+    def _finish_block(self):
+        self.parts.append(self.block)
+        self.block = None
+        if len(self.parts) == GROUP_PARTS:
+            self._finish_group()
+
+    def _finish_group(self):
+        bounds = {}
+        for part in self.parts:
+            for field, interval in part["bounds"].items():
+                _merge(bounds, field, interval["min"], interval["max"], interval["nulls"])
+        chunk = canonical_json_bytes(self.parts)
+        self.groups.append(
+            {
+                "offset": self.directory.tell(),
+                "length": len(chunk),
+                "bounds": bounds,
+                "first": self.parts[0]["first"],
+                "rows": sum(p["rows"] for p in self.parts),
+            }
+        )
+        self.directory.write(chunk + b"\n")
+        self.parts.clear()
+
+    def publish(self, key, receipt, write):
+        if self.block is not None:
+            self._finish_block()
+        if self.groups or len(self.parts) > 1:
+            if self.parts:
+                self._finish_group()
+            self.directory.seek(0)
+            index_key = key + ".index.jsonl"
+            receipt["row_index"] = {
+                "key": index_key,
+                **write(index_key, self.directory),
+                "groups": self.groups,
+            }
+        return receipt
+
+
 def stage_table(
     key: str, ref: str, table: dict, values: Iterable[dict], coverage: dict, write: Callable
 ) -> dict:
     name = table["name"]
     columns = [column["name"] for column in table["columns"]]
-    filterable = [
-        c["name"] for c in table["columns"] if c["filter_ops"] and c["type"] != "timestamp"
-    ]
     primary = table["primary_key"]
     ordered = sorted(values, key=lambda row: tuple((row[k] is not None, row[k]) for k in primary))
     header = {
@@ -39,58 +103,19 @@ def stage_table(
     }
     with (
         SpooledTemporaryFile(max_size=2**20) as payload,
-        SpooledTemporaryFile(max_size=2**20) as index,
+        SpooledTemporaryFile(max_size=2**20) as directory,
     ):
+        index = TableDirectory(table, directory)
         payload.write(canonical_json_bytes(header)[:-1] + b',"rows":[')
-        groups = []
-        parts = []
-        bounds = {}
-        count = 0
-        start = payload.tell()
-
-        def finish_part():
-            parts.append({"offset": start, "length": payload.tell() - start, "bounds": bounds})
-
-        def finish_group():
-            combined = {}
-            for part in parts:
-                for field, interval in part["bounds"].items():
-                    _merge(combined, field, interval["min"], interval["max"], interval["nulls"])
-            chunk = canonical_json_bytes(parts)
-            groups.append({"offset": index.tell(), "length": len(chunk), "bounds": combined})
-            index.write(chunk)
-            index.write(b"\n")
-            parts.clear()
-
         for ordinal, row in enumerate(ordered):
             item = {"values": {col: row[col] for col in columns}}
             if name == "factor_daily_stats":
                 item["evidence_ref"] = "factor_samples." + ref
-            raw = canonical_json_bytes(item)
-            if count and (count >= PART_ROWS or payload.tell() - start + len(raw) + 1 > PART_BYTES):
-                finish_part()
-                if len(parts) == GROUP_PARTS:
-                    finish_group()
-                count = 0
-                bounds = {}
             if ordinal:
                 payload.write(b",")
-            if count == 0:
-                start = payload.tell()
-            payload.write(raw)
-            count += 1
-            for field in filterable:
-                value = row[field]
-                _merge(bounds, field, value, value, value is None)
-        if count:
-            finish_part()
+            start = payload.tell()
+            payload.write(canonical_json_bytes(item))
+            index.observe(start, payload.tell(), row)
         payload.write(b"]}")
         payload.seek(0)
-        receipt = write(key, payload)
-        if groups or len(parts) > 1:
-            if parts:
-                finish_group()
-            index.seek(0)
-            index_key = key + ".index.jsonl"
-            receipt["row_index"] = {"key": index_key, **write(index_key, index), "groups": groups}
-        return receipt
+        return index.publish(key, write(key, payload), write)

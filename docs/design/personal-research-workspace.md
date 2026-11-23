@@ -165,3 +165,15 @@ WHERE i.data_ref IS NULL OR b.data_ref IS NULL;
 ```
 
 在带有原行情代备份的计算节点上执行 `python -m thesistrace.migrations.cloud_dataset_inventory --data-ref <原引用> --manifest-key <原清单路径> --output-sql <登记文件>`。工具读取指定版本，核对旧对象的原始字节，为缺少元数据的同一对象补记校验值，并在空目录从 R2 恢复整个数据代。它保留原文件，为同一数据引用创建当前目录和可用区间清单，核验成功后才生成 SQL。用 Wrangler 对已备份的同一 D1 执行该文件。登记语句核对原引用、目录和清单路径，可重复执行。遇到文件哈希错误或坐标冲突时，修复备份后重试。重新查询确认待登记列表为空，再开放运营更新。
+
+### D1 0008 升级到 0009 的报告保留
+
+在切换窗口停止写入，使用 Wrangler 导出 D1，保留原 R2 文件的备份。新环境直接应用迁移。已有环境按 `SELECT result_ref, owner_kind, owner_id, manifest_key, published_at FROM published_results` 枚举**每一个报告版本**，将每行保存为 JSON。在具有原 R2 桶访问权的计算节点运行以下命令。
+
+```sh
+python -m thesistrace.migrations.cloud_report_evidence --record <一行报告记录.json> --completed-at <成功发布的时间> --output-sql <该版本的登记文件.sql>
+```
+
+原来收集过逐股评分的版本，需要从成功发布记录核实 `--completed-at`。旧计算节点在上传前写入的时间不能证明实验何时成功。没有逐股评分的版本可省略此参数。工具验证原报告和各表的身份、文件回执及完整性，保留已有行的顺序和文件字节，为大表添加范围索引。登记文件指向新的清单，原清单仍可用于恢复。
+
+依次用 Wrangler 在同一份已备份 D1 执行各版本的登记文件，再应用 0009。任一原始清单没有完成登记时，迁移整体回滚。成功后检查 `d1_migrations` 的版本记录，从旧报告链接翻页，并核对 `report_evidence.expires_at` 与原实验成功时间相隔七天。再次应用相同版本不会延长保留期。遇到缺少原始文件或成功时间的记录时先核实该版本，再切换流量。

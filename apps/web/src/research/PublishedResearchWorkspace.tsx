@@ -2,6 +2,7 @@ import React from "react";
 import { useInfiniteQuery,useQuery } from "@tanstack/react-query";
 
 import { Button } from "../components/ui/button";
+import { CalendarDateField } from "../components/layout/CalendarDateField";
 import { Input } from "../components/ui/input";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
@@ -30,7 +31,7 @@ function Failed({ error, retry }: { error: Error; retry: () => void }) {
   return <Alert variant="destructive"><AlertDescription>{t("recordError")} <Button variant="outline" onClick={retry}>{t("retry")}</Button></AlertDescription></Alert>;
 }
 
-type TableInfo={name:string;kind:string;evidence_ref:string|null;expires_at:string|null;columns:{name:string;filter_ops:string[]}[]};
+type TableInfo={name:string;kind:string;window:{from:string;to:string};evidence_ref:string|null;expires_at:string|null;columns:{name:string;filter_ops:string[]}[]};
 type Manifest = {
   result_ref: string;
   owner: { experiment_id?: string; forward_test_id?: string };
@@ -81,7 +82,9 @@ function ResultTable({resultRef,info}:{resultRef:string;info:TableInfo}) {
     {(canFilter("asset") || canFilter("session")) && <form className="flex gap-3" onSubmit={e=>{
       e.preventDefault();setApplied(Object.fromEntries(Object.entries(draft).filter(([,v])=>v)));
     }}>
-      {canFilter("session") && <label>{t("sessionFilter")}<Input type="date" value={draft.session} onChange={e=>setDraft({...draft,session:e.target.value})}/></label>}
+      {canFilter("session") && <CalendarDateField id="report-trading-date" label={t("sessionFilter")}
+        openLabel={t("openReportCalendar")} value={draft.session} minimum={info.window.from} maximum={info.window.to}
+        errorId="report-trading-date-error" onChange={session=>setDraft({...draft,session})}/>}
       {canFilter("asset") && <label>{t("assetFilter")}<Input value={draft.asset} onChange={e=>setDraft({...draft,asset:e.target.value})}/></label>}
       <Button type="submit" variant="outline" className="self-end">{t("filterTable")}</Button>
     </form>}

@@ -47,10 +47,11 @@ test("factor samples expire at the completion deadline while the original report
   const key="qualification/R1/samples";
   const doc=await (await env.REPORTS.get("qualification/R1/manifest")).json();
   doc.table_files[name]=key;
-  await env.REPORTS.put("qualification/R1/manifest",JSON.stringify(doc));
   const values=["A01","A02","A03"].map((asset,i)=>({values:{session:"2025-09-01",asset,horizon_sessions:5,
     score:i,forward_return:null,label_status:"not_mature",reason:null}}));
-  await env.REPORTS.put(key,JSON.stringify({table:name,result_ref:"R1",rows:values,next_cursor:null}));
+  const stored=await env.REPORTS.put(key,JSON.stringify({table:name,result_ref:"R1",rows:values,next_cursor:null}));
+  doc.files[name]={bytes:stored.size,etag:stored.etag};
+  await env.REPORTS.put("qualification/R1/manifest",JSON.stringify(doc));
   await env.DB.prepare("INSERT INTO report_evidence(evidence_ref,result_ref,table_name,availability,expires_at,object_key) VALUES(?,'R1',?,'available',?,?)")
     .bind(ref,name,new Date(Date.parse(completed)+7*86400000).toISOString(),key).run();
   const reader=await clientFor(subject,"research:read");
@@ -67,6 +68,8 @@ test("factor samples expire at the completion deadline while the original report
   await env.DB.prepare("UPDATE report_evidence SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE evidence_ref=?").bind(ref).run();
   const expired=(await reader.callTool({name:"read_evidence",arguments:{...args,cursor:first.next_cursor}})).structuredContent;
   assert.deepEqual([expired.availability,expired.rows,expired.next_cursor],["expired",[],null]);
+  const wrong=await reader.callTool({name:"read_evidence",arguments:{...args,where:{asset:"A02"},cursor:first.next_cursor}});
+  assert.equal(wrong.structuredContent.error.code,"INVALID_INPUT");
   assert.ok(await env.REPORTS.head(key));
   assert.equal((await (await rest("/api/evidence/"+ref)).json()).availability,"expired");
   const manifest=await (await rest("/api/results/R1")).json();
@@ -78,12 +81,12 @@ test("factor samples expire at the completion deadline while the original report
   assert.equal((await rest("/api/results/R1/tables/factor_summary")).status,200);
 });
 
-test("a narrow date and asset query opens one index group and a bounded row range with the compute node offline",async t=>{
+for(const format of ["current","retained"])test(format+" report narrows a date and asset query to bounded R2 ranges with compute offline",async t=>{
   const {env,account,rest}=await workspaceClient(t);
   const root=fileURLToPath(new URL("../../../../",import.meta.url));
   const dir=await mkdtemp(path.join(tmpdir(),"published-score-range-"));
   t.after(()=>rm(dir,{recursive:true,force:true}));
-  await promisify(execFile)("uv",["run","--project","apps/core","python","apps/core/tests/acceptance/prepare_cloud_report_table.py",dir],
+  await promisify(execFile)("uv",["run","--project","apps/core","python","apps/core/tests/acceptance/prepare_cloud_report_table.py",dir,format],
     {cwd:root,env:{...process.env,PYTHONPATH:path.join(root,"apps/core/src")}});
   const {file,last}=JSON.parse(await readFile(path.join(dir,"receipt.json"),"utf8"));
   assert.ok(file.row_index.groups.length>1);
@@ -97,7 +100,7 @@ test("a narrow date and asset query opens one index group and a bounded row rang
   envelope.manifest.tables.push({...info,evidence_ref:"scores",availability:"available",expires_at:expiry});
   const key="factor_samples.json",indexKey=file.row_index.key;
   envelope.table_files.factor_samples=key;
-  envelope.files={factor_samples:file};
+  envelope.files.factor_samples=file;
   for(const name of [key,indexKey])await bucket.put(name,await readFile(path.join(dir,name)));
   await bucket.put(recordKey,JSON.stringify(envelope));
   await env.DB.prepare("INSERT INTO report_evidence(evidence_ref,result_ref,table_name,availability,expires_at,object_key) VALUES('scores','R1','factor_samples','available',?,?)")
@@ -114,8 +117,8 @@ test("a narrow date and asset query opens one index group and a bounded row rang
   const result=await response.json();
   assert.deepEqual(result.rows,[{values:{score:239}}]);
   const indices=measured.filter(r=>r.name===indexKey);
-  assert.equal(indices.length,1);
-  assert.ok(indices[0].offset>0);
+  assert.ok(indices.every(read=>read.offset>0));
+  assert.ok(indices.reduce((sum,read)=>sum+read.bytes,0)<file.row_index.bytes/2);
   const bytes=measured.filter(r=>r.name===key).reduce((sum,part)=>sum+part.bytes,0);
   assert.ok(bytes>0 && bytes<file.bytes/20);
   console.log("Published score range",JSON.stringify({table_bytes:file.bytes,reads:measured}));

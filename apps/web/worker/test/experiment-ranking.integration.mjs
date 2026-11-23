@@ -40,8 +40,8 @@ test("both transports rank individual experiments, project actual report periods
     const values={metric_id:key.id,metric_version:key.version,horizon_sessions:5,value,period_from:window.from,
       period_to:window.to,unit:"ratio",valid_sessions:value===null?0:1,reason:metric.reason};
     const summaryRows=i===1?Array.from({length:25},(_,n)=>({values:{...values,horizon_sessions:n+1,value:n===4?value:0}})):[{values}];
-    await env.REPORTS.put(file,JSON.stringify({table:"factor_summary",result_ref:ref,rows:summaryRows,next_cursor:null}));
-    await env.REPORTS.put(ref+"/manifest",JSON.stringify({manifest,table_files:{factor_summary:file}}));
+    const stored=await env.REPORTS.put(file,JSON.stringify({table:"factor_summary",result_ref:ref,rows:summaryRows,next_cursor:null}));
+    await env.REPORTS.put(ref+"/manifest",JSON.stringify({manifest,table_files:{factor_summary:file},files:{factor_summary:{bytes:stored.size,etag:stored.etag}}}));
     await db.batch([
       db.prepare(`INSERT INTO experiments(experiment_id,researcher_id,request_id,request_hash,data_ref,folder_id,kind,name,hypothesis,
         plan_ref,frozen_json,total_sessions,quota_day,created_at) VALUES(?,?,?,?,?,'folder_default','factor_evaluation',?,?,?,?,1,'2025-12-31',?)`)

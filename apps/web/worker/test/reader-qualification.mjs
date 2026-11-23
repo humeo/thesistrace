@@ -19,8 +19,8 @@ export async function seedReaderBoundaries(env, researcherId) {
     const summary = {view:"rows",result_ref:id,table:table.name,coverage:manifest.coverage,columns:table.columns,
       rows:[{values:{metric_id:metric.key.id,metric_version:metric.key.version,period_from:window.from,
         period_to:window.to,unit:metric.unit,value:0,reason:null}}],next_cursor:null};
-    await env.REPORTS.put(summaryKey, JSON.stringify(summary));
-    await env.REPORTS.put(key, JSON.stringify({manifest, table_files:{[table.name]:summaryKey}}));
+    const stored=await env.REPORTS.put(summaryKey, JSON.stringify(summary));
+    await env.REPORTS.put(key, JSON.stringify({manifest, table_files:{[table.name]:summaryKey},files:{[table.name]:{bytes:stored.size,etag:stored.etag}}}));
     await env.DB.prepare("INSERT INTO published_results VALUES (?,?,?,?,?,?,?)").bind(
       id, owner, manifest.owner.kind, manifest.owner.experiment_id ?? manifest.owner.forward_test_id,
       id, manifest.published_at, key,

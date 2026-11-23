@@ -31,14 +31,15 @@ export async function loadMomentumReport() {
 
 export async function publishMomentumFixture(env, researcherId, report) {
   const { manifest, daily, summary } = report;
-  const files = {};
+  const files = {},table_files={};
   for (const page of [summary, daily]) {
     const key = "qualification/" + manifest.result_ref + "/" + page.table;
-    await env.REPORTS.put(key, JSON.stringify(page));
-    files[page.table] = key;
+    const stored=await env.REPORTS.put(key, JSON.stringify(page));
+    table_files[page.table] = key;
+    files[page.table]={bytes:stored.size,etag:stored.etag};
   }
   const manifestKey = "qualification/" + manifest.result_ref + "/manifest";
-  await env.REPORTS.put(manifestKey, JSON.stringify({ manifest, table_files: files }));
+  await env.REPORTS.put(manifestKey, JSON.stringify({ manifest, table_files, files }));
   await env.DB.prepare("INSERT INTO published_results VALUES (?,?,?,?,?,?,?)")
     .bind(manifest.result_ref, researcherId, "experiment", manifest.owner.experiment_id, "20 日动量",
       manifest.published_at, manifestKey).run();

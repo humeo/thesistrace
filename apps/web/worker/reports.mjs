@@ -88,9 +88,9 @@ export async function readResult(env, actor, query) {
   const selection=tableQuery(table,query);
   const render=(rows,next_cursor)=>({result_ref:record.result_ref,table:table.name,columns:selection.columns,
     coverage:manifest.coverage,rows,next_cursor,...(evidence?{availability:table.availability,evidence_ref:table.evidence_ref}:{view:"rows"})});
-  if(evidence && table.availability!=="available")return render([],null);
   const paging=await collectionPage(env,actor.subject,evidence?"evidence":"result-table",
     {ref:record.result_ref,table:table.name,select:selection.selected,where:query.where??{}},query.cursor);
+  if(evidence && table.availability!=="available")return render([],null);
   const limit=query.limit??20;
   const pairs=await matchingRows(env.REPORTS,{key:table_files[table.name],file:files?.[table.name],ref:record.result_ref,table:table.name},
     selection,paging.position?.after,limit);

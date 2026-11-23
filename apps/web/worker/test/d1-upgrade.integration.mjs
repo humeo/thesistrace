@@ -107,11 +107,22 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   const evidence="0009_report_evidence.sql";
   await invoke("export","DB","--output","before-evidence.sql");
   assert.match(await readFile(path.join(dir,"before-evidence.sql"),"utf8"),/lease1/);
+  await install(evidence);
+  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("all_versions_certified"));
+  const versionRows=await query("SELECT result_ref,manifest_key FROM published_results");
+  await query("CREATE TABLE report_upgrade_0008(result_ref TEXT PRIMARY KEY,old_key TEXT,new_key TEXT,completed_at TEXT,evidence_json TEXT)");
+  for(const {result_ref,manifest_key} of versionRows){
+    const rows=result_ref==="backfill"?[]:[{ref:"scores."+result_ref,table:"factor_samples",availability:"available",key:result_ref+"/samples"}];
+    await query(`INSERT INTO report_upgrade_0008 VALUES('${result_ref}','${manifest_key}','certified/${result_ref}',
+      '2025-09-02T01:30:00.000Z','${JSON.stringify(rows)}')`);
+  }
   await writeFile(path.join(migrations,evidence),(await readFile(new URL(evidence,source),"utf8"))+"\nDROP TABLE deliberately_missing;");
   await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("deliberately_missing"));
   assert.equal((await query("SELECT name FROM sqlite_master WHERE name='report_evidence'")).length,0);
   await install(evidence);await apply();await apply();
-  assert.deepEqual(await query("SELECT evidence_ref,availability,object_key FROM report_evidence"),[
-    {evidence_ref:"factor_samples.result",availability:"available",object_key:"attempts/exp/lease1/factor_samples.json"}]);
+  assert.deepEqual(await query("SELECT evidence_ref,object_key,expires_at FROM report_evidence ORDER BY evidence_ref"),[
+    {evidence_ref:"scores.older",object_key:"older/samples",expires_at:"2025-09-09T01:30:00.000Z"},
+    {evidence_ref:"scores.result",object_key:"result/samples",expires_at:"2025-09-09T01:30:00.000Z"}]);
+  assert.equal((await query("SELECT count(*) AS count FROM published_results WHERE manifest_key LIKE 'certified/%'"))[0].count,3);
   assert.equal((await query("SELECT name FROM d1_migrations")).length,9);
 });
