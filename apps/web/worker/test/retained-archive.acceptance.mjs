@@ -31,6 +31,10 @@ test("a historical account trades with its certified original cost and keeps its
   const reused=await client.callTool({name:"run_experiment",arguments:{request_id:expected.key,plan:exp.plan,run:exp.run}});
   assert.equal(reused.structuredContent.error.code,"IDEMPOTENCY_CONFLICT");
 
+  const erased=await client.callTool({name:"run_experiment",arguments:{request_id:expected.deleted_key,plan:exp.plan,run:exp.run}});
+  assert.equal(erased.structuredContent.error.code,"IDEMPOTENCY_CONFLICT");
+  for(const route of ["/api/experiments/"+expected.erased_id,"/api/results/"+expected.erased_ref])
+    assert.equal((await rest(route)).status,404);
   const track="/api/forward-tests/"+expected.track;
   const admitted=await (await rest(track+"/refresh",{method:"POST",body:JSON.stringify({request_id:"advance"})})).json();
   assert.equal(admitted.outcome,"queued",JSON.stringify(admitted));
@@ -50,7 +54,7 @@ test("a historical account trades with its certified original cost and keeps its
     request_id:"repeat-with-certified-cost",plan:{plan_ref:exp.plan_ref},run:exp.run}});
   assert.ok(!rerun.isError,JSON.stringify(rerun.structuredContent));
   assert.notEqual(rerun.structuredContent.experiment_id,expected.experiment);
-  const evidence={source_backup:doc.backup,source_schema:doc.source,target_schema:doc.target,original_v1_key:expected.key,
+  const evidence={source_backup:doc.backup,source_schema:doc.source,target_schema:doc.target,original_v1_key:expected.key,retired_deleted_key:expected.deleted_key,
     old:expected.old_ref,next:advanced.result_ref,through:advanced.decision_through,cash:report.account_snapshot.cash,
     positions:holdings.rows,slippage_bps:"10",rerun:rerun.structuredContent.experiment_id};
   t.diagnostic(JSON.stringify(evidence));

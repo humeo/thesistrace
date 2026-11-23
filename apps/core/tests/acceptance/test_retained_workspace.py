@@ -396,6 +396,11 @@ def test_archived_strategy_keeps_its_request_and_runs_with_original_costs(
                     owner, TypeAdapter(ResearchRunSubmissionCommand).validate_python(raw)
                 )
                 assert runtime.research_runs.process_next()
+                deleted_raw = {**raw, "request_id": "archived-then-erased"}
+                erased = runtime.research_runs.admit(
+                    owner, TypeAdapter(ResearchRunSubmissionCommand).validate_python(deleted_raw)
+                )
+                assert runtime.research_runs.process_next()
                 track = runtime.research_runs.start_tracking(
                     owner, run.id, StartTrackingCommand(request_id="original-track")
                 )
@@ -403,6 +408,14 @@ def test_archived_strategy_keeps_its_request_and_runs_with_original_costs(
                     upgrade.migrate(db, runtime.publication, settings, apply=True)["status"]
                     == "applied"
                 )
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            old_ref = rest.get("/api/experiments/" + erased.id).json()["result_ref"]
+            assert (
+                rest.delete(
+                    "/api/experiments/" + erased.id, headers={"Idempotency-Key": "old-deletion"}
+                ).status_code
+                == 204
+            )
         archive = tmp_path / "backup"
         digest = backup(settings, archive)
         target = tmp_path / "target"
@@ -413,11 +426,19 @@ def test_archived_strategy_keeps_its_request_and_runs_with_original_costs(
                 digest,
                 {str(owner): "user_archived"},
                 target,
-                [{"owner": str(owner), "operation": "research-runs.admit/v1", "arguments": raw}],
+                [
+                    {
+                        "owner": str(owner),
+                        "operation": "research-runs.admit/v1",
+                        "arguments": original,
+                    }
+                    for original in (raw, deleted_raw)
+                ],
             )
             assert not doc["needs_review"], doc["needs_review"]
-            assert [r["id"] for r in doc["retired_admissions"]] == [run.id]
-            assert doc["retired_admissions"][0]["header_ref"]
+            receipts = {r["id"]: r for r in doc["retired_admissions"]}
+            assert set(receipts) == {run.id, erased.id}
+            assert receipts[run.id]["header_ref"] and receipts[erased.id]["header_ref"] is None
             rule = next(iter(doc["tracks"][0]["resolved_rules"].values()))
             assert str(rule["slippage_bps"]) == "10"
             with storage(clone) as s3:
@@ -449,6 +470,9 @@ def test_archived_strategy_keeps_its_request_and_runs_with_original_costs(
                 "track": track.id,
                 "experiment": run.id,
                 "key": raw["request_id"],
+                "deleted_key": deleted_raw["request_id"],
+                "erased_id": erased.id,
+                "erased_ref": old_ref,
                 "old_ref": original["result_ref"],
                 "day": SESSIONS[-1],
                 "cash": report["account_snapshot"]["cash"],
