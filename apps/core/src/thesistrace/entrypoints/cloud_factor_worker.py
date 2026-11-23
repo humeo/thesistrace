@@ -14,7 +14,6 @@ from thesistrace.data.r2_generation import R2GenerationStore
 from thesistrace.entrypoints.cloud_node import LeaseLost, active_lease, node_clients
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_kernel.factor import FactorDataError
-from thesistrace.research_series import OpenTimeUnverifiable
 from thesistrace.research_run.cloud_factor import calculate_factor, stage_factor
 from thesistrace.research_run.cloud_portfolio import run_portfolio
 from thesistrace.research_run.execution import (
@@ -22,6 +21,7 @@ from thesistrace.research_run.execution import (
     ResearchExecutionInsufficientWarmup,
     ResearchExecutionResourceExhausted,
 )
+from thesistrace.research_series import OpenTimeUnverifiable
 
 
 def failure_reason(error: Exception) -> str:
