@@ -21,9 +21,13 @@ test("a cold replacement publishes the frozen Tuesday account once, including af
   await at();
   const account=await (await rest("/api/researcher/bootstrap",{method:"POST"})).json();
   await env.DB.prepare("UPDATE researchers SET plan_tier='pro' WHERE id=?").bind(account.researcher_id).run();
+  // Friday targets 25%, Monday 45%, Tuesday zero. Wednesday liquidates only if decision state continued from Monday.
+  const source=["from quantgrove import target_weights","def decide(data, account, state):",
+    "    state['count'] = state.get('count', 0) + 1","    weight = {1: 0.25, 2: 0.45}.get(state['count'], 0)",
+    "    return target_weights({'equity:000001.SZ': weight} if weight else {})"].join("\n");
   const input={data_source_ref:"cn_a_daily",initial_state:{kind:"cash",amount:"5000.00",currency:"CNY"},
     plan:{catalog_ref:market.manifest.catalog_ref,language_version:1,task:{kind:"strategy_backtest",strategy:{
-      schedule:{at:"after_close",rule:"every_session"},policy:{kind:"buy_notional",asset:"000001.SZ",amount:"1000.00",currency:"CNY",fee_budget:"in_addition"},
+      schedule:{at:"after_close",rule:"every_session"},policy:{kind:"direct_python",universe_ref:"top3000",program:{runtime_ref:"python.daily.v5",source}},
       execution:{at:"next_close",market_rules_ref:"cn_a_daily_lots_v1",cost_model_ref:"cn_a_commission_3bp_v1"}}}}};
   async function tool(name,args){
     const response=await client.callTool({name,arguments:args});assert.equal(response.isError,false,JSON.stringify(response.structuredContent));
@@ -65,6 +69,8 @@ test("a cold replacement publishes the frozen Tuesday account once, including af
   const attempted=await (await env.REPORTS.get(oldClaim.publish_prefix+"account.json")).json();
   assert.equal(attempted.account.cash,"2999.40");
   assert.equal(await ref(recovery),monday);assert.equal((await versions(recovery)).items.length,baseline);
+  assert.equal((await report(monday)).account_snapshot.cash,"3999.70");
+  assert.deepEqual(await table(monday,"terminal_holdings",["shares","sellable_shares"]),[{shares:100,sellable_shares:0}]);
   await market.discardLocalDisk();
   await at(wed);
   await env.DB.prepare("INSERT INTO data_versions VALUES(?,?,?,?)").bind(market.revised,market.manifest.catalog_ref,"data/versions/"+market.revised+".json","2099-01-01").run();
@@ -75,7 +81,10 @@ test("a cold replacement publishes the frozen Tuesday account once, including af
   assert.equal(claim.advance_id,oldClaim.advance_id);assert.notEqual(claim.lease_id,oldClaim.lease_id);
   assert.equal(claim.checkpoint.result_ref,monday);assert.deepEqual(claim.frozen.run,oldClaim.frozen.run);
   const accepted=await ref(recovery);
-  assert.equal(accepted,"result_"+claim.lease_id);assert.equal((await track(recovery)).decision_through,tue);
+  assert.equal(accepted,"result_"+claim.lease_id);
+  const restDetail=await track(recovery),mcpDetail=await tool("get_forward_test",{id:recovery});
+  for(const detail of [restDetail,mcpDetail]){assert.equal(detail.decision_through,tue);assert.equal(detail.result_ref,accepted);}
+  assert.equal((await report(accepted)).data_ref,receipt.target.data_ref);
   loss=null;
   assert.equal((await machine(oldPath,market.token)).status,409);
   for(let i=0;i<2;i++)assert.deepEqual(await (await machine(path,nodeB)).json(),{result_ref:accepted});
@@ -92,6 +101,9 @@ test("a cold replacement publishes the frozen Tuesday account once, including af
   assert.deepEqual(next.target,{from_session:wed,through_session:wed,data_ref:market.revised});
   await replacement();
   assert.equal((await track(recovery)).decision_through,wed);
-  assert.equal((await report(await ref(recovery))).data_ref,market.revised);
+  const wednesday=await ref(recovery);
+  assert.equal((await report(wednesday)).data_ref,market.revised);
+  assert.deepEqual(await table(wednesday,"terminal_holdings",["asset","shares"]),[]);
+  assert.deepEqual((await events(wednesday)).filter(e=>e.event_kind==="filled").map(e=>Math.abs(e.filled_shares)),[200]);
   assert.equal((await report(accepted)).account_snapshot.cash,"2999.40");
 });
