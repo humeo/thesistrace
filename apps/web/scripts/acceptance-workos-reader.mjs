@@ -13,6 +13,7 @@ import { Hono } from "hono";
 import { createHash } from "node:crypto";
 import { loadMomentumReport, publishMomentumFixture } from "../worker/test/momentum-fixture.mjs";
 import { bootstrap } from "../worker/reports.mjs";
+import { applyMigrations } from "../worker/test/apply-migrations.mjs";
 
 const origin = "http://localhost:8976";
 const resource = new URL("/mcp", origin);
@@ -23,8 +24,7 @@ const clientInformation = { client_id: clientId, token_endpoint_auth_method: "no
 const folder = new URL("../", import.meta.url);
 const platform = await getPlatformProxy({ configPath: fileURLToPath(new URL("wrangler.jsonc",folder)), persist:false, remoteBindings:false });
 const env = { ...platform.env, ...parseEnv(await readFile(new URL(".dev.vars",folder),"utf8")), THESISTRACE_PUBLIC_ORIGIN:origin };
-const ddl = await readFile(new URL("migrations/0001_research_workspace.sql",folder),"utf8");
-await env.DB.batch(ddl.split(";").map(s => s.trim()).filter(Boolean).map(s => env.DB.prepare(s)));
+await applyMigrations(env.DB);
 const gateway = (url, init) => app.fetch(new Request(url, init), env);
 const discovered = await (await gateway(origin + "/.well-known/oauth-protected-resource/mcp")).json();
 assert.equal(discovered.resource,resource.href);

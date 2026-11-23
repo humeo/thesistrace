@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { applyMigrations } from "./apply-migrations.mjs";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -31,8 +31,7 @@ test("an AuthKit session and an independently authorized MCP client read the sam
     WORKOS_CONNECT_CLIENT_SECRET: "test-introspection",
     WORKOS_COOKIE_PASSWORD: crypto.randomUUID(),
   };
-  const ddl = await readFile(new URL("../../migrations/0001_research_workspace.sql", import.meta.url), "utf8");
-  await env.DB.batch(ddl.split(";").map(s => s.trim()).filter(Boolean).map(s => env.DB.prepare(s)));
+  await applyMigrations(env.DB);
 
   const { privateKey, publicKey } = await generateKeyPair("RS256");
   const jwk = { ...await exportJWK(publicKey), alg: "RS256", kid: "fixture" };

@@ -1,0 +1,41 @@
+import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker";
+import contract from "../../core/src/thesistrace/research-api.schema.json" with { type: "json" };
+import { ResearchError } from "./errors.mjs";
+
+// Keep tools/list within the caller's context budget. A fragment only needs definitions it references.
+function standalone(root) {
+  const definitions = {};
+  function visit(node) {
+    if (!node || typeof node !== "object") return;
+    if (node.$ref) {
+      const name = node.$ref.slice("#/$defs/".length);
+      if (!Object.hasOwn(definitions, name)) {
+        definitions[name] = contract.$defs[name];
+        visit(definitions[name]);
+      }
+    }
+    Object.values(node).forEach(visit);
+  }
+  visit(root);
+  return { ...root, $defs: definitions };
+}
+
+const provider = new CfWorkerJsonSchemaValidator();
+const tools = new Map();
+export function toolContract(name) {
+  if (!tools.has(name)) {
+    const source = contract["x-tools"][name];
+    const inputSchema = standalone(source.inputSchema);
+    tools.set(name, {
+      descriptor: { name, description: source.description, inputSchema, outputSchema: standalone(source.outputSchema) },
+      validate: provider.getValidator(inputSchema),
+    });
+  }
+  return tools.get(name);
+}
+
+export function validateInput(name, value) {
+  const result = toolContract(name).validate(value);
+  if (!result.valid) throw new ResearchError("INVALID_INPUT", "Input does not satisfy the " + name + " contract");
+  return value;
+}
