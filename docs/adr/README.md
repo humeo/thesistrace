@@ -93,6 +93,8 @@ The current Strategy contract in [ADR-0250](0250-admit-strategy-programs-with-ex
 
 ## Agent access
 
+本次重构的部署归属以 ADR-0264 为准。独立 Auth、Agent 宿主及 Mastra 的相关条目记录此前的部署决定。
+
 - [ADR-0220 — Expose Research Agent access through a native Core MCP adapter](0220-expose-research-agent-access-through-a-native-core-mcp-adapter.md)
 - [ADR-0221 — Authorize remote Research Agents by Researcher and scope](0221-authenticate-remote-research-agent-access-with-oauth.md)
 - [ADR-0222 — Keep Research Agent execution stateless and resource-addressed](0222-keep-research-agent-execution-stateless-and-resource-addressed.md)
@@ -104,6 +106,7 @@ The current Strategy contract in [ADR-0250](0250-admit-strategy-programs-with-ex
 - [ADR-0242 — Own external MCP authorization and revocation in Auth](0242-own-external-mcp-authorization-in-auth.md)
 - [ADR-0262 — Orchestrate authenticated reads with Mastra Code Mode](0262-orchestrate-authenticated-reads-with-mastra-code-mode.md)
 - [ADR-0263 — 按研究者分配聊天工作区的 Durable Object](0263-scope-chat-workspace-durable-objects-to-researchers.md)
+- [ADR-0264 — 在 Cloudflare 受理研究，在 Contabo 执行计算](0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
 
 ## Alpha language and authoring
 
