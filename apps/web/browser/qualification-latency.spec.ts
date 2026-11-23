@@ -4,8 +4,9 @@ import {measureBrowserSamples} from "../scripts/qualification-browser-latency.mj
 
 test("the load probe measures accepted submissions and discards a run whose background backtests finish",async ({page})=>{
   const origin = "https://qualification.thesistrace.com";
-  const receipts:Array<{event:string,request_id:string,experiment_id?:string}>=[];
-  await page.exposeFunction("recordQualificationReceipt", receipt=>{receipts.push(receipt);});
+  type Receipt = {event:string, request_id:string, experiment_id?:string};
+  const receipts:Receipt[]=[];
+  await page.exposeFunction("recordQualificationReceipt", (receipt:Receipt)=>{receipts.push(receipt);});
   let reportStatus=200;
   let ended = false;
   let submitted = 0;
