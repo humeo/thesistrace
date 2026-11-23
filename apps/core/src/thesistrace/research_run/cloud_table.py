@@ -116,8 +116,11 @@ def stage_table(
         payload.write(canonical_json_bytes(header)[:-1] + b',"rows":[')
         for ordinal, row in enumerate(values):
             item = {"values": {col: row[col] for col in columns}}
-            if name == "factor_daily_stats":
-                item["evidence_ref"] = "factor_samples." + ref
+            if name in {"factor_daily_stats", "portfolio_daily_account"}:
+                prefix = "factor_samples." if name == "factor_daily_stats" else "execution_events."
+                evidence = row.get("source_evidence", prefix + ref)
+                if evidence is not None:
+                    item["evidence_ref"] = evidence
             if ordinal:
                 payload.write(b",")
             start = payload.tell()

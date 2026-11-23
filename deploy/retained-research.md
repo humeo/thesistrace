@@ -1,0 +1,36 @@
+# 切换前迁移历史研究
+
+迁移源为 PostgreSQL 研究契约 0018，目标为已应用 `0014_retained_research.sql` 的新 D1 数据库和单独的私有报告 R2 桶。先保持原服务可恢复，验收结束后再将网关绑定到目标库。身份映射是一个 JSON 对象，键为原研究者 UUID，值为已核实的 WorkOS 用户 subject。只将需要保留的研究者写入映射，`{}` 表示本次没有历史研究需要导入。
+
+1. 暂停旧部署的写入、计算、行情更新与清理。给迁移命令配置源 Core 的 PostgreSQL、对象桶和两个挂载目录。使用与源服务器同一主版本的 PostgreSQL 客户端。将备份写到两个挂载目录之外的私有目录，记下命令返回的 SHA-256。
+
+   ```sh
+   uv run --project apps/core python -m thesistrace.migrations.retained_workspace backup /private/archive/research-0018
+   ```
+
+2. 将 Core 环境改为有相同数据库角色的空克隆库、空对象桶、空行情和指数目录。下面的命令核对备份中每个文件，实际恢复数据库、挂载和对象，再从克隆读取研究记录。输出目录保存 `package.json` 和带校验值的对象。清单列出选中与排除的研究者、原实验与报告引用、批次成员、跟踪发布和删除事实。核对 `needs_review` 与备份摘要。仍在执行的研究或缺少原始证据的记录必须先在源端核实。
+
+   ```sh
+   uv run --project apps/core python -m thesistrace.migrations.retained_workspace prepare \
+     /private/archive/research-0018 /private/identities.json /private/staging/research \
+     --backup-sha256 "$BACKUP_SHA256"
+   ```
+
+3. 将执行器的 S3 环境指向新的私有 R2 报告桶。下列命令先校验再写入，随后从目标逐个读回核对，全部成功才生成 SQL。源库记录的行情发布顺序在目标中按导入时间排序。正式报告始终沿用原发布时间、持仓和估值口径。
+
+   ```sh
+   uv run --project apps/core python -m thesistrace.migrations.retained_workspace stage \
+     /private/staging/research --sha256 "$PACKAGE_SHA256" --sql /private/staging/publish.sql
+   ```
+
+4. 在专用于此次切换的 Wrangler 配置中核对数据库 ID、目标迁移版本和报告桶。先导出空目标，再执行文件，最后读取导入凭据。重复执行同一文件保留已有成果，其他包与同一凭据冲突时中止。[D1 文件导入与导出](https://developers.cloudflare.com/d1/best-practices/import-export-data/)
+
+   ```sh
+   pnpm --dir apps/web exec wrangler d1 export DB --remote --config "$CUTOVER_CONFIG" --output /private/staging/before.sql
+   pnpm --dir apps/web exec wrangler d1 execute DB --remote --config "$CUTOVER_CONFIG" --file /private/staging/publish.sql
+   pnpm --dir apps/web exec wrangler d1 execute DB --remote --config "$CUTOVER_CONFIG" --command "SELECT * FROM retained_workspace_import"
+   ```
+
+5. 在隔离网关上通过 REST 和 MCP 按原编号核对实验、文件夹、批次成员、已删除记录、报告版本以及跟踪账户的现金、总持仓与可卖持仓。用原到期时间核对逐股明细。将备份摘要、目标资源标识、导入凭据、核对结果和失败原因一起记入本次切换记录。失败时保持路由指向原服务，隔离失败目标并保留诊断。可从已校验备份恢复到新的空克隆，使用同一包重新发布。
+
+恢复克隆会包含源业务库和源对象桶的原始内容。备份、身份映射、包和 SQL 使用同等级的私有存储。正式生产域名只在部署验收工单通过后切换。

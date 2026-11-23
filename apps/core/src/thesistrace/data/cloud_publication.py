@@ -32,6 +32,7 @@ def stage_dataset(
     check: Callable[[], None],
     *,
     industry_source_sha256: str | None = None,
+    retained_ref: str | None = None,
 ) -> dict:
     """The inventory is derived from the validated generation graph, never a directory listing."""
     catalog = catalog_document()
@@ -41,7 +42,9 @@ def stage_dataset(
         "benchmark_sha256": benchmark_hash,
         "catalog_ref": catalog["catalog_ref"],
     }
-    data_ref = "data_" + hashlib.sha256(canonical_json_bytes(identity)).hexdigest()
+    if retained_ref is not None and not re.fullmatch(r"[0-9a-f]{64}", retained_ref):
+        raise ValueError("A retained publication must carry the original 0018 snapshot reference")
+    data_ref = retained_ref or "data_" + hashlib.sha256(canonical_json_bytes(identity)).hexdigest()
     admission = admission_manifest(data_ref, generations.open_admission(generation))
     admission["benchmark_sha256"] = benchmark_hash
     stage_settlement_coverage(generations, generation, put, check)

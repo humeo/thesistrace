@@ -97,7 +97,7 @@ async function previous(db,actor,owner,id,hash){
   if(!row)return null;
   if(row.request_hash!==hash)throw new ResearchError("IDEMPOTENCY_CONFLICT","Request belongs to another batch","/request_id");
   requireScopes(actor,JSON.parse(row.source_scopes));
-  const {results}=await db.prepare("SELECT item_key,experiment_id FROM batch_members WHERE batch_id=? ORDER BY ordinal").bind(row.batch_id).all();
+  const {results}=await db.prepare("SELECT item_key,experiment_id FROM batch_member_outcomes WHERE batch_id=? ORDER BY ordinal").bind(row.batch_id).all();
   return batchReceipt(row,results,true);
 }
 
@@ -162,8 +162,8 @@ export async function getBatch(env,actor,query){
   const {id}=validateInput("get_research_batch",query),owner=await ownerFor(env.DB,actor.subject);
   const [header,members]=await env.DB.batch([
     env.DB.prepare("SELECT * FROM batch_progress WHERE researcher_id=? AND batch_id=?").bind(owner,id),
-    env.DB.prepare(`SELECT m.item_key,e.experiment_id,e.state,e.result_ref,e.error_json FROM batch_members m
-      JOIN experiments e USING(experiment_id) WHERE e.researcher_id=? AND m.batch_id=? ORDER BY ordinal`).bind(owner,id),
+    env.DB.prepare(`SELECT m.item_key,m.experiment_id,m.state,m.result_ref,m.error_json FROM batch_member_outcomes m
+      JOIN research_batches b USING(batch_id) WHERE b.researcher_id=? AND m.batch_id=? ORDER BY ordinal`).bind(owner,id),
   ]);
   const row=header.results[0];
   if(!row)throw missing();

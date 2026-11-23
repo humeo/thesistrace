@@ -41,7 +41,7 @@ export async function capturePage(env,index,offset){
       if(row.deleted_at)facts.push({type:"deleted",kind:"experiment",owner:row.researcher_id,id:row.experiment_id});
     }
     if(type==="batches"){
-      const members=await db.prepare("SELECT item_key,experiment_id FROM batch_members WHERE batch_id=? ORDER BY ordinal").bind(row.batch_id).all();
+      const members=await db.prepare("SELECT item_key,experiment_id FROM batch_member_outcomes WHERE batch_id=? ORDER BY ordinal").bind(row.batch_id).all();
       facts.push(command(row,"submit_research_batch",JSON.parse(row.source_scopes),{batch_id:row.batch_id,request_id:row.request_id,
         state:"queued",items:members.results,poll_after_ms:1000,replayed:false}));
     }
