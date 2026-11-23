@@ -178,15 +178,20 @@ test("restoring a Pi object before admission resolves old receipts, preserves un
     new Request("https://workspace.internal/events",{method:"POST",headers:{"x-workspace-researcher":account.researcher_id},body:JSON.stringify(event.event)}));
   // Lose the last Pi-side acknowledgement after the business transaction was committed.
   const writes=await env.RECOVERY.list({prefix:"facts/chat/"});
-  const accepted=writes.objects.find(o=>o.key.endsWith(".receipt"));assert.ok(accepted);
-  // Simulate a request accepted before the independent ledger was installed.
-  await env.RECOVERY.delete([accepted.key,accepted.key.slice(0,-".receipt".length),events.objects[0].key]);
+  const removed=new Set();
+  for(const {key} of writes.objects){
+    const record=await (await env.RECOVERY.get(key)).json();
+    if(record.input===submitted || record.input===lost){await env.RECOVERY.delete(key);removed.add(record.input);}
+  }
+  assert.deepEqual(removed,new Set([submitted,lost]));
+  await env.RECOVERY.delete(events.objects[0].key);
   await env.DB.prepare("UPDATE research_events SET delivered_at=NULL,next_delivery=0 WHERE event_id=?").bind(event.event.event_id).run();
   const check=await cycle(env,"personal-object",async()=>{
     await assert.rejects(fixture("restore"));
     assert.equal((await deliver()).status,503);
   });
-  assert.equal(check.unconfirmed_calls,1);
+  assert.equal(check.unconfirmed_calls,1,JSON.stringify({calls:(await env.DB.prepare("SELECT conversation_id,input_id,operation,request_id,response IS NULL unknown FROM restored_chat_inputs").all()).results,
+    origins:(await env.DB.prepare("SELECT * FROM recovery_request_origins").all()).results,second}));
   const status=async id=>{
     const {calls}=await api(rest,"/api/workspace/recovery/inputs/"+id);assert.equal(calls.length,1);
     return api(rest,"/api/workspace/recovery/requests/"+calls[0].request_id);
@@ -249,6 +254,9 @@ test("a queued completion stays deliverable, a completed model turn stays stoppe
   const peer=await restFor("other-researcher");await api(peer,"/api/researcher/bootstrap",{});
   assert.deepEqual((await api(peer,"/api/workspace/projects")).items,[]);
   assert.equal((await rest("/api/results/"+result)).status,200);
+  const unrelated=await cycle(env,"r2-only",async()=>{});
+  assert.equal(unrelated.held_events,1);assert.equal(await decision(),"hold_workspace");
+  assert.equal((await rest(thread)).status,503);
   const one=await cycle(env,"missing-conversation",()=>assert.rejects(fx("restore?point=before-project")));
   assert.equal(one.held_events,1);assert.equal(await decision(),"held");
   assert.equal((await rest("/api/results/"+result)).status,200);

@@ -62,7 +62,12 @@ export async function capturePage(env,index,offset){
     if(type==="organization")facts.push(command(row,row.operation,[],JSON.parse(row.receipt_json)));
     if(type==="events"){
       const {delivered_at,...event}=row;
-      const proof=await maintenanceObject(env,row.researcher_id,"event",{event});
+      const hash=await contentHash([row.researcher_id,event.event_id]),settledKey="proof/events/"+hash;
+      const settled=await env.RECOVERY.get(settledKey);
+      let proof=settled?await settled.json():await maintenanceObject(env,row.researcher_id,"event",{event});
+      if(proof && !settled && ["done","unanswered"].includes(proof.submission_state)){
+        proof=await saveOnce(env.RECOVERY,settledKey,proof);
+      }
       if(proof){
         const key="facts/events/"+await contentHash([row.researcher_id,event.event_id]);
         await saveOnce(env.RECOVERY,key,proof);facts.push(proof);

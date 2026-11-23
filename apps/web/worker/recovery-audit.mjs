@@ -116,7 +116,7 @@ export async function applyFact(env,fact,cycle){
     const saved=await db.prepare(`INSERT INTO restored_chat_inputs VALUES(?,?,?,?,?,?,?,?)
       ON CONFLICT(researcher_id,conversation_id,input_id,call_id) DO UPDATE SET response=COALESCE(excluded.response,restored_chat_inputs.response)
       WHERE restored_chat_inputs.arguments_hash=excluded.arguments_hash AND restored_chat_inputs.operation=excluded.operation AND restored_chat_inputs.request_id=excluded.request_id`)
-      .bind(fact.owner,fact.conversation,fact.input,fact.call,fact.op,fact.hash,fact.request_id,response).run();
+      .bind(fact.owner,String(fact.conversation),fact.input,fact.call,fact.op,fact.hash,fact.request_id,response).run();
     if(!saved.meta.changes)throw Error("Conflicting chat tool proof");
   }
   return true;

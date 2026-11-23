@@ -48,7 +48,7 @@ export async function chatWriteIdentity(workspace,api,input,name,args,context){
   if(!owner || !inputId)throw unresolved();
   const hash=await contentHash(args),db=env.DB;
   const restored=await db.prepare(`SELECT * FROM restored_chat_inputs WHERE researcher_id=? AND conversation_id=? AND input_id=?
-    ORDER BY (call_id=?) DESC LIMIT 1`).bind(owner,conversation,inputId,call).first();
+    ORDER BY (call_id=?) DESC LIMIT 1`).bind(owner,String(conversation),inputId,call).first();
   if(restored){
     if(restored.call_id!==call || restored.operation!==name || hash!==restored.arguments_hash || !restored.response)throw unresolved();
     return {requestId:restored.request_id,response:JSON.parse(restored.response)};
