@@ -3,6 +3,7 @@ import { useInfiniteQuery,useQuery } from "@tanstack/react-query";
 
 import { Button } from "../components/ui/button";
 import { CalendarDateField } from "../components/layout/CalendarDateField";
+import { isIsoCalendarDate } from "../components/layout/calendarDate";
 import { Input } from "../components/ui/input";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
@@ -46,6 +47,7 @@ function ResultTable({resultRef,info}:{resultRef:string;info:TableInfo}) {
   const {t}=useTranslation("projects");
   const table=info.name;
   const [draft,setDraft]=React.useState({session:"",asset:""});
+  const [invalidDate,setInvalidDate]=React.useState(false);
   const [applied,setApplied]=React.useState<Record<string,string>>({});
   const canFilter=(field:string)=>info.columns.some(c=>c.name===field && c.filter_ops.includes("eq"));
   const params=new URLSearchParams(window.location.search);
@@ -80,11 +82,17 @@ function ResultTable({resultRef,info}:{resultRef:string;info:TableInfo}) {
   if(available==="expired" || available==="not_recorded")return <p role="status">{t(available==="expired"?"sampleExpired":"samplesAbsent")}</p>;
   return <>{info.expires_at && <p>{t("expires")} {formatTimestamp(info.expires_at)}</p>}
     {(canFilter("asset") || canFilter("session")) && <form className="flex gap-3" onSubmit={e=>{
-      e.preventDefault();setApplied(Object.fromEntries(Object.entries(draft).filter(([,v])=>v)));
+      e.preventDefault();
+      if(draft.session && (!isIsoCalendarDate(draft.session) || draft.session<info.window.from || draft.session>info.window.to)){
+        setInvalidDate(true);
+        return;
+      }
+      setApplied(Object.fromEntries(Object.entries(draft).filter(([,v])=>v)));
     }}>
       {canFilter("session") && <CalendarDateField id="report-trading-date" label={t("sessionFilter")}
         openLabel={t("openReportCalendar")} value={draft.session} minimum={info.window.from} maximum={info.window.to}
-        errorId="report-trading-date-error" onChange={session=>setDraft({...draft,session})}/>}
+        errorId="report-trading-date-error" error={invalidDate?t("invalidReportDate"):undefined}
+        onChange={session=>{setInvalidDate(false);setDraft({...draft,session});}}/>}
       {canFilter("asset") && <label>{t("assetFilter")}<Input value={draft.asset} onChange={e=>setDraft({...draft,asset:e.target.value})}/></label>}
       <Button type="submit" variant="outline" className="self-end">{t("filterTable")}</Button>
     </form>}

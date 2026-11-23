@@ -26,6 +26,16 @@ INSERT INTO report_upgrade_guard VALUES(NOT EXISTS (
 UPDATE published_results AS p SET (manifest_key,published_at)=(
     SELECT new_key,completed_at FROM report_upgrade_0008 u WHERE u.result_ref=p.result_ref
 );
+-- A retained experiment can have several reports. The corrected completion times may
+-- change which version appears on the current list. An open list keeps its old revision.
+INSERT INTO research_list_revisions(researcher_id,resource,id,fields)
+    SELECT current.researcher_id,'experiment',current.id,current.fields
+    FROM current_experiment_list_fields current JOIN research_list_revisions previous
+      ON previous.researcher_id=current.researcher_id AND previous.id=current.id
+      AND previous.resource='experiment' AND previous.next_seq IS NULL
+    WHERE current.fields<>previous.fields AND NOT EXISTS(
+      SELECT 1 FROM experiments e WHERE e.experiment_id=current.id AND e.researcher_id=current.researcher_id
+    );
 INSERT INTO report_evidence(evidence_ref,result_ref,table_name,availability,expires_at,object_key)
     SELECT json_extract(t.value,'$.ref'),p.result_ref,json_extract(t.value,'$.table'),
            json_extract(t.value,'$.availability'),

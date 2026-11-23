@@ -105,6 +105,8 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
     frozen_json,state,result_ref,total_sessions,quota_day,created_at,lease_id) VALUES('exp','owner','req','intent','D1','folder_default',
     'factor_evaluation','Momentum','plan','{"run":{"evidence_level":"detailed"}}','succeeded','result',1,'2025-09-01','2025-09-01','lease1')`);
   const evidence="0009_report_evidence.sql";
+  await query("INSERT INTO published_results VALUES ('v1','owner','experiment','retained','First upload','2025-01-01','retained/1')");
+  await query("INSERT INTO published_results VALUES ('v2','owner','experiment','retained','Second upload','2025-01-02','retained/2')");
   await invoke("export","DB","--output","before-evidence.sql");
   assert.match(await readFile(path.join(dir,"before-evidence.sql"),"utf8"),/lease1/);
   await install(evidence);
@@ -112,9 +114,10 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   const versionRows=await query("SELECT result_ref,manifest_key FROM published_results");
   await query("CREATE TABLE report_upgrade_0008(result_ref TEXT PRIMARY KEY,old_key TEXT,new_key TEXT,completed_at TEXT,evidence_json TEXT)");
   for(const {result_ref,manifest_key} of versionRows){
-    const rows=result_ref==="backfill"?[]:[{ref:"scores."+result_ref,table:"factor_samples",availability:"available",key:result_ref+"/samples"}];
+    const rows=["older","result"].includes(result_ref)?[{ref:"scores."+result_ref,table:"factor_samples",availability:"available",key:result_ref+"/samples"}]:[];
+    const stamp=result_ref==="v1"?"2025-09-03T01:30:00.000Z":"2025-09-02T01:30:00.000Z";
     await query(`INSERT INTO report_upgrade_0008 VALUES('${result_ref}','${manifest_key}','certified/${result_ref}',
-      '2025-09-02T01:30:00.000Z','${JSON.stringify(rows)}')`);
+      '${stamp}','${JSON.stringify(rows)}')`);
   }
   await writeFile(path.join(migrations,evidence),(await readFile(new URL(evidence,source),"utf8"))+"\nDROP TABLE deliberately_missing;");
   await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("deliberately_missing"));
@@ -123,6 +126,8 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   assert.deepEqual(await query("SELECT evidence_ref,object_key,expires_at FROM report_evidence ORDER BY evidence_ref"),[
     {evidence_ref:"scores.older",object_key:"older/samples",expires_at:"2025-09-09T01:30:00.000Z"},
     {evidence_ref:"scores.result",object_key:"result/samples",expires_at:"2025-09-09T01:30:00.000Z"}]);
-  assert.equal((await query("SELECT count(*) AS count FROM published_results WHERE manifest_key LIKE 'certified/%'"))[0].count,3);
+  assert.equal((await query("SELECT count(*) AS count FROM published_results WHERE manifest_key LIKE 'certified/%'"))[0].count,5);
+  assert.deepEqual(await query("SELECT json_extract(fields,'$.result_ref') ref FROM research_list_revisions WHERE id='retained' ORDER BY seq"),[
+    {ref:"v1"},{ref:"v2"},{ref:"v1"}]);
   assert.equal((await query("SELECT name FROM d1_migrations")).length,9);
 });

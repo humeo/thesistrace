@@ -1,6 +1,7 @@
 export const projectsEn = {
   sampleExpired:"These stock-level scores have expired.",samplesAbsent:"Stock-level scores were not collected for this experiment.",
   expires:"Available until",assetFilter:"Security",sessionFilter:"Trading date",openReportCalendar:"Open calendar",filterTable:"Apply filters",
+  invalidReportDate:"Enter a valid date within the report period.",
   searchRecords:"Search names, notes or formulas",searchAction:"Search",sortRecords:"Order records",newest:"Newest first",
   rankIC:"Rank IC",horizon:"Holding period (sessions)",score:"Metric value",recordEmpty:"No matching experiments.",
   moreRecords:"More records",organize:"Organize",note:"Research note",save:"Save",deleteRecord:"Delete experiment",
@@ -24,6 +25,7 @@ export const projectsEn = {
 export const projectsZh = {
   sampleExpired:"逐股评分已过期。",samplesAbsent:"本次实验未采集逐股评分。",expires:"可读取至",
   assetFilter:"证券",sessionFilter:"交易日",openReportCalendar:"打开日历",filterTable:"应用筛选",
+  invalidReportDate:"请输入报告区间内的有效日期。",
   searchRecords:"搜索名称、备注或公式",searchAction:"搜索",sortRecords:"记录排序",newest:"最近创建",
   rankIC:"Rank IC",horizon:"收益周期（交易日）",score:"指标值",recordEmpty:"没有匹配的实验。",
   moreRecords:"更多记录",organize:"整理",note:"研究备注",save:"保存",deleteRecord:"删除实验",
