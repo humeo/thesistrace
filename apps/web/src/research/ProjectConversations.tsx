@@ -9,12 +9,13 @@ import { Input } from "../components/ui/input";
 import { ChatUiProvider } from "../chat/ChatUiProvider";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { request } from "./workspace-request";
-import {FactorQuestionCard,PrepareFactorBacktest,type FactorQuestion} from "./FactorBacktestActions";
+import {PrepareFactorBacktest} from "./FactorBacktestActions";
+import {UserQuestionCard,type UserQuestion} from "./UserQuestionCard";
 
 type Named = {id:string;title:string};
 type Reference = {experiment_id:string;result_ref:string};
 type Project = Named & {conversations:{id:string;title:string|null}[];reports:{experiment_id:string;result_ref:string|null}[]};
-type Message = {id:number;kind:"user" | "assistant";text:string;failure?:string} | ({id:number;kind:"report";research_kind:string} & Reference) | FactorQuestion |
+type Message = {id:number;kind:"user" | "assistant";text:string;failure?:string} | ({id:number;kind:"report";research_kind:string} & Reference) | UserQuestion |
   ({id:number;kind:"factor-backtest";signal_ref:string;run:{data_ref:string;period:{decision_from:string;decision_to:string}}} & Reference) |
   {id:number;kind:"experiment";research_kind?:string;experiment_id:string;result_ref:string|null;surface:Record<string,unknown>;starts_turn?:true};
 type Queued = {id:number;kind:"user";text:string} | Extract<Message,{kind:"experiment"}>;
@@ -91,7 +92,7 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
           <a href={reportLink(item.result_ref)}>{t("openReport")} <code>{item.result_ref}</code></a>}
         {item.result_ref && item.research_kind==="factor_evaluation" &&
           <PrepareFactorBacktest key={item.result_ref} resultRef={item.result_ref} threadUrl={url} onPrepared={refresh}/>}</> :
-        item.kind==="question" ? <FactorQuestionCard item={item} url={url} refresh={refresh}/> :
+        item.kind==="question" ? <UserQuestionCard item={item} url={url} refresh={refresh}/> :
         item.kind==="factor-backtest" ? <div><a href={reportLink(item.result_ref)}>{t("backtestSource")} · {item.experiment_id}</a>
           <p>{item.run.period.decision_from} – {item.run.period.decision_to}</p><code>{item.run.data_ref}</code></div> :
         item.kind === "assistant" ? <div aria-label={t("assistant")}><React.Suspense fallback={<p>{item.text}</p>}><AssistantMarkdown content={item.text} /></React.Suspense></div> :

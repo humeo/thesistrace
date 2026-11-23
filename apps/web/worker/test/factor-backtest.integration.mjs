@@ -72,22 +72,47 @@ test("a chosen factor report prepares a Pi conversation and independently recomp
     assert.fail("Expected Pi conversation event in "+path);
   }
   const candidates=[source,{experiment_id:another.experiment_id,result_ref:another.result_ref}];
-  await steps([{tool:"ask_user",args:{question:"选择哪次动量实验？",candidates}}]);
+  const callId=crypto.randomUUID();
+  await steps([{callId,tool:"ask_user",args:{question:"选择哪次动量实验？",selection_mode:"single_select",options:candidates}}]);
   await api(thread+"/messages",{text:"用动量因子做回测",request_id:crypto.randomUUID()});
   const question=await waitFor(thread,h=>h.messages.find(m=>m.kind==="question"));
+  const control=path=>runtime.fetch("https://fixture.invalid/fixture/"+path,{headers:{"x-fixture-object":account.researcher_id}});
+  const instance=await (await control("instance")).json();
+  assert.ok(await control("restart").then(res=>!res.ok,()=>true));
+  assert.notEqual(await (await control("instance")).json(),instance);
   const device=await restFor(subject);
   assert.deepEqual((await api(thread,undefined,device)).messages.find(m=>m.kind==="question"),question);
   assert.deepEqual(question.options.map(o=>o.experiment_id),candidates.map(o=>o.experiment_id));
   const answerPath=thread+"/questions/"+question.question_id+"/answer";
-  const submit=(browser,path,result_ref)=>browser(path,{method:"POST",body:JSON.stringify({result_ref})});
+  const submit=(browser,path,result_ref)=>browser(path,{method:"POST",body:JSON.stringify({option_ids:[result_ref]})});
   assert.equal((await submit(outside,answerPath,factor.result_ref)).status,404);
   assert.equal((await submit(rest,answerPath,"not-offered")).status,422);
-  await steps([{text:"已选研究记录，可以确认运行条件。"}]);
-  const answer=await api(answerPath,{result_ref:factor.result_ref});
-  assert.deepEqual(await api(answerPath,{result_ref:factor.result_ref},device),answer);
+  await steps([{verifyToolAnswer:factor.result_ref,callId}]);
+  const answer=await api(answerPath,{option_ids:[factor.result_ref]},device);
+  assert.deepEqual(await api(answerPath,{option_ids:[factor.result_ref]},device),answer);
   assert.equal((await submit(rest,answerPath,another.result_ref)).status,409);
-  await waitFor(thread,h=>!h.running && h.messages.find(m=>m.kind==="question" && m.selected===factor.result_ref));
+  await waitFor(thread,h=>!h.running && h.messages.find(m=>m.kind==="assistant" && m.text==="Received the original tool result"));
+  assert.deepEqual((await api(thread)).messages.find(m=>m.kind==="question").answer.option_ids,[factor.result_ref]);
   assert.equal(await count(),initial);
+
+  for(const [mode,options,invalid,valid,expected] of [
+    ["free_text",[],{text:" "},{text:"  使用流通市值  "},{option_ids:[],text:"使用流通市值"}],
+    ["multi_select",[{id:"开盘",label:"次日开盘"},{id:"收盘",label:"次日收盘"}],
+      {option_ids:["开盘","开盘"]},{option_ids:["收盘","开盘"]},{option_ids:["开盘","收盘"],text:""}],
+  ]){
+    const chat=base+"/conversations/"+(await api(base+"/conversations",{title:mode})).id;
+    const callId=crypto.randomUUID();
+    await steps([{tool:"ask_user",callId,args:{question:"如何设置？",selection_mode:mode,options}}]);
+    await api(chat+"/messages",{text:"请确认研究条件",request_id:crypto.randomUUID()});
+    const q=await waitFor(chat,h=>h.messages.find(m=>m.kind==="question"));
+    assert.equal(q.mode,mode);
+    const path=chat+"/questions/"+q.question_id+"/answer";
+    assert.equal((await device(path,{method:"POST",body:JSON.stringify(invalid)})).status,422);
+    await steps([{callId,verifyToolAnswer:q.question_id}]);
+    assert.deepEqual((await api(path,valid,device)).answer,expected);
+    await waitFor(chat,h=>!h.running && h.messages.find(m=>m.text==="Received the original tool result"));
+    assert.deepEqual((await api(chat)).messages.filter(m=>m.kind==="user").map(m=>m.text),["请确认研究条件"]);
+  }
 
   const plan={language_version:1,catalog_ref:prep.catalog_ref,task:{kind:"strategy_backtest",strategy:{
     schedule:{at:"after_close",every_sessions:10,anchor:"first_decision"},policy:{kind:"top_k_equal_weight",
@@ -120,9 +145,10 @@ test("a chosen factor report prepares a Pi conversation and independently recomp
   assert.equal(cross.status,404);
   if(process.env.THESISTRACE_TEST_DESKTOP==="1"){
     await api(thread+"/reports",{result_ref:factor.result_ref});
+    await api(thread+"/reports",{result_ref:another.result_ref});
     const before=await count();
     const {checkFactorBacktestDesktop}=await import("./workspace-desktop.mjs");
-    await checkFactorBacktestDesktop(t,rest,factor.result_ref,{project:p.id,chat:existing.id});
+    await checkFactorBacktestDesktop(t,rest,factor.result_ref,another.result_ref,derived.experiment_id,{project:p.id,chat:existing.id});
     assert.equal(await count(),before);
   }
 });

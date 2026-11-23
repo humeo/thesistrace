@@ -1,4 +1,5 @@
 export const projectsEn = {
+  sourceReport:"Source report",weighting:"Portfolio construction",topEqual:"Equally weighted top holdings",initialAccount:"Starting account",
   factorBacktest:"Backtest this factor",backtestProject:"Choose the project for the new conversation.",backtestSource:"Factor selected for backtest",
   sampleExpired:"These stock-level scores have expired.",samplesAbsent:"Stock-level scores were not collected for this experiment.",
   expires:"Available until",assetFilter:"Security",sessionFilter:"Trading date",openReportCalendar:"Open calendar",filterTable:"Apply filters",
@@ -24,6 +25,7 @@ export const projectsEn = {
   working:"Preparing a reply…", loading:"Loading…", referenceAction:"Discuss in workspace",
 } as const;
 export const projectsZh = {
+  sourceReport:"来源报告",weighting:"组合构建",topEqual:"排名靠前的证券等权",initialAccount:"起始账户",
   factorBacktest:"用这个因子回测",backtestProject:"选择新对话所在的项目",backtestSource:"已选回测因子",
   sampleExpired:"逐股评分已过期。",samplesAbsent:"本次实验未采集逐股评分。",expires:"可读取至",
   assetFilter:"证券",sessionFilter:"交易日",openReportCalendar:"打开日历",filterTable:"应用筛选",

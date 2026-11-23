@@ -52,7 +52,7 @@ export const chatEn = {
   toolStatus: { running: "Running", complete: "Completed", failed: "Failed", stopped: "Stopped" },
   toolAria: "Tool {{name}}: {{status}}", questionAndAnswer: "Question and answer",
   questionAnswered: "Question answered", questionStopped: "Question stopped", askingQuestions: "Asking questions",
-  waitingAnswer: "Waiting for your answer", turnStopped: "Turn stopped", turnFailed: "Turn failed",
+  answerFailed: "Could not submit your answer.", waitingAnswer: "Waiting for your answer", turnStopped: "Turn stopped", turnFailed: "Turn failed",
   copy: "Copy", copied: "Copied to clipboard.", copyFailed: "Could not copy to clipboard.",
   agentFailures: {
     OUTPUT_LIMIT: { label: "Answer was truncated", message: "The model stopped at its output allowance. Split the requested answer or choose a model with more available capacity. Completed research is retained; do not resubmit successful operations." },
@@ -176,7 +176,7 @@ export const chatZh = {
   toolStatus: { running: "运行中", complete: "已完成", failed: "失败", stopped: "已停止" },
   toolAria: "工具 {{name}}：{{status}}", questionAndAnswer: "问题与回答",
   questionAnswered: "问题已回答", questionStopped: "问题已停止", askingQuestions: "正在提问",
-  waitingAnswer: "等待你的回答", turnStopped: "轮次已停止", turnFailed: "轮次失败",
+  answerFailed: "未能提交回答。", waitingAnswer: "等待你的回答", turnStopped: "轮次已停止", turnFailed: "轮次失败",
   copy: "复制", copied: "已复制到剪贴板。", copyFailed: "无法复制到剪贴板。",
   agentFailures: {
     OUTPUT_LIMIT: { label: "回答被截断", message: "模型达到输出上限。请拆分问题，或选择容量更大的模型。已完成的研究会保留；不要重复提交成功的操作。" },

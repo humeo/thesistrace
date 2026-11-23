@@ -1,11 +1,12 @@
+import {checkpointWhen} from "./pi-documents.mjs";
 import { defineDoc, defineDocFamily, LiveDoc } from "@earendil-works/pi-durable";
 import { researchToolDescriptor } from "./research-mcp.mjs";
 import { ResearchError } from "./errors.mjs";
-import {askFactorQuestion} from "./factor-questions.mjs";
+import {askUserTool} from "./user-questions.mjs";
 
-export const originDoc = defineDocFamily({kind:"research.request-origin",version:1,scope:"session",family:true,
+export const originDoc = defineDocFamily({kind:"research.request-origin",version:1,checkpointWhen,scope:"session",family:true,
   initial:origin=>({...origin,receipt:null,finished:false})});
-export const pendingExperiments = defineDoc({kind:"research.pending",version:1,scope:"conversation",initial:()=>({ids:[]})});
+export const pendingExperiments = defineDoc({kind:"research.pending",version:1,checkpointWhen,scope:"conversation",initial:()=>({ids:[]})});
 
 function modelInput(name) {
   const descriptor = researchToolDescriptor(name);
@@ -55,7 +56,7 @@ export function chatResearch(workspace,env) {
       return {output:result.content,isError:result.isError===true,...(terminate && {control:{terminate:true}})};
     },
   }));
-  return {name:"thesistrace-research",tools:[...tools,askFactorQuestion(workspace)]};
+  return {name:"thesistrace-research",tools:[...tools,askUserTool(workspace)]};
 }
 
 export async function receiveCompletion(workspace,event,context) {

@@ -11,7 +11,7 @@ import { callChatTool } from "./research-mcp.mjs";
 import { ResearchError } from "./errors.mjs";
 import { bootstrap, readResult, reportReferences } from "./reports.mjs";
 import {factorBacktestSource} from "./factor-backtest.mjs";
-import {answerFactorQuestion,deliverAnswers} from "./factor-questions.mjs";
+import {answerQuestion} from "./user-questions.mjs";
 
 const title = z.object({title:z.string().trim().min(1).max(160)}).strict();
 const input = z.object({request_id:z.string().uuid(),text:z.string().trim().min(1).max(32000)}).strict();
@@ -19,6 +19,7 @@ const resultRef = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._~-]*
 const attach = z.object({result_ref:resultRef}).strict();
 const card = attach.extend({experiment_id:resultRef,research_kind:z.enum(["factor_evaluation","strategy_backtest"])});
 const prepare = attach.extend({request_id:z.string().uuid()});
+const questionAnswer=z.object({option_ids:z.array(z.string().min(1).max(128)).max(8).optional(),text:z.string().max(4096).optional()}).strict();
 const prefix = "/api/workspace";
 async function body(c,schema) {
   const parsed = schema.safeParse(await c.req.json().catch(() => null));
@@ -78,8 +79,8 @@ api.post(thread + "/messages",async c => {
 });
 api.post(thread + "/reports",async c => c.json(await service(c).reference(c.req.param("project"),c.req.param("id"),await body(c,card)),201));
 api.post(thread+"/questions/:question/answer",async c=>{
-  const {result_ref}=await body(c,attach);
-  return c.json(await answerFactorQuestion(c.env.workspace,c.req.param("project"),c.req.param("id"),c.req.param("question"),result_ref),202);
+  const input=await body(c,questionAnswer);
+  return c.json(await answerQuestion(c.env.workspace,c.req.param("project"),c.req.param("id"),c.req.param("question"),input),202);
 });
 for(const route of ["/projects/:project/factor-backtests",thread+"/factor-backtests"]){
   api.post(route,async c=>{
@@ -97,12 +98,15 @@ export class PersonalWorkspace {
     this.state = state;
     this.env = env;
     this.ready = state.blockConcurrencyWhile(async () => {
+      await this.arm();
       const storage = await openDurableObjectSqliteStorage(state.storage);
       const {models,model} = this.agent(env);
       const registry = createRegistry();
       registry.install(chatResearch(this,env));
-      this.harness = await Harness.open(storage,{models,registry},context);
+      const onWake=wake=>void this.schedule(wake).catch(()=>state.abort("Unable to persist Pi wake time"));
+      this.harness = await Harness.open(storage,{models,registry,onWake},context);
       this.conversations = new Conversations(this.harness,model);
+      await this.schedule(this.harness.wake());
       this.harness.resume();
     });
   }
@@ -122,15 +126,17 @@ export class PersonalWorkspace {
     const scheduled = await this.state.storage.getAlarm();
     if (scheduled === null || scheduled > at) await this.state.storage.setAlarm(at);
   }
+  async schedule(wake){
+    const heartbeat=wake.active?Date.now()+60_000:Infinity;
+    const at=Math.min(heartbeat,wake.at??Infinity);
+    if(Number.isFinite(at))await this.state.storage.setAlarm(at);
+    else await this.state.storage.deleteAlarm();
+  }
   async alarm() {
     await this.ready;
-    await deliverAnswers(this);
-    const {tasks} = await this.harness.inspect(context);
-    if (tasks.length) {
-      await this.arm();
-      this.harness.resume();
-      this.state.waitUntil(this.harness.waitForIdle(context));
-    }
+    await this.arm();
+    this.harness.resume();
+    await this.schedule(this.harness.wake());
   }
   async fetch(request) {
     await this.ready;

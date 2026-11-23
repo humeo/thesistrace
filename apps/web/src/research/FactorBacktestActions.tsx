@@ -22,7 +22,11 @@ export function PrepareFactorBacktest({resultRef,threadUrl,onPrepared}:{resultRe
     }
     const path=threadUrl??projects+"/"+encodeURIComponent(project!.id);
     const reply=await request<{id:string}>(path+"/factor-backtests",undefined,"POST",{result_ref:resultRef,request_id:key.current});
-    if(threadUrl){await onPrepared?.();return;}
+    if(threadUrl){
+      key.current=crypto.randomUUID();
+      await onPrepared?.();
+      return;
+    }
     window.location.assign("/workspace?"+new URLSearchParams({project:project!.id,chat:reply.id}));
   }});
   const create=useMutation({mutationFn:async()=>{
@@ -40,17 +44,4 @@ export function PrepareFactorBacktest({resultRef,threadUrl,onPrepared}:{resultRe
     </div>}
     {(prepare.isError||create.isError) && <p role="alert">{t("error")}</p>}
   </div>;
-}
-
-export type FactorOption={experiment_id:string;result_ref:string;name:string|null;period:{decision_from:string;decision_to:string}};
-export type FactorQuestion={id:number;kind:"question";question:string;question_id:string;options:FactorOption[];selected:string|null};
-export function FactorQuestionCard({item,url,refresh}:{item:FactorQuestion;url:string;refresh:()=>Promise<unknown>}){
-  const {t}=useTranslation("projects");
-  const answer=useMutation({mutationFn:(result_ref:string)=>request(url+"/questions/"+encodeURIComponent(item.question_id)+"/answer",undefined,"POST",{result_ref}),onSuccess:refresh});
-  return <fieldset className="space-y-2" disabled={!!item.selected||answer.isPending}>
-    <legend>{item.question}</legend>
-    {item.options.map(o=><Button key={o.result_ref} type="button" variant={o.result_ref===item.selected?"default":"outline"} onClick={()=>answer.mutate(o.result_ref)}>
-      {o.name||o.experiment_id} · {o.period.decision_from} – {o.period.decision_to} · {o.experiment_id}</Button>)}
-    {answer.isError && <p role="alert">{t("error")}</p>}
-  </fieldset>;
 }

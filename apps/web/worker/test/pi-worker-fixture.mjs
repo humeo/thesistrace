@@ -15,8 +15,12 @@ export class TestWorkspace extends PersonalWorkspace {
     if (path==="/fixture/responses") {
       await this.ready;
       const steps=await request.json();
-      this.faux.setResponses(steps.map(step=>step.tool || step.tools ?
-        fauxAssistantMessage((step.tools ?? [step]).map(call=>fauxToolCall(call.tool,call.args)),{stopReason:"toolUse"}) :
+      this.faux.setResponses(steps.map(step=>step.verifyToolAnswer ? transcript=>{
+        const result=transcript.messages.filter(m=>m.role==="toolResult" && m.toolName==="ask_user");
+        const valid=result.length===1 && result[0].toolCallId===step.callId && result[0].content.some(p=>p.type==="text" && p.text.includes(step.verifyToolAnswer));
+        return fauxAssistantMessage(valid?"Received the original tool result":"Missing original tool result");
+      } : step.tool || step.tools ?
+        fauxAssistantMessage((step.tools ?? [step]).map(call=>fauxToolCall(call.tool,call.args,{id:call.callId})),{stopReason:"toolUse"}) :
         step.gatedError ? async ()=>{await this.hold.promise; return fauxAssistantMessage("",{stopReason:"error",errorMessage:"Fixture provider declined"});} :
         step.error ? fauxAssistantMessage("",{stopReason:"error",errorMessage:"Fixture provider declined"}) : fauxAssistantMessage(step.text)));
       return new Response(null,{status:204});

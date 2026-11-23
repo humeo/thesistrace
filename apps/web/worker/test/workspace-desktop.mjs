@@ -107,7 +107,7 @@ export async function checkPublishedDataDesktop(t,session,version,coverage) {
   await page.context().close();
 }
 
-export async function checkFactorBacktestDesktop(t,session,reference,thread){
+export async function checkFactorBacktestDesktop(t,session,reference,other,derived,thread){
   const {origin,device}=await desktop(t);
   const page=await device(session);
   const factorAction=/Backtest this factor|用这个因子回测/;
@@ -117,14 +117,21 @@ export async function checkFactorBacktestDesktop(t,session,reference,thread){
   await expect(page.getByText(/Factor selected for backtest|已选回测因子/)).toBeVisible();
   const original=origin+"/workspace?"+new URLSearchParams(thread);
   await page.goto(original);
-  const action=page.getByRole("button",{name:factorAction}).first();
-  await expect(action).toBeVisible();
+  const actions=page.getByRole("button",{name:factorAction});
+  await expect(actions).toHaveCount(2);
   const sources=page.getByText(/Factor selected for backtest|已选回测因子/);
-  const before=await sources.count();
-  await action.click();
-  await expect(sources).toHaveCount(before+1);
+  let before=await sources.count();
+  for(const [index,ref] of [[0,reference],[1,other],[0,reference]]){
+    await actions.nth(index).click();
+    await expect(sources).toHaveCount(++before);
+    await expect(sources.last()).toHaveAttribute("href","/research?"+new URLSearchParams({report:ref}));
+  }
   await expect(page).toHaveURL(original);
   await page.screenshot({path:".local/issue-09/factor-backtest.png"});
+  await page.goto(origin+"/research?"+new URLSearchParams({experiment:derived}));
+  await expect(page.getByText("1000000.00 CNY")).toBeVisible();
+  await page.getByRole("link",{name:reference,exact:true}).click();
+  await expect(page).toHaveURL(origin+"/research?"+new URLSearchParams({report:reference}));
 }
 
 export async function watchCompletionDesktop(t,session,project,chat,experiment,input) {

@@ -1,3 +1,4 @@
+import {checkpointWhen} from "./pi-documents.mjs";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { defineDoc, defineDocFamily, InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
 import { ResearchError } from "./errors.mjs";
@@ -5,13 +6,13 @@ import { messageSessionTitle } from "@thesistrace/contracts/chat-title";
 import { experimentSurface } from "@thesistrace/contracts/research-a2ui";
 import { originDoc, pendingExperiments } from "./chat-research.mjs";
 import {factorSourceEntry} from "./factor-backtest.mjs";
-import {questionDoc} from "./factor-questions.mjs";
+import {questionDoc} from "./user-questions.mjs";
 
-const directory = defineDoc({kind:"workspace.projects",version:1,scope:"session",initial:() => ({items:[]})});
-const projectDoc = defineDocFamily({kind:"workspace.project",version:1,scope:"session",family:true,
+const directory = defineDoc({kind:"workspace.projects",version:1,checkpointWhen,scope:"session",initial:() => ({items:[]})});
+const projectDoc = defineDocFamily({kind:"workspace.project",version:1,checkpointWhen,scope:"session",family:true,
   initial:title => ({title, conversations:[], reports:[]})});
 const notFound = () => new ResearchError("NOT_FOUND","Workspace item was not found");
-const prepared = defineDocFamily({kind:"workspace.factor-backtest",version:1,scope:"session",family:true,
+const prepared = defineDocFamily({kind:"workspace.factor-backtest",version:1,checkpointWhen,scope:"session",family:true,
   initial:()=>({conversation_id:null})});
 
 function visibleText(content) {
@@ -21,13 +22,13 @@ function visibleText(content) {
 async function message(entry,chat,tx) {
   if(entry.kind==="research.question"){
     const id=entry.data.question_id;
-    const {question,options,selected}=await tx.doc(questionDoc,id,null);
-    const choices=options.map(({experiment_id,result_ref,name,period})=>({
-      experiment_id,result_ref,name,period:{decision_from:period.decision_from,decision_to:period.decision_to}
+    const {question,options,answer,mode}=await tx.doc(questionDoc,id,null);
+    const choices=options.map(({id,label,experiment_id,result_ref,period})=>({
+      id,label,...(experiment_id && {experiment_id,result_ref,period:{decision_from:period.decision_from,decision_to:period.decision_to}})
     }));
-    return {id:entry.id,kind:"question",question_id:id,question,options:choices,selected};
+    return {id:entry.id,kind:"question",question_id:id,question,mode,options:choices,
+      answer:answer?{option_ids:[...answer.option_ids],text:answer.text}:null};
   }
-  if(entry.kind==="research.answer")return {id:entry.id,kind:"factor-backtest",...entry.data.source};
   if(entry.kind==="research.factor-backtest")return {id:entry.id,kind:"factor-backtest",...entry.data};
   if (entry.kind==="research.receipt") {
     const origin=await tx.doc(originDoc,entry.data.request_id,{});
