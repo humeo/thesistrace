@@ -1,4 +1,4 @@
-import {visibleOwner,requireVerifiedReport} from "./recovery-visibility.mjs";
+import {visibleOwner,requireVerifiedReport,requireVerifiedState} from "./recovery-visibility.mjs";
 import {restoredReceipt} from "./recovery-records.mjs";
 import {forwardInputs} from "./forward-inputs.mjs";
 import { validDraftFields, validateInput } from "./contract.mjs";
@@ -211,6 +211,7 @@ export async function cancelExperimentOutcome(env,actor,query) {
     const current=await db.prepare("SELECT experiment_id,state,result_ref FROM experiments WHERE researcher_id=? AND experiment_id=? AND deleted_at IS NULL").bind(owner,id).first();
     return {receipt:old,current};
   }
+  if(await db.prepare("SELECT 1 FROM experiments WHERE researcher_id=? AND experiment_id=? AND deleted_at IS NULL").bind(owner,id).first())await requireVerifiedState(db,id);
   const [insert,,read,current] = await db.batch([
     db.prepare(`INSERT INTO experiment_cancellations(researcher_id,request_id,experiment_id,state)
       SELECT researcher_id,?,experiment_id,CASE WHEN state IN ('queued','running') THEN 'cancelling' ELSE state END

@@ -1,4 +1,4 @@
-import {restoreControl,saveOnce} from "./recovery-records.mjs";
+import {maintenanceObject,restoreControl,saveOnce} from "./recovery-records.mjs";
 import {sources,capturePage} from "./recovery-capture.mjs";
 import {applyFact} from "./recovery-audit.mjs";
 
@@ -13,7 +13,20 @@ async function load(bucket,key){
 
 // The control object is changed with its original ETag. An overlapping tick may repeat
 // an immutable page or idempotent SQL action, but cannot advance a different restore.
+// One private coordinator orders scheduled steps so an earlier D1 write cannot outlive reopening.
+export class RestoreCoordinator {
+  constructor(state,env){this.state=state;this.env=env;}
+  fetch(){return this.state.blockConcurrencyWhile(async()=>Response.json(await step(this.env)));}
+}
 export async function recoveryTick(env){
+  const control=await env.RECOVERY.get(restoreControl);
+  if(!control || (await control.json()).phase==="open")return false;
+  const namespace=env.RESTORE_COORDINATOR;
+  const res=await namespace.get(namespace.idFromName("storage-restore")).fetch("https://restore.internal/step");
+  if(!res.ok)throw Error("Storage verification step failed");
+  return res.json();
+}
+async function step(env){
   const bucket=env.RECOVERY,control=await bucket.get(restoreControl);
   if(!control)return false;
   const state=await control.json(),{id,phase}=state;
@@ -27,8 +40,15 @@ export async function recoveryTick(env){
       await saveOnce(bucket,pageKey(id,n),{id,facts});
       next=summary(state,{source:count===8?index:index+1,offset:count===8?offset+count:0,page:n+1});
     }else{
+      const owner=state.owner??await env.DB.prepare("SELECT id FROM researchers WHERE id>? ORDER BY id LIMIT 1").bind(state.after_owner??"").first("id");
+      if(owner){
+        const page=await maintenanceObject(env,owner,"calls",{cursor:state.pi_cursor??null});
+        await saveOnce(bucket,pageKey(id,n),{id,facts:page.facts});
+        next=summary(state,{page:n+1,owner:page.cursor?owner:null,after_owner:owner,pi_cursor:page.cursor});
+      }else{
       await saveOnce(bucket,cycle(id)+"sealed.json",{id,pages:n});
       next={id,phase:"paused"};
+      }
     }
   }else if(phase==="verify"){
     const seal=await load(bucket,cycle(id)+"sealed.json");

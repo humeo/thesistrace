@@ -11,3 +11,5 @@ CREATE TABLE restored_chat_inputs (
 CREATE TABLE recovery_report_holds(result_ref TEXT PRIMARY KEY NOT NULL,reason TEXT NOT NULL);
 CREATE TABLE recovery_compute_holds(resource_id TEXT PRIMARY KEY NOT NULL,reason TEXT NOT NULL);
 CREATE TABLE recovery_deleted_resources(researcher_id TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(researcher_id,kind,id));
+CREATE TABLE recovery_event_holds(event_id TEXT PRIMARY KEY NOT NULL,reason TEXT NOT NULL);
+CREATE INDEX restored_chat_request ON restored_chat_inputs(researcher_id,operation,request_id);

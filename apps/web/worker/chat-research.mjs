@@ -107,6 +107,8 @@ export async function receiveCompletion(workspace,event,context) {
       .bind(event.researcher_id,event.batch_id).first();
     if(!record.counts)throw new ResearchError("NOT_FOUND","Batch was not found");
   }else Object.assign(record,{result_ref:event.result_ref,research_kind:kind});
+  await saveOnce(workspace.env.RECOVERY,acknowledged.key.replace("facts/events/","intents/events/"),
+    {event,conversation:origin.conversation_id,project:origin.project_id});
   await workspace.arm();
   const submission = await conversation.submit({requestId:event.event_id,type:"input",whenBusy:"followUp",
     content:JSON.stringify({type:event.event_type,...record}),entry:{kind:"research.finished",data:{...record,session_id:origin.session_id}}},context);
@@ -122,5 +124,5 @@ export async function receiveCompletion(workspace,event,context) {
   },context);
   workspace.state.waitUntil(conversation.waitForIdle(context));
   const receipt={event_id:event.event_id,submission_id:submission.id};
-  return (await saveOnce(workspace.env.RECOVERY,acknowledged.key,{type:"event",owner:event.researcher_id,event,receipt})).receipt;
+  return (await saveOnce(workspace.env.RECOVERY,acknowledged.key,{type:"event",owner:event.researcher_id,event,origin,record:{...record,session_id:origin.session_id},receipt})).receipt;
 }

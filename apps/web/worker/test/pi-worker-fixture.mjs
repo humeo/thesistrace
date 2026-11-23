@@ -1,3 +1,4 @@
+export {RestoreCoordinator} from "../storage-restore.mjs";
 import {backupPi,restorePi} from "./restore-fixture.mjs";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";

@@ -1,3 +1,4 @@
+import {maintenanceObject} from "./recovery-records.mjs";
 import {sha256} from "./sha256.mjs";
 
 async function matchesObject(bucket,key,file){
@@ -60,7 +61,10 @@ export async function applyFact(env,fact){
   }
   if(fact.type==="hold")await db.prepare("INSERT OR REPLACE INTO recovery_compute_holds VALUES(?,?)").bind(fact.id,fact.reason).run();
   if(fact.type==="deleted"){
-    if(fact.kind==="forward_test"){
+    if(fact.kind==="folder"){
+      await db.batch([db.prepare("UPDATE experiments SET folder_id='folder_default' WHERE researcher_id=? AND folder_id=?").bind(fact.owner,fact.id),
+        db.prepare("DELETE FROM research_folders WHERE researcher_id=? AND id=? AND kind='regular'").bind(fact.owner,fact.id)]);
+    }else if(fact.kind==="forward_test"){
       await db.batch([db.prepare(`UPDATE forward_tests SET deleted_at=COALESCE(deleted_at,strftime('%Y-%m-%dT%H:%M:%fZ','now')),
         state='stopped',revision=revision+1 WHERE researcher_id=? AND id=? AND deleted_at IS NULL`).bind(fact.owner,fact.id),
         db.prepare("UPDATE forward_advances SET state='cancelled' WHERE track_id=(SELECT id FROM forward_tests WHERE researcher_id=? AND id=?) AND state IN ('queued','running','blocked')").bind(fact.owner,fact.id)]);
@@ -74,8 +78,13 @@ export async function applyFact(env,fact){
     if(!row || row.state!==fact.state || row.result_ref!==fact.result_ref)
       await db.prepare("INSERT OR REPLACE INTO recovery_compute_holds VALUES(?,?)").bind(fact.id,"Resource differs from the pre-restore checkpoint").run();
   }
-  if(fact.type==="event")await db.prepare("UPDATE research_events SET delivered_at=COALESCE(delivered_at,unixepoch()) WHERE event_id=? AND researcher_id=? AND request_id=?")
+  if(fact.type==="uncertain_event")await db.prepare("INSERT OR IGNORE INTO recovery_event_holds VALUES(?,'Completion admission could not be confirmed')").bind(fact.id).run();
+  if(fact.type==="event"){
+    if(fact.origin && fact.record)await maintenanceObject(env,fact.owner,"complete",fact);
+    await db.prepare("DELETE FROM recovery_event_holds WHERE event_id=?").bind(fact.event.event_id).run();
+    await db.prepare("UPDATE research_events SET delivered_at=COALESCE(delivered_at,unixepoch()) WHERE event_id=? AND researcher_id=? AND request_id=?")
     .bind(fact.event.event_id,fact.owner,fact.event.request_id).run();
+  }
   if(fact.type==="chat"){
     const aliases={start_forward_test:"forward.start",refresh_forward_test:"forward.refresh",stop_forward_test:"forward.stop"};
     let result=fact.response;

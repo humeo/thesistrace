@@ -202,4 +202,4 @@ Gateway 单独绑定私有 R2 桶 `RECOVERY`。为恢复操作员配置有该桶
 
 在目标环境运行 `uv run --project apps/core python -m thesistrace.migrations.workspace_restore begin --profile <维护配置> --bucket <恢复桶>`。记下返回的 ID。后续命令沿用同一模块、profile 和桶。先用 `status` 核对处于 `draining`，确认业务入口返回 503，等待在途 Gateway 请求结束。运行 `capture --id <ID>`，Gateway 定时任务分批保存所有者、请求指纹及原收据、报告清单摘要、证据期限、执行状态和完成事件。只有看到 `paused` 才对选定的 D1、用户 Durable Object 或报告 R2 数据执行原生备份和还原。恢复桶在这次还原范围之外。
 
-在同一 ID 上执行 `verify --id <ID>`。Gateway 核对主库、私有文件、删除事实和工具收据，保存 `cycles/<ID>/verified.json`。`status` 返回受隔离报告数和待核对调用数。缺少文件的报告继续返回 503。当前所有者可从 `GET /api/workspace/recovery/requests/{request_id}` 核对 Chat 写入是否受理。无法证实的旧调用保持 `awaiting_reconciliation`。维修人员核对结果后执行 `open --id <ID>`。读取旧链接与续页时仍检查当前登录或委托授权。恢复演练使用隔离环境。
+在同一 ID 上执行 `verify --id <ID>`。Gateway 核对主库、私有文件、删除事实和工具收据，保存 `cycles/<ID>/verified.json`。`status` 返回受隔离报告数和待核对调用数。缺少文件的报告继续返回 503。研究者可用发送消息时的原键访问 `GET /api/workspace/recovery/inputs/{input_id}`，查看该消息产生的每次工具调用、请求键和核对状态。已知工具请求键时也可访问 `GET /api/workspace/recovery/requests/{request_id}`。恢复任务通过私有维护对象串行执行，每步使用同一份独立控制记录。原对话已有的完成输入只恢复一次，不重复触发已经处理过的模型轮次。无法证实的旧调用保持 `awaiting_reconciliation`。维修人员核对结果后执行 `open --id <ID>`。读取旧链接与续页时仍检查当前登录或委托授权。恢复演练使用隔离环境。

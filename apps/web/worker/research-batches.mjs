@@ -197,6 +197,9 @@ export async function cancelBatch(env,actor,raw){
   const db=env.DB,owner=await ownerFor(db,actor.subject);
   const old=await restoredReceipt(db,actor,owner,"cancel_research_batch",request_id,await contentHash(id));
   if(old)return old;
+  const held=await db.prepare(`SELECT 1 FROM research_batches b JOIN batch_members m USING(batch_id) JOIN recovery_compute_holds h ON h.resource_id=m.experiment_id
+    WHERE b.researcher_id=? AND b.batch_id=? LIMIT 1`).bind(owner,id).first();
+  if(held)throw new ResearchError("TEMPORARILY_UNAVAILABLE","Batch members are awaiting reconciliation");
   const [accepted,,,stored]=await db.batch([
     db.prepare(`INSERT INTO batch_cancellations SELECT researcher_id,?,batch_id,
       CASE WHEN queued+running+cancelling>0 THEN 'cancelling' ELSE state END

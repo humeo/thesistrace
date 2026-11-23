@@ -30,6 +30,7 @@ async function advance(env,phase){
     if(state.phase===phase)return state;
     const work=[];
     app.scheduled({},env,{waitUntil:p=>work.push(p)});
+    if(state.phase==="verify_facts")app.scheduled({},env,{waitUntil:p=>work.push(p)});
     await Promise.all(work);
   }
   assert.fail("Recovery did not reach "+phase);
@@ -64,6 +65,14 @@ test("independent D1 and report-object rollbacks preserve deletion, registration
     assert.equal(row.state,"succeeded",node.stderr+JSON.stringify(row.error));return row;
   }
   const healthy=await run("healthy"),damaged=await run("missing-file"),removed=await run("deleted");
+  const portfolio=await api(rest,"/api/experiments",{request_id:"opening",plan:registration.plan,run:{data_ref:market.manifest.data_ref,
+    initial_state:registration.initial_state,period:{decision_from:"2025-09-01",decision_to:"2025-09-02"}}});
+  await poll();
+  const portfolioRef=(await api(rest,"/api/experiments/"+portfolio.experiment_id)).result_ref;
+  const trades=await env.DB.prepare("SELECT evidence_ref FROM report_evidence WHERE result_ref=? AND table_name='execution_events'").bind(portfolioRef).first("evidence_ref");
+  // Give the first checkpoint a shorter, still valid retention interval. A subsequent read renews this ledger.
+  await env.DB.prepare("UPDATE report_evidence SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+2 days') WHERE evidence_ref=?").bind(trades).run();
+  const pending=await api(rest,"/api/experiments",{...market.input,request_id:"old-queued"});
   const evidence=await env.DB.prepare("SELECT * FROM report_evidence WHERE result_ref=? AND table_name='factor_samples'").bind(healthy.result_ref).first();
   const deadline=Date.parse(evidence.expires_at),bytes=await (await env.REPORTS.get(evidence.object_key)).arrayBuffer();
   t.mock.timers.enable({apis:["Date"],now:deadline-60000});rest=await restFor(subject);
@@ -71,12 +80,15 @@ test("independent D1 and report-object rollbacks preserve deletion, registration
   const args={evidence_ref:evidence.evidence_ref,limit:1};
   const first=await tool(revoked,"read_evidence",args);
   assert.ok(first.next_cursor);
+  const folder=await api(rest,"/api/research-folders",{name:"remove-on-restore",request_id:"make-folder"});
   const image=await backupD1(env.DB);
   const remove=(path,id)=>rest(path,{method:"DELETE",headers:{"Idempotency-Key":id}});
+  assert.equal((await remove("/api/research-folders/"+folder.folder_id,"remove-folder")).status,204);
   await api(rest,trackPath+"/stop",{request_id:"stop"});
   assert.equal((await remove(trackPath,"delete-track")).status,204);
   assert.equal((await remove("/api/experiments/"+removed.experiment_id,"delete-experiment")).status,204);
   revoke(revoked);
+  await poll();assert.equal((await api(rest,"/api/experiments/"+pending.experiment_id)).state,"succeeded");
   const checked=await cycle(env,"database",async()=>{
     await restoreD1(env.DB,image);
     assert.equal(await env.DB.prepare("SELECT state FROM forward_tests WHERE id=?").bind(track.forward_test_id).first("state"),"active");
@@ -84,13 +96,21 @@ test("independent D1 and report-object rollbacks preserve deletion, registration
     assert.equal((await rest("/api/experiments",{method:"POST",body:JSON.stringify(market.input)})).status,503);
   });
   assert.equal(checked.held_reports,0);
+  const cancel=await rest("/api/experiments/"+pending.experiment_id+"/cancel",{method:"POST",body:JSON.stringify({request_id:"stale-cancel"})});
+  assert.equal(cancel.status,503);
+  assert.ok(!(await api(rest,"/api/research-folders")).items.some(f=>f.folder_id===folder.folder_id));
   for(const path of [trackPath,"/api/results/"+trackingReport,"/api/experiments/"+removed.experiment_id,"/api/results/"+removed.result_ref])
     assert.equal((await rest(path)).status,404,path);
   assert.deepEqual(await api(rest,"/api/forward-tests",registration),{...track,replayed:true});
   assert.equal(await env.DB.prepare("SELECT count(*) n FROM forward_tests").first("n"),1);
   await assert.rejects(revoked.callTool({name:"read_evidence",arguments:{...args,cursor:first.next_cursor}}));
   assert.ok((await tool(reader,"read_evidence",{...args,cursor:first.next_cursor})).rows.length);
-  t.mock.timers.setTime(deadline+1000);
+  t.mock.timers.reset();rest=await restFor(subject);
+  const readDeadline=()=>env.DB.prepare("SELECT expires_at FROM report_evidence WHERE evidence_ref=?").bind(trades).first("expires_at");
+  const oldDeadline=await readDeadline();
+  assert.equal((await api(rest,"/api/evidence/"+trades)).availability,"available");
+  const renewed=await readDeadline();assert.ok(Date.parse(renewed)>Date.parse(oldDeadline));
+  t.mock.timers.enable({apis:["Date"],now:deadline+1000});rest=await restFor(subject);
   await env.REPORTS.delete(evidence.object_key); // Private object lifecycle has already removed the expired rows.
   const broken=await env.DB.prepare("SELECT manifest_key FROM published_results WHERE result_ref=?").bind(damaged.result_ref).first("manifest_key");
   const shard=(await (await env.REPORTS.get(broken)).json()).table_files.factor_summary;
@@ -99,6 +119,7 @@ test("independent D1 and report-object rollbacks preserve deletion, registration
     assert.equal((await rest("/api/results/"+healthy.result_ref)).status,503);
   });
   assert.equal(audited.held_reports,1,JSON.stringify(audited));
+  assert.equal(await readDeadline(),renewed);
   assert.ok(await env.REPORTS.head(evidence.object_key));
   const expired=await tool(reader,"read_evidence",{...args,cursor:first.next_cursor});
   assert.deepEqual([expired.availability,expired.rows,expired.next_cursor],["expired",[],null]);
@@ -153,18 +174,26 @@ test("restoring a Pi object before admission resolves old receipts, preserves un
   // Lose the last Pi-side acknowledgement after the business transaction was committed.
   const writes=await env.RECOVERY.list({prefix:"facts/chat/"});
   const accepted=writes.objects.find(o=>o.key.endsWith(".receipt"));assert.ok(accepted);
-  await env.RECOVERY.delete(accepted.key);
+  // Simulate a request accepted before the independent ledger was installed.
+  await env.RECOVERY.delete([accepted.key,accepted.key.slice(0,-".receipt".length),events.objects[0].key]);
+  await env.DB.prepare("UPDATE research_events SET delivered_at=NULL,next_delivery=0 WHERE event_id=?").bind(event.event.event_id).run();
   const check=await cycle(env,"personal-object",async()=>{
     await assert.rejects(fixture("restore"));
     assert.equal((await deliver()).status,503);
   });
   assert.equal(check.unconfirmed_calls,1);
-  const facts=(await env.DB.prepare("SELECT * FROM restored_chat_inputs ORDER BY input_id").all()).results;
-  assert.equal(facts.length,2);
-  const status=id=>api(rest,"/api/workspace/recovery/requests/"+facts.find(row=>row.input_id===id).request_id);
+  const status=async id=>{
+    const {calls}=await api(rest,"/api/workspace/recovery/inputs/"+id);assert.equal(calls.length,1);
+    return api(rest,"/api/workspace/recovery/requests/"+calls[0].request_id);
+  };
   assert.equal((await status(submitted)).receipt.experiment_id,claim.experiment_id);
   assert.deepEqual([(await status(uncertain)).status,(await status(uncertain)).receipt],["awaiting_reconciliation",null]);
-  assert.deepEqual((await api(rest,thread)).messages,[]);
+  const restored=await api(rest,thread);
+  assert.deepEqual(restored.messages.filter(m=>m.state==="succeeded").map(m=>m.result_ref),[result]);
+  assert.equal(restored.awaiting_completion,false);
+  const unknown=await status(uncertain);
+  const retry=await rest("/api/experiments",{method:"POST",body:JSON.stringify({...args,request_id:unknown.request_id})});
+  assert.equal(retry.status,503,await retry.clone().text());
   const before=await (await fixture("model-count")).json();
   assert.deepEqual(await (await deliver()).json(),event.receipt);
   assert.equal(await (await fixture("model-count")).json(),before);

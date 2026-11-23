@@ -73,7 +73,8 @@ async function organize(env,actor,op,input){
     if(folder && !results.at(-1).results.length)throw new ResearchError("NOT_FOUND","Research folder was not found","/folder_id");
     throw new ResearchError("STATE_CONFLICT",conflict??"Research record could not be organized");
   };
-  return op==="experiment_delete"?witnessDeletion(env,owner,"experiment",input.id,perform):perform();
+  if(op==="experiment_delete" || op==="folder_delete")return witnessDeletion(env,owner,op==="folder_delete"?"folder":"experiment",input.id,perform);
+  return perform();
 }
 
 export function mountOrganization(app){

@@ -18,7 +18,13 @@ export async function saveOnce(bucket,key,value){
 export async function restoredReceipt(db,actor,owner,operation,id,hash){
   const row=await db.prepare("SELECT request_hash,scopes,receipt FROM restored_requests WHERE researcher_id=? AND operation=? AND request_id=?")
     .bind(owner,operation,id).first();
-  if(!row)return null;
+  if(!row){
+    const names={"forward.start":"start_forward_test","forward.refresh":"refresh_forward_test","forward.stop":"stop_forward_test"};
+    const unknown=await db.prepare("SELECT 1 FROM restored_chat_inputs WHERE researcher_id=? AND operation=? AND request_id=? AND response IS NULL LIMIT 1")
+      .bind(owner,names[operation]??operation,id).first();
+    if(unknown)throw unresolved();
+    return null;
+  }
   if(row.request_hash!==hash)throw new ResearchError("IDEMPOTENCY_CONFLICT","This key belongs to a different research request","/request_id");
   for(const scope of JSON.parse(row.scopes)){
     if(!actor.owner && !actor.scopes.has(scope))throw new ResearchError("FORBIDDEN","Operation requires "+scope);
@@ -66,4 +72,12 @@ export async function previousEvent(env,event){
   for(const field of ["event_id","event_type","researcher_id","request_id","experiment_id","batch_id","state","result_ref"])
     if((event[field]??null)!==(previous.event[field]??null))throw unresolved();
   return {key,receipt:previous.receipt};
+}
+
+export async function maintenanceObject(env,owner,action,payload){
+  const stub=env.WORKSPACES.get(env.WORKSPACES.idFromName(owner));
+  const res=await stub.fetch(new Request("https://workspace.internal/maintenance/"+action,{method:"POST",
+    headers:{"x-workspace-researcher":owner},body:JSON.stringify(payload)}));
+  if(!res.ok)throw Error("Could not reconcile a personal workspace");
+  return res.status===204?null:res.json();
 }

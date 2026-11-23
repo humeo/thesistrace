@@ -1,3 +1,5 @@
+import {capturePiPage,eventProof,repairCompletion} from "./pi-recovery.mjs";
+import {restoreControl} from "./recovery-records.mjs";
 import {requireOpen} from "./recovery-records.mjs";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -31,6 +33,16 @@ async function body(c,schema) {
 
 export function mountWorkspace(app) {
   app.get(prefix+"/report-references",async c=>c.json(await reportReferences(c.env,c.get("actor"),c.req.query("cursor"))));
+  app.get(prefix+"/recovery/inputs/:id",async c=>{
+    const actor=c.get("actor");
+    if(!actor.owner || !actor.sessionId)throw new ResearchError("FORBIDDEN","Only the owner can inspect chat inputs");
+    const inputId=c.req.param("id");
+    const {results}=await c.env.DB.prepare(`SELECT c.call_id,c.request_id,c.operation,c.response FROM restored_chat_inputs c JOIN researchers u ON u.id=c.researcher_id
+      WHERE u.workos_subject=? AND c.input_id=? ORDER BY c.conversation_id,c.call_id`).bind(actor.subject,inputId).all();
+    if(!results.length)throw new ResearchError("NOT_FOUND","Recovered chat input was not found");
+    return c.json({input_id:inputId,calls:results.map(({response,...call})=>({...call,status:response?"confirmed":"awaiting_reconciliation",
+      receipt:response?JSON.parse(response).structuredContent:null}))});
+  });
   app.get(prefix+"/recovery/requests/:id",async c=>{
     const actor=c.get("actor");if(!actor.owner || !actor.sessionId)throw new ResearchError("FORBIDDEN","Only the research owner can inspect a chat receipt");
     const requestId=c.req.param("id");
@@ -112,6 +124,7 @@ export class PersonalWorkspace {
     this.ready = state.blockConcurrencyWhile(async () => {
       await this.arm();
       const storage = await openDurableObjectSqliteStorage(state.storage);
+      this.piStorage=storage;
       const {models,model} = this.agent(env);
       const registry = createRegistry();
       registry.install(chatResearch(this));
@@ -169,6 +182,17 @@ export class PersonalWorkspace {
     if (!this.researcher) {
       await this.state.storage.put("researcher",researcher);
       this.researcher = researcher;
+    }
+    const path=new URL(request.url).pathname;
+    if(path.startsWith("/maintenance/")){
+      const marker=await this.env.RECOVERY.get(restoreControl),phase=marker && (await marker.json()).phase;
+      const input=await request.json();
+      if(phase==="capture" && path==="/maintenance/calls")return Response.json(await capturePiPage(this,researcher,input.cursor));
+      if(phase==="capture" && path==="/maintenance/event")return Response.json(await eventProof(this,input.event));
+      if(["verify_pages","verify_facts"].includes(phase) && path==="/maintenance/complete"){
+        await repairCompletion(this,input);return new Response(null,{status:204});
+      }
+      return new Response(null,{status:403});
     }
     return api.fetch(request,{workspace:this});
   }

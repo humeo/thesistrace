@@ -2,6 +2,7 @@
 export async function deliverCompletion(env,id) {
   const event = await env.DB.prepare(`UPDATE research_events SET next_delivery=unixepoch()+60
     WHERE event_id=? AND delivered_at IS NULL AND next_delivery<=unixepoch()
+    AND NOT EXISTS(SELECT 1 FROM recovery_event_holds h WHERE h.event_id=research_events.event_id)
     RETURNING event_id,event_type,researcher_id,request_id,experiment_id,batch_id,state,result_ref`).bind(id).first();
   if (!event) return;
   const object = env.WORKSPACES.get(env.WORKSPACES.idFromName(event.researcher_id));
@@ -19,7 +20,7 @@ export async function deliverCompletion(env,id) {
 
 export async function deliverDue(env) {
   const due = await env.DB.prepare(`SELECT event_id FROM research_events WHERE delivered_at IS NULL
-    AND next_delivery<=unixepoch() ORDER BY next_delivery,event_id LIMIT 32`).all();
+    AND next_delivery<=unixepoch() AND NOT EXISTS(SELECT 1 FROM recovery_event_holds h WHERE h.event_id=research_events.event_id) ORDER BY next_delivery,event_id LIMIT 32`).all();
   for (const event of due.results) await deliverCompletion(env,event.event_id);
 }
 

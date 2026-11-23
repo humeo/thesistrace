@@ -73,6 +73,7 @@ async function modify(env,actor,op,command,prepare){
       if(replay)return replay;
       throw missing();
     }
+    await requireVerifiedState(db,id);
     const nonce=crypto.randomUUID();
     const {body,writes=[],guard="1",guardArgs=[]}=await prepare(row,nonce);
     const receipt={...body,forward_test_id:id,request_id:command.request_id,replayed:false};
@@ -90,7 +91,6 @@ export async function refreshForward(env,actor,raw){
   const command=validateInput("refresh_forward_test",raw);
   const db=env.DB;
   return modify(env,actor,"refresh",command,async(row,nonce)=>{
-    await requireVerifiedState(db,row.id);
     if(["stopping","stopped"].includes(row.state))throw conflict("Tracking has stopped");
     const existing=await db.prepare("SELECT * FROM forward_advances WHERE track_id=? AND state IN ('queued','running','blocked')").bind(row.id).first();
     const quotaRows=await db.prepare(`SELECT q.forward_test_id,q.selected,plan_tier,`+quotaLimit+` AS limit_count FROM tracking_quota_members q

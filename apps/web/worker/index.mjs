@@ -1,3 +1,4 @@
+export {RestoreCoordinator} from "./storage-restore.mjs";
 import {recoveryTick} from "./storage-restore.mjs";
 import {requireOpen} from "./recovery-records.mjs";
 import {finishStopping} from "./forward-compute.mjs";
