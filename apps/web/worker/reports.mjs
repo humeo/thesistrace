@@ -36,7 +36,7 @@ export async function bootstrap(env, subject) {
 }
 
 export async function purgeExpiredSamples(env) {
-  const due=await env.DB.prepare(`SELECT evidence_ref,object_key FROM report_evidence WHERE table_name='factor_samples'
+  const due=await env.DB.prepare(`SELECT evidence_ref,object_key FROM report_evidence WHERE table_name IN ('factor_samples','execution_events')
     AND expires_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now') AND purged_at IS NULL ORDER BY expires_at LIMIT 20`).all();
   for(const row of due.results){
     await env.REPORTS.delete([row.object_key,row.object_key+".index.jsonl"]);
@@ -57,7 +57,8 @@ export async function readResult(env, actor, query) {
     "SELECT r.* FROM published_results r JOIN researchers u ON u.id=r.researcher_id " +
     (evidence?"JOIN report_evidence ev ON ev.result_ref=r.result_ref ":"")+
     "WHERE u.workos_subject=? AND "+(evidence?"ev.evidence_ref":"r.result_ref")+"=? AND (r.owner_kind<>'experiment' OR NOT EXISTS "+
-    "(SELECT 1 FROM experiments e WHERE e.experiment_id=r.owner_id AND e.researcher_id=r.researcher_id AND e.deleted_at IS NOT NULL))"
+    "(SELECT 1 FROM experiments e WHERE e.experiment_id=r.owner_id AND e.researcher_id=r.researcher_id AND e.deleted_at IS NOT NULL)) "+
+    "AND NOT EXISTS (SELECT 1 FROM forward_tests f WHERE r.owner_kind='forward_test' AND f.id=r.owner_id AND f.deleted_at IS NOT NULL)"
   ).bind(actor.subject,evidence?query.evidence_ref:query.result_ref).first();
   if (!record) throw new ResearchError("NOT_FOUND", "Published report was not found");
   const scope = record.owner_kind === "experiment" ? "research:read" : "tracking:read";
@@ -92,7 +93,32 @@ export async function readResult(env, actor, query) {
     {ref:record.result_ref,table:table.name,select:selection.selected,where:query.where??{}},query.cursor);
   if(evidence && table.availability!=="available")return render([],null);
   const limit=query.limit??20;
+  if(record.owner_kind==="forward_test" && ["portfolio_daily_account","input_versions"].includes(table.name)){
+    const pairs=[];
+    let seq=paging.position?.after[0]??0,ordinal=paging.position?.after[1];
+    while(pairs.length<=limit){
+      const {results}=await env.DB.prepare(`SELECT p.seq,r.manifest_key,p.result_ref FROM forward_publications p JOIN published_results r USING(result_ref)
+        WHERE p.track_id=? AND p.seq>=? AND p.seq<=(SELECT seq FROM forward_publications WHERE result_ref=?) ORDER BY p.seq LIMIT 16`)
+        .bind(record.owner_id,seq,record.result_ref).all();
+      for(const part of results){
+        const output=await readObject(env.REPORTS,part.manifest_key);
+        const rows=await matchingRows(env.REPORTS,{key:output.table_files[table.name],file:output.files[table.name],ref:part.result_ref,table:table.name},
+          selection,ordinal===undefined?undefined:[ordinal],limit-pairs.length);
+        for(const row of rows)pairs.push({key:[part.seq,...row.key],item:row.item});
+        ordinal=undefined;seq=part.seq+1;
+        if(pairs.length>limit)break;
+      }
+      if(results.length<16)break;
+    }
+    return paging.render(pairs,limit,record.result_ref,render);
+  }
   const pairs=await matchingRows(env.REPORTS,{key:table_files[table.name],file:files?.[table.name],ref:record.result_ref,table:table.name},
     selection,paging.position?.after,limit);
-  return paging.render(pairs,limit,record.result_ref,render);
+  const page=await paging.render(pairs,limit,record.result_ref,render);
+  if(evidence && table.name==="execution_events"){
+    const renewed=await env.DB.prepare(`UPDATE report_evidence SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+7 days')
+      WHERE evidence_ref=? AND availability='available' AND purged_at IS NULL AND expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')`).bind(table.evidence_ref).run();
+    if(!renewed.meta.changes){table.availability="expired";return render([],null);}
+  }
+  return page;
 }

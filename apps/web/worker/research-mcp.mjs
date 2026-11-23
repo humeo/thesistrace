@@ -1,3 +1,4 @@
+import {startForward,refreshForward,getForward,listForward,stopForward} from "./forward-tests.mjs";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
@@ -20,6 +21,11 @@ export function researchToolDescriptor(name) {
 export function researchServer(env,actor) {
   const server = new Server({ name: "thesistrace-research", version: "1.0.0" }, { capabilities: { tools: {} } });
   const commands = new Map([
+    ["start_forward_test",{scopes:["tracking:execute"],execute:startForward}],
+    ["refresh_forward_test",{scopes:["tracking:execute"],execute:refreshForward}],
+    ["list_forward_tests",{scopes:["tracking:read"],execute:listForward}],
+    ["get_forward_test",{scopes:["tracking:read"],execute:getForward}],
+    ["stop_forward_test",{scopes:["tracking:stop"],execute:stopForward}],
     ["submit_research_batch",{scopes:["research:execute"],execute:submitBatch}],
     ["get_research_batch",{scopes:["research:read"],execute:getBatch}],
     ["list_research_batches",{scopes:["research:read"],execute:listBatches}],

@@ -46,7 +46,9 @@ def run_claim(gateway: httpx.Client, s3, bucket: str, cache: Path) -> bool:
     if response.status_code == 204:
         return False
     claim = response.json()
-    base = "/internal/compute/experiments/{experiment_id}/leases/{lease_id}".format(**claim)
+    task_id = claim.get("advance_id") or claim["experiment_id"]
+    resource = "forward" if "advance_id" in claim else "experiments"
+    base = f"/internal/compute/{resource}/{task_id}/leases/{claim['lease_id']}"
     with active_lease(gateway, base) as check:
 
         def download(key, output):
@@ -95,7 +97,7 @@ def run_claim(gateway: httpx.Client, s3, bucket: str, cache: Path) -> bool:
             OpenTimeUnverifiable,
         ) as error:
             check()
-            logging.exception("Research calculation failed for %s", claim["experiment_id"])
+            logging.exception("Research calculation failed for %s", task_id)
             gateway.post(base + "/fail", json={"reason": failure_reason(error)}).raise_for_status()
     return True
 

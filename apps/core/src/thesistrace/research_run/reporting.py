@@ -36,6 +36,30 @@ def published_metric_values(report):
     return values
 
 
+def continue_portfolio_report(report, previous, first_session, last_session, terminal):
+    """Keep the closing return and benchmark bases across manual tracking advances."""
+    report["previous_close_nav"] = previous["closing_nav"]
+    baseline = previous["benchmark_baseline"]
+    report["benchmark_baseline"] = baseline
+    report["return_baseline"] = previous["return_baseline"]
+    basis = baseline["level"] if baseline else None
+    level = report["benchmark_levels"].get(last_session)
+    for metric in report["summary"]:
+        metric["period_from"] = first_session
+        if metric["metric_id"] == "total_return":
+            amount = Decimal(report["return_baseline"]["net_asset_value"])
+            metric["value"] = float(Decimal(terminal["net_nav"]) / amount - 1)
+        if metric["metric_id"] == "benchmark_return":
+            metric["value"] = (
+                float(Decimal(level) / Decimal(str(basis)) - 1) if level and basis else None
+            )
+            metric["reason"] = "benchmark_close_unavailable" if metric["value"] is None else None
+    report["coverage"]["window"]["from"] = first_session
+    for table in report["tables"]:
+        if table["name"] in {"portfolio_summary", "portfolio_daily_account", "input_versions"}:
+            table["window"]["from"] = first_session
+
+
 def factor_report(frozen: FrozenResearchPlan, periods: list[dict]) -> JsonPayload:
     task = frozen.definition["task"]
     horizons = task["label"]["holding_sessions"]

@@ -20,12 +20,14 @@ function modelInput(name) {
 }
 
 const submits=new Set(["run_experiment","submit_research_batch"]);
+const trackingWrites=new Set(["start_forward_test","refresh_forward_test","stop_forward_test"]);
 const cancels=new Set(["cancel_experiment","cancel_research_batch"]);
 
 export function chatResearch(workspace) {
   const tools = ["lookup_catalog","validate_plan","run_experiment","get_experiment","list_experiments",
     "list_research_folders","cancel_experiment","read_result","read_evidence",
-    "submit_research_batch","get_research_batch","list_research_batches","cancel_research_batch"].map(name=>({
+    "submit_research_batch","get_research_batch","list_research_batches","cancel_research_batch",
+    "start_forward_test","refresh_forward_test","stop_forward_test","get_forward_test","list_forward_tests"].map(name=>({
     ...modelInput(name),replay:"safe",
     async execute(args,api,context) {
       let input,actor;
@@ -37,7 +39,7 @@ export function chatResearch(workspace) {
         return {output:[{type:"text",text:JSON.stringify(error.body)}],isError:true};
       }
       const write = submits.has(name) || cancels.has(name);
-      const requestId = write ? await api.memo("request_id",crypto.randomUUID(),context) : undefined;
+      const requestId = write || trackingWrites.has(name) ? await api.memo("request_id",crypto.randomUUID(),context) : undefined;
       const {message_id,project_id,session_id,live}=input;
       if (write) {
         await api.commit(async tx=>{
@@ -45,7 +47,7 @@ export function chatResearch(workspace) {
         },context);
       }
       const result = await workspace.callResearch(actor,name,
-        write ? {...args,request_id:requestId} : args);
+        requestId ? {...args,request_id:requestId} : args);
       if (!result.isError && write) {
         const receipt=result.structuredContent;
         const cancelling=cancels.has(name);

@@ -4,7 +4,7 @@ import {catalogVersion,readLanguageCatalog,readPublishedData} from "./data-versi
 import {ResearchError} from "./errors.mjs";
 import {requireScopes} from "./experiments.mjs";
 
-const source="cn_a_daily";
+export const dataSource="cn_a_daily";
 const compare=(a,b)=>a<b ? -1 : Number(a>b);
 const order=(a,b)=>compare(a.kind,b.kind) || compare(a.id,b.id);
 const definition=(kind,id,name,summary,coverage)=>({kind,id,name,summary,detail:{definition_ref:id,coverage}});
@@ -12,9 +12,9 @@ const definition=(kind,id,name,summary,coverage)=>({kind,id,name,summary,detail:
 export async function dataOverview(env,actor) {
   requireScopes(actor,["research:read"]);
   const latest=await env.DB.prepare("SELECT * FROM data_versions ORDER BY published_at DESC,data_ref DESC LIMIT 1").first();
-  if (!latest) return {data_ref:null,catalog_ref:null,data_source_ref:source,coverage:null};
+  if (!latest) return {data_ref:null,catalog_ref:null,data_source_ref:dataSource,coverage:null};
   const manifest=await readPublishedData(env,latest);
-  return {data_ref:latest.data_ref,catalog_ref:latest.catalog_ref,data_source_ref:source,coverage:manifest.data_coverage};
+  return {data_ref:latest.data_ref,catalog_ref:latest.catalog_ref,data_source_ref:dataSource,coverage:manifest.data_coverage};
 }
 
 export async function lookupCatalog(env,actor,raw) {
@@ -34,7 +34,7 @@ export async function lookupCatalog(env,actor,raw) {
   const {row,manifest}=selection;
   const catalog=await readLanguageCatalog(env,row.catalog_ref);
   const after=page.position?.after;
-  const staticEntries=[...catalog.entries,definition("data_source",source,"A股日频数据","Daily research data source.",manifest.data_coverage)];
+  const staticEntries=[...catalog.entries,definition("data_source",dataSource,"A股日频数据","Daily research data source.",manifest.data_coverage)];
   if ((!kinds || kinds.includes("dataset")) && (!after || after[0]<="dataset")) {
     // Fetch only the versions that can contribute to this page. The upper bound fixes the catalog in time.
     const filters=["(published_at,data_ref)<=(?,?)","data_ref>?", "instr(lower(data_ref || ' Published research snapshot.'),?)>0"];
@@ -58,5 +58,5 @@ export async function lookupCatalog(env,actor,raw) {
     return {item,key:[entry.kind,entry.id]};
   });
   return page.render(pairs,limit,row.data_ref,(items,next_cursor)=>({view:ids?"detail":"summary",language_version:1,
-    market:"CN_A",frequency:"1d",timezone:"Asia/Shanghai",catalog_ref:row.catalog_ref,data_ref:row.data_ref,data_source_ref:source,items,next_cursor}));
+    market:"CN_A",frequency:"1d",timezone:"Asia/Shanghai",catalog_ref:row.catalog_ref,data_ref:row.data_ref,data_source_ref:dataSource,items,next_cursor}));
 }

@@ -2,7 +2,6 @@
 
 from copy import deepcopy
 from datetime import UTC, datetime
-from decimal import Decimal
 
 from psycopg.types.json import Jsonb
 
@@ -21,7 +20,7 @@ from thesistrace.research_run.execution import (
     SupervisedResearchExecutor,
 )
 from thesistrace.research_run.planning import ResearchChunkCapacityError
-from thesistrace.research_run.reporting import report_tables
+from thesistrace.research_run.reporting import continue_portfolio_report, report_tables
 from thesistrace.research_run.service import ResearchRunAdmissionRejected
 from thesistrace.research_run.versions import record_result
 from thesistrace.strategy_evidence import strategy_event_payload_names
@@ -278,34 +277,13 @@ class ForwardWorker:
                 payloads = dict(assembled.payloads)
                 report = payloads["research_report"].value
                 if previous:
-                    report["previous_close_nav"] = previous["closing_nav"]
-                    baseline = previous["benchmark_baseline"]
-                    report["benchmark_baseline"] = baseline
-                    basis = baseline["level"] if baseline else None
-                    report["return_baseline"] = previous["return_baseline"]
-                    last = report["benchmark_levels"].get(job["target_end_session"].isoformat())
-                    start = track["first_session"].isoformat()
-                    for metric in report["summary"]:
-                        metric["period_from"] = start
-                        if metric["metric_id"] == "total_return":
-                            amount = Decimal(report["return_baseline"]["net_asset_value"])
-                            nav = Decimal(
-                                chunk["final_values"]["terminal_strategy_state"]["net_nav"]
-                            )
-                            metric["value"] = float(nav / amount - 1)
-                        if metric["metric_id"] == "benchmark_return":
-                            metric["value"] = (
-                                float(Decimal(last) / Decimal(str(basis)) - 1)
-                                if last and basis
-                                else None
-                            )
-                            metric["reason"] = (
-                                "benchmark_close_unavailable" if metric["value"] is None else None
-                            )
-                    report["coverage"]["window"]["from"] = start
-                    for desc in report["tables"]:
-                        if desc["name"] in {"portfolio_summary", "portfolio_daily_account"}:
-                            desc["window"]["from"] = start
+                    continue_portfolio_report(
+                        report,
+                        previous,
+                        track["first_session"].isoformat(),
+                        job["target_end_session"].isoformat(),
+                        chunk["final_values"]["terminal_strategy_state"],
+                    )
                 report["tables"].append(
                     {
                         **report_tables()["input_versions"],

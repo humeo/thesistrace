@@ -1,3 +1,4 @@
+import {deleteForward,startForward,refreshForward,getForward,listForward,stopForward} from "./forward-tests.mjs";
 import { httpMcp, validatedResult } from "./research-mcp.mjs";
 import { deliverDue } from "./completion-events.mjs";
 import { Hono } from "hono";
@@ -108,6 +109,28 @@ function listQuery(c) {
   if(Object.hasOwn(query,"limit"))query.limit=Number(query.limit);
   return query;
 }
+app.post("/api/forward-tests",async c=>c.json(await startForward(c.env,c.get("actor"),await c.req.json().catch(()=>null)),201));
+app.get("/api/forward-tests",async c=>c.json(await listForward(c.env,c.get("actor"),listQuery(c))));
+app.get("/api/forward-tests/:id",async c=>{
+  const query=listQuery(c);
+  if(Object.hasOwn(query,"id"))throw new ResearchError("INVALID_INPUT","Use the tracking path to select an ID");
+  if(Object.hasOwn(query,"include_plan")){
+    if(!["true","false"].includes(query.include_plan))throw new ResearchError("INVALID_INPUT","Expected a Boolean","/include_plan");
+    query.include_plan=query.include_plan==="true";
+  }
+  return c.json(await getForward(c.env,c.get("actor"),{...query,id:c.req.param("id")}));
+});
+for(const [action,apply] of [["refresh",refreshForward],["stop",stopForward]]){
+  app.post("/api/forward-tests/:id/"+action,async c=>{
+    const body=await c.req.json().catch(()=>null);
+    if(!body || typeof body!=="object" || Array.isArray(body) || Object.hasOwn(body,"id"))throw new ResearchError("INVALID_INPUT","Expected a tracking command");
+    return c.json(await apply(c.env,c.get("actor"),{...body,id:c.req.param("id")}));
+  });
+}
+app.delete("/api/forward-tests/:id",async c=>{
+  await deleteForward(c.env,c.get("actor"),{id:c.req.param("id"),request_id:c.req.header("Idempotency-Key")});
+  return c.body(null,204);
+});
 app.post("/api/research-batches",async c=>c.json(await submitBatch(c.env,c.get("actor"),await c.req.json().catch(()=>null)),202));
 app.get("/api/research-batches",async c=>c.json(await listBatches(c.env,c.get("actor"),listQuery(c))));
 app.get("/api/research-batches/:id",async c=>{

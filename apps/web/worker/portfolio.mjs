@@ -43,7 +43,8 @@ async function sourceAccount(env,owner,accountRef,useScope){
   if(!accountRef.startsWith("account."))throw absent();
   const ref=accountRef.slice("account.".length);
   const published=await env.DB.prepare(`SELECT r.* FROM published_results r WHERE r.researcher_id=? AND r.result_ref=?
-    AND NOT EXISTS (SELECT 1 FROM experiments e WHERE r.owner_kind='experiment' AND e.experiment_id=r.owner_id AND e.deleted_at IS NOT NULL)`).bind(owner,ref).first();
+    AND NOT EXISTS (SELECT 1 FROM experiments e WHERE r.owner_kind='experiment' AND e.experiment_id=r.owner_id AND e.deleted_at IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM forward_tests f WHERE r.owner_kind='forward_test' AND f.id=r.owner_id AND f.deleted_at IS NOT NULL)`).bind(owner,ref).first();
   if(!published)throw absent();
   useScope(published.owner_kind==="experiment"?"research:read":"tracking:read");
   const file=await env.REPORTS.get(published.manifest_key);
@@ -96,13 +97,10 @@ async function checkHandover(env,source,period){
   };
 }
 
-export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
+const signalPath=(policy,name)=>path+"/policy/"+(policy.kind==="top_k_equal_weight"?"score":"signals/"+name);
+
+export async function resolvePortfolio(env,plan,resolve){
   const {policy,execution}=plan.task.strategy;
-  if(!run.initial_state)invalid("Strategy backtests require a starting account","/run/initial_state");
-  if(run.evidence_level)invalid("Strategy runs use standard portfolio evidence","/run/evidence_level");
-  if(run.initial_state.kind==="cash" && Number(run.initial_state.amount)>1_000_000_000)invalid("Initial cash exceeds the supported limit","/run/initial_state/amount");
-  const source=run.initial_state.kind==="snapshot"?await sourceAccount(env,owner,run.initial_state.account_ref,useScope):null;
-  if(source && source.next_session!==run.period.decision_from)invalid("Start on the next exchange session after the source close","/run/initial_state/account_ref");
   const catalog=await readLanguageCatalog(env,plan.catalog_ref);
   const rule=(kind,ref,field)=>{
     const item=catalog.entries.find(x=>x.kind===kind && x.detail?.definition_ref===ref);
@@ -113,9 +111,8 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
   rule("cost_model",execution.cost_model_ref,path+"/execution/cost_model_ref");
   validateStrategyPrograms(policy);
   const resolved={};
-  const signalPath=name=>path+"/policy/"+(policy.kind==="top_k_equal_weight"?"score":"signals/"+name);
   async function signal(container,key,name){
-    const frozen=await resolve(container[key],signalPath(name));
+    const frozen=await resolve(container[key],signalPath(policy,name));
     resolved[name]=frozen;
     container[key]={signal_ref:frozen.signal_ref};
   }
@@ -135,6 +132,42 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
     }
   }
   if(policy.kind==="direct_python")rule("runtime",policy.program.runtime_ref,path+"/policy/program/runtime_ref");
+  return resolved;
+}
+
+export function portfolioDependencies(plan,resolved,manifest){
+  const {policy,execution}=plan.task.strategy;
+  const universes=new Set(policy.universe_ref?[policy.universe_ref]:[]);
+  const families=new Map([["equity.eod_price",0]]),fields=new Set();
+  if(policy.program || Object.values(policy.modules??{}).some(m=>m.program)){families.set("equity.industry_membership",0);fields.add("industry_membership");}
+  let warmup=0;
+  for(const [name,{definition}] of Object.entries(resolved)){
+    const r=signalRequirements(definition.expression,manifest,signalPath(policy,name)+"/expression");
+    warmup=Math.max(warmup,r.lookback);
+    if(definition.neutralization==="industry")r.families.add("equity.industry_membership");
+    for(const family of r.families){
+      const history=family==="equity.industry_membership" && !r.industryWarmup?0:r.lookback;
+      families.set(family,Math.max(families.get(family)??0,history));
+    }
+    for(const field of r.fields)fields.add(field);
+    if(r.families.has("equity.industry_membership"))fields.add("industry_membership");
+    universes.add(definition.universe_ref);
+  }
+  if([...universes].some(u=>!manifest.universes.includes(u)))invalid("Unknown strategy universe",path+"/policy");
+  return {warmup,families,dependencies:[
+      ...(fields.size?[{stage:"signal",fields:[...fields].sort(),rule_refs:[...universes].sort()}]:[]),
+      {stage:"decision",fields:[],rule_refs:[...universes].sort()},
+      {stage:"execution",fields:[execution.at.slice(5)],rule_refs:[execution.market_rules_ref,execution.cost_model_ref]},
+      {stage:"valuation",fields:["close"],rule_refs:[]}]};
+}
+
+export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
+  if(!run.initial_state)invalid("Strategy backtests require a starting account","/run/initial_state");
+  if(run.evidence_level)invalid("Strategy runs use standard portfolio evidence","/run/evidence_level");
+  if(run.initial_state.kind==="cash" && Number(run.initial_state.amount)>1_000_000_000)invalid("Initial cash exceeds the supported limit","/run/initial_state/amount");
+  const source=run.initial_state.kind==="snapshot"?await sourceAccount(env,owner,run.initial_state.account_ref,useScope):null;
+  if(source && source.next_session!==run.period.decision_from)invalid("Start on the next exchange session after the source close","/run/initial_state/account_ref");
+  const resolved=await resolvePortfolio(env,plan,resolve);
   const handover=source && await checkHandover(env,source,run.period);
   const {row:version,value:assessment}=await selectResearchData(env,run.data_ref,plan.catalog_ref,run.period,manifest=>{
     const calendar=manifest.research_sessions;
@@ -144,35 +177,15 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
       invalid("The cutoff must include all decision closes","/run/period");
     if(first<0 || last<0 || end<0)throw new SnapshotCoverageError("Trading sessions are missing","/run/period");
     if(source && source.as_of!==calendar[first-1]+"T15:00:00+08:00")throw new SnapshotCoverageError("The dataset lacks the previous settled close","/run/data_ref");
-    const universes=new Set(policy.universe_ref?[policy.universe_ref]:[]);
-    const families=new Map([["equity.eod_price",0]]),fields=new Set();
-    if(policy.program || Object.values(policy.modules??{}).some(m=>m.program))families.set("equity.industry_membership",0);
-    let warmup=0;
-    for(const [name,{definition}] of Object.entries(resolved)){
-      const r=signalRequirements(definition.expression,manifest,signalPath(name)+"/expression");
-      warmup=Math.max(warmup,r.lookback);
-      if(definition.neutralization==="industry")r.families.add("equity.industry_membership");
-      for(const family of r.families){
-        const history=family==="equity.industry_membership" && !r.industryWarmup?0:r.lookback;
-        families.set(family,Math.max(families.get(family)??0,history));
-      }
-      for(const field of r.fields)fields.add(field);
-      if(r.families.has("equity.industry_membership"))fields.add("industry_membership");
-      universes.add(definition.universe_ref);
-    }
-    if([...universes].some(u=>!manifest.universes.includes(u)))invalid("Unknown strategy universe",path+"/policy");
+    const {warmup,families,dependencies}=portfolioDependencies(plan,resolved,manifest);
     if(first<warmup)throw new SnapshotCoverageError("Insufficient warmup sessions","/run/period/decision_from");
     for(const [family,history] of families)requireFamilyCoverage(manifest,family,calendar[first-history],cutoff);
     const total=end-first+1;
-    return {total,warmup_sessions:warmup,last_label_matures_at:null,dependencies:[
-      ...(fields.size?[{stage:"signal",fields:[...fields].sort(),rule_refs:[...universes].sort()}]:[]),
-      {stage:"decision",fields:[],rule_refs:[...universes].sort()},
-      {stage:"execution",fields:[execution.at.slice(5)],rule_refs:[execution.market_rules_ref,execution.cost_model_ref]},
-      {stage:"valuation",fields:["close"],rule_refs:[]}],estimate:{sessions:total+warmup,max_assets:null,evidence_rows:null,evidence_bytes:null}};
+    return {total,warmup_sessions:warmup,last_label_matures_at:null,dependencies,estimate:{sessions:total+warmup,max_assets:null,evidence_rows:null,evidence_bytes:null}};
   },async manifest=>{
     if(handover)await handover(manifest);
     await checkOpeningTime(env,manifest,plan.task.strategy,run.period);
   });
   return {version,assessment,resolved,account:source,evidence:{level:"standard",tables:["portfolio_summary","portfolio_daily_account","terminal_holdings","execution_events"]
-    .map(table=>({table,retention_days:null,renewable:false}))}};
+    .map(table=>({table,retention_days:table==="execution_events"?7:null,renewable:table==="execution_events"}))}};
 }

@@ -1,3 +1,4 @@
+import {forwardInputs} from "./forward-inputs.mjs";
 import { validDraftFields, validateInput } from "./contract.mjs";
 import { ResearchError } from "./errors.mjs";
 import { contentHash, experimentIntent, normalizeResearch } from "./experiment-intent.mjs";
@@ -38,30 +39,36 @@ async function resolveOrigin(db, owner, origin, useScope) {
   const row = experiment
     ? await db.prepare("SELECT 1 FROM experiments WHERE researcher_id=? AND experiment_id=? AND deleted_at IS NULL UNION ALL SELECT 1 FROM published_results r WHERE researcher_id=? AND owner_kind='experiment' AND owner_id=? AND NOT EXISTS (SELECT 1 FROM experiments e WHERE e.experiment_id=r.owner_id AND e.researcher_id=r.researcher_id) LIMIT 1")
       .bind(owner, origin.experiment_id, owner, origin.experiment_id).first()
-    : await db.prepare("SELECT 1 FROM published_results WHERE researcher_id=? AND owner_kind='forward_test' AND result_ref=?")
+    : await db.prepare("SELECT 1 FROM published_results r WHERE r.researcher_id=? AND owner_kind='forward_test' AND result_ref=? AND NOT EXISTS (SELECT 1 FROM forward_tests f WHERE f.id=r.owner_id AND f.deleted_at IS NOT NULL)")
       .bind(owner, origin.result_ref).first();
   if (!row) throw new ResearchError("NOT_FOUND", "Source was not found", "/derived_from");
 }
 
-async function resolvePlan(db, owner, input, useScope) {
-  if (!input.plan_ref) return input;
-  useScope("research:read");
-  const plan = await db.prepare("SELECT json_extract(frozen_json,'$.plan') FROM experiments WHERE researcher_id=? AND plan_ref=? AND deleted_at IS NULL LIMIT 1")
-    .bind(owner, input.plan_ref).first("json_extract(frozen_json,'$.plan')");
-  if (!plan) throw new ResearchError("NOT_FOUND", "Plan was not found", "/plan/plan_ref");
-  return JSON.parse(plan);
+async function referenceValue(db,owner,ref,lookup,useScope,field){
+  let denied;
+  for(const [relation,scope] of [["experiments","research:read"],["forward_tests","tracking:read"]]){
+    const row=await db.prepare(lookup(relation)).bind(owner,ref).first();
+    if(!row)continue;
+    try{useScope(scope);}catch(error){if(error.body?.error?.code!=="FORBIDDEN")throw error;denied=error;continue;}
+    return JSON.parse(row.value);
+  }
+  if(denied)throw denied;
+  throw new ResearchError("NOT_FOUND","Research reference was not found",field);
 }
 
-async function resolveSignal(db, owner, catalogRef, input, useScope, field="/plan/task/signal") {
+export async function resolvePlan(db, owner, input, useScope) {
+  if (!input.plan_ref) return input;
+  return referenceValue(db,owner,input.plan_ref,table=>"SELECT json_extract(frozen_json,'$.plan') AS value FROM "+table+
+    " WHERE researcher_id=? AND plan_ref=? AND deleted_at IS NULL LIMIT 1",useScope,"/plan/plan_ref");
+}
+
+export async function resolveSignal(db, owner, catalogRef, input, useScope, field="/plan/task/signal") {
   if (!input.signal_ref) {
     const value = { catalog_ref: catalogRef, definition: input };
     return { ...value, signal_ref: "signal_" + await contentHash(value) };
   }
-  useScope("research:read");
-  const row = await db.prepare(`SELECT s.value FROM experiments e, json_each(e.frozen_json,'$.resolved_signals') s
-    WHERE e.researcher_id=? AND e.deleted_at IS NULL AND json_extract(s.value,'$.signal_ref')=? LIMIT 1`).bind(owner, input.signal_ref).first();
-  if (!row) throw new ResearchError("NOT_FOUND", "Signal was not found", field+"/signal_ref");
-  const value = JSON.parse(row.value);
+  const value=await referenceValue(db,owner,input.signal_ref,table=>"SELECT s.value FROM "+table+
+    " e,json_each(e.frozen_json,'$.resolved_signals') s WHERE e.researcher_id=? AND e.deleted_at IS NULL AND json_extract(s.value,'$.signal_ref')=? LIMIT 1",useScope,field+"/signal_ref");
   if (value.catalog_ref !== catalogRef) invalid("Signal belongs to another catalog", "/plan/catalog_ref");
   return value;
 }
@@ -144,7 +151,7 @@ export async function validatePlan(env,actor,raw) {
       if (task.metrics?.some(metric=>!manifest.metrics.includes(metric))) invalid("Unknown factor metric","/plan/task/metrics");
       return {valid:true,scope:"draft",issues:[]};
     }
-    if (context.mode!=="historical") invalid("This evaluation requires a historical context","/context/mode");
+    if(context.mode==="forward")return (await forwardInputs(env,owner,plan,context,useScope)).preview;
     return (await compileHistorical(env,owner,plan,context.run,useScope)).preview;
   } catch(error) {
     const issue=error.body?.error;
