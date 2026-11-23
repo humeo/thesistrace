@@ -12,8 +12,11 @@
   },
   "d1_databases": [{ "binding": "DB", "database_name": "thesistrace-workspace", "migrations_dir": "./migrations" }],
   "r2_buckets": [{ "binding": "REPORTS", "bucket_name": "thesistrace-research" }],
+  "durable_objects": { "bindings": [{ "name": "WORKSPACES", "class_name": "PersonalWorkspace" }] },
+  "migrations": [{ "tag": "v1-personal-workspace", "new_sqlite_classes": ["PersonalWorkspace"] }],
   "vars": {
     "THESISTRACE_PUBLIC_ORIGIN": "https://thesistrace.com",
+    "THESISTRACE_CHAT_MODEL": "gpt-6.1-sol",
     "WORKOS_CLIENT_ID": "client_01M840DWQM6FGY8DMJC0832YKR",
     "WORKOS_CONNECT_ISSUER": "https://reflective-paradox-34-staging.authkit.app",
     "WORKOS_CONNECT_CLIENT_ID": "client_01M8416N11FFW0909GHK6F6TV5",

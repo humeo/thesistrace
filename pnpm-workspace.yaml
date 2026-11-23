@@ -5,9 +5,11 @@ packages:
 injectWorkspacePackages: true
 
 allowBuilds:
+  '@google/genai': false
   '@scarf/scarf': false
   esbuild: true
   isolated-vm: true
+  protobufjs: false
   workerd: true
 
 minimumReleaseAge: 1440

@@ -10,6 +10,8 @@ import { toolContract } from "./contract.mjs";
 import { getExperiment, submitExperiment } from "./experiments.mjs";
 import { ownerUsage } from "./experiment-store.mjs";
 import { mountCompute } from "./compute.mjs";
+import { mountWorkspace } from "./personal-workspace.mjs";
+export { PersonalWorkspace } from "./personal-workspace.mjs";
 import { bootstrap, publishedExperiments, readResult } from "./reports.mjs";
 
 const id = z.string().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._~-]*$/);
@@ -68,6 +70,7 @@ async function authenticate(c, next) {
 
 app.use("/api/*", authenticate);
 app.use("/mcp", authenticate);
+mountWorkspace(app);
 app.post("/api/researcher/bootstrap", async c => c.json(await bootstrap(c.env, c.get("actor").subject)));
 app.get("/api/billing/usage", async c => c.json(await ownerUsage(c.env, c.get("actor").subject)));
 app.post("/api/experiments", async c => {

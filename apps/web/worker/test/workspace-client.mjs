@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { sessionEncryption } from "@workos/authkit-session";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
-import { getPlatformProxy } from "wrangler";
+import { createTestHarness } from "wrangler";
 import app from "../index.mjs";
 
 const origin = "https://product.example";
@@ -13,14 +13,10 @@ const issuer = "https://tenant.authkit.app";
 const sessionIssuer = "https://api.workos.com";
 
 export async function workspaceClient(t) {
-  const platform = await getPlatformProxy({
-    configPath: fileURLToPath(new URL("../../wrangler.jsonc", import.meta.url)),
-    envFiles: [],
-    persist: false,
-    remoteBindings: false,
-  });
-  t.after(() => platform.dispose());
-  const env = { ...platform.env,
+  const platform = createTestHarness({workers:[{configPath:fileURLToPath(new URL("../../wrangler.jsonc", import.meta.url))}]});
+  await platform.listen();
+  t.after(() => platform.close());
+  const env = { ...await platform.getWorker().getEnv(),
     THESISTRACE_PUBLIC_ORIGIN: origin,
     WORKOS_CLIENT_ID: "client_workspace",
     WORKOS_SESSION_ISSUER: sessionIssuer,
@@ -50,12 +46,15 @@ export async function workspaceClient(t) {
   });
   const signed = (claims, iss, aud, sub) => new SignJWT(claims).setIssuer(iss).setAudience(aud)
     .setSubject(sub).setIssuedAt().setExpirationTime("10m").setProtectedHeader({ alg: "RS256", kid: "fixture" }).sign(privateKey);
-  const token = await signed({ sid: "session_one", auth_time: Math.floor(Date.now()/1000) }, sessionIssuer, env.WORKOS_CLIENT_ID, subject);
-  const seal = await sessionEncryption.sealData({ user: { id: subject }, accessToken: token, refreshToken: "test" }, {
-    password: env.WORKOS_COOKIE_PASSWORD, ttl: 0,
-  });
-  const headers = { Cookie: "__Host-thesistrace=" + encodeURIComponent(seal), Origin: origin };
-  const rest = (path, opts = {}) => app.fetch(new Request(origin + path, { headers, ...opts }), env);
+  async function restFor(user) {
+    const token = await signed({ sid: crypto.randomUUID(), auth_time: Math.floor(Date.now()/1000) }, sessionIssuer, env.WORKOS_CLIENT_ID, user);
+    const seal = await sessionEncryption.sealData({ user: { id: user }, accessToken: token, refreshToken: "test" }, {
+      password: env.WORKOS_COOKIE_PASSWORD, ttl: 0,
+    });
+    const headers = { Cookie: "__Host-thesistrace=" + encodeURIComponent(seal), Origin: origin };
+    return (path, opts = {}) => app.fetch(new Request(origin + path, { headers, ...opts }), env);
+  }
+  const rest = await restFor(subject);
   const setup = await rest("/api/researcher/bootstrap", { method: "POST" });
   assert.equal(setup.status, 200, "first-party session must initialize the account");
   const account = await setup.json();
@@ -71,5 +70,5 @@ export async function workspaceClient(t) {
     t.after(() => client.close());
     return client;
   }
-  return { env, origin, rest, subject, account, clientFor, signed, sessionIssuer, revoke: () => { active = false; } };
+  return { env, origin, rest, restFor, subject, account, clientFor, signed, sessionIssuer, revoke: () => { active = false; } };
 }
