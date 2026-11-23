@@ -44,7 +44,8 @@ export async function prepareComputeMarket(t,env,{benchmark=false,rotation=false
   await certifyForward(manifest.data_ref);
   const revised=revision?JSON.parse(await readFile(path.join(tmp,"revision.json"),"utf8")).data_ref:null;
   const gap=basisGap?JSON.parse(await readFile(path.join(tmp,"basis-gap.json"),"utf8")).data_ref:null;
-  return {input,manifest,formulas,token,revised,gap,certifyForward,pollFrom:(origin,nodeToken=token)=>researchPoll(origin,vars,tmp,nodeToken)};
+  return {input,manifest,formulas,token,revised,gap,certifyForward,
+    discardLocalDisk:()=>rm(path.join(tmp,"node-cache"),{recursive:true,force:true}),pollFrom:(origin,nodeToken=token)=>researchPoll(origin,vars,tmp,nodeToken)};
 }
 
 function researchPoll(origin,vars,tmp,token){
