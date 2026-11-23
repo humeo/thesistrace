@@ -3,6 +3,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
+import {WorkOS} from "@workos-inc/node";
 import { Hono } from "hono";
 import { z } from "zod";
 import { Conversations } from "./conversations.mjs";
@@ -37,7 +38,8 @@ export function mountWorkspace(app) {
     const stub = c.env.WORKSPACES.get(c.env.WORKSPACES.idFromName(researcher));
     const url = new URL(c.req.url);
     url.pathname = url.pathname.slice(prefix.length);
-    const options = {method:c.req.method,headers:{"x-workspace-researcher":researcher}};
+    if(!actor.sessionId)return c.body(null,401);
+    const options = {method:c.req.method,headers:{"x-workspace-researcher":researcher,"x-workspace-session":actor.sessionId}};
     if(c.req.method==="POST" && url.pathname.endsWith("/factor-backtests")){
       const {request_id,result_ref}=await body(c,prepare);
       const source=await factorBacktestSource(c.env,actor,result_ref);
@@ -73,14 +75,14 @@ api.post(thread + "/messages",async c => {
   const value = await body(c,input);
   const workspace = c.env.workspace;
   await workspace.arm();
-  const receipt = await service(c).submit(c.req.param("project"),c.req.param("id"),value);
+  const receipt = await service(c).submit(c.req.param("project"),c.req.param("id"),value,c.req.header("x-workspace-session"));
   workspace.state.waitUntil(workspace.harness.waitForIdle(context));
   return c.json(receipt,202);
 });
 api.post(thread + "/reports",async c => c.json(await service(c).reference(c.req.param("project"),c.req.param("id"),await body(c,card)),201));
 api.post(thread+"/questions/:question/answer",async c=>{
   const input=await body(c,questionAnswer);
-  return c.json(await answerQuestion(c.env.workspace,c.req.param("project"),c.req.param("id"),c.req.param("question"),input),202);
+  return c.json(await answerQuestion(c.env.workspace,c.req.param("project"),c.req.param("id"),c.req.param("question"),input,c.req.header("x-workspace-session")),202);
 });
 for(const route of ["/projects/:project/factor-backtests",thread+"/factor-backtests"]){
   api.post(route,async c=>{
@@ -102,7 +104,7 @@ export class PersonalWorkspace {
       const storage = await openDurableObjectSqliteStorage(state.storage);
       const {models,model} = this.agent(env);
       const registry = createRegistry();
-      registry.install(chatResearch(this,env));
+      registry.install(chatResearch(this));
       const onWake=wake=>void this.schedule(wake).catch(()=>state.abort("Unable to persist Pi wake time"));
       this.harness = await Harness.open(storage,{models,registry,onWake},context);
       this.conversations = new Conversations(this.harness,model);
@@ -117,6 +119,10 @@ export class PersonalWorkspace {
     }});
     models.setProvider(openaiProvider());
     return {models,model:{provider:"openai",modelId:env.THESISTRACE_CHAT_MODEL}};
+  }
+  listSessions(subject,options){
+    this.workos??=new WorkOS({apiKey:this.env.WORKOS_API_KEY,clientId:this.env.WORKOS_CLIENT_ID});
+    return this.workos.userManagement.listSessions(subject,options);
   }
   callResearch(actor,name,args) {
     return callChatTool(this.env,actor,name,args);

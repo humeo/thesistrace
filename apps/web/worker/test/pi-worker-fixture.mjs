@@ -1,9 +1,14 @@
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import {followUpModel} from "./follow-up-model.mjs";
 import { PersonalWorkspace } from "../personal-workspace.mjs";
 
 export class TestWorkspace extends PersonalWorkspace {
   instance = crypto.randomUUID();
+  async listSessions(subject){
+    const data=[...await this.state.storage.list({prefix:"fixture-session:"})].map(([,s])=>({...s,expiresAt:new Date(s.expiresAt)}));
+    return {data:data.filter(s=>s.userId===subject),listMetadata:{}};
+  }
   async callResearch(actor,name,args) {
     const result = await super.callResearch(actor,name,args);
     if (name==="run_experiment" && this.receiptGate) await this.receiptGate.promise;
@@ -11,11 +16,29 @@ export class TestWorkspace extends PersonalWorkspace {
   }
   async fetch(request) {
     const path = new URL(request.url).pathname;
+    if(path==="/fixture/pause-decision"){
+      this.decision=Promise.withResolvers();
+      return new Response(null,{status:204});
+    }
+    if(path==="/fixture/decision-ready")return Response.json(!!this.decision?.ready);
+    if(path==="/fixture/continue-decision"){
+      this.decision.resolve();
+      this.decision=undefined;
+      return new Response(null,{status:204});
+    }
+    if(path==="/fixture/revoke-session"){
+      const {sessionId}=await request.json();
+      const key="fixture-session:"+sessionId;
+      const session=await this.state.storage.get(key);
+      if(!session)return new Response(null,{status:404});
+      await this.state.storage.put(key,{...session,status:"revoked"});
+      return new Response(null,{status:204});
+    }
     if (path==="/fixture/model-count") return Response.json(this.faux.state.callCount);
     if (path==="/fixture/responses") {
       await this.ready;
       const steps=await request.json();
-      this.faux.setResponses(steps.map(step=>step.verifyToolAnswer ? transcript=>{
+      this.faux.setResponses(steps.map(step=>step.followUp ? transcript=>followUpModel(transcript,this.decision) : step.verifyToolAnswer ? transcript=>{
         const result=transcript.messages.filter(m=>m.role==="toolResult" && m.toolName==="ask_user");
         const valid=result.length===1 && result[0].toolCallId===step.callId && result[0].content.some(p=>p.type==="text" && p.text.includes(step.verifyToolAnswer));
         return fauxAssistantMessage(valid?"Received the original tool result":"Missing original tool result");
@@ -50,6 +73,11 @@ export class TestWorkspace extends PersonalWorkspace {
     if (path === "/fixture/restart") {
       await this.state.storage.sync();
       this.state.abort("Acceptance restart");
+    }
+    const sid=request.headers.get("x-workspace-session"),researcher=request.headers.get("x-workspace-researcher");
+    if(sid && researcher && !await this.state.storage.get("fixture-session:"+sid)){
+      const userId=await this.env.DB.prepare("SELECT workos_subject FROM researchers WHERE id=?").bind(researcher).first("workos_subject");
+      await this.state.storage.put("fixture-session:"+sid,{id:sid,userId,status:"active",endedAt:null,expiresAt:Date.now()+600000});
     }
     return super.fetch(request);
   }

@@ -30,6 +30,7 @@ async function message(entry,chat,tx) {
       answer:answer?{option_ids:[...answer.option_ids],text:answer.text}:null};
   }
   if(entry.kind==="research.factor-backtest")return {id:entry.id,kind:"factor-backtest",...entry.data};
+  if (entry.kind==="research.control")return experimentCard(entry.id,entry.data);
   if (entry.kind==="research.receipt") {
     const origin=await tx.doc(originDoc,entry.data.request_id,{});
     return experimentCard(entry.id,{...entry.data,result_ref:origin.result_ref ?? null,research_kind:origin.research_kind});
@@ -142,10 +143,10 @@ export class Conversations {
         {id:item.id,kind:"user",text:visibleText(item.content)});
     return {id,messages:rows.filter(Boolean).reverse(),queued,...activity,before:page.next ? page.items.at(-1).id : null};
   }
-  async submit(projectId,id,input) {
+  async submit(projectId,id,input,sessionId) {
     const chat = await this.find(projectId,id);
     const submission = await chat.submit({type:"input",content:input.text,requestId:input.request_id,whenBusy:"followUp",
-      entry:{kind:"research.input",data:{request_id:input.request_id,project_id:projectId}}},context);
+      entry:{kind:"research.input",data:{request_id:input.request_id,project_id:projectId,session_id:sessionId}}},context);
     const project = await this.harness.snapshot(projectDoc,projectId,context);
     if (project.conversations.find(item=>item.id===id)?.title === null) {
       await this.harness.commit(async tx => {

@@ -1,7 +1,8 @@
 import {checkpointWhen} from "./pi-documents.mjs";
-import { defineDoc, defineDocFamily, LiveDoc } from "@earendil-works/pi-durable";
+import { defineDoc, defineDocFamily } from "@earendil-works/pi-durable";
 import { researchToolDescriptor } from "./research-mcp.mjs";
 import { ResearchError } from "./errors.mjs";
+import {activeSessionActor,originatingInput} from "./chat-authorization.mjs";
 import {askUserTool} from "./user-questions.mjs";
 
 export const originDoc = defineDocFamily({kind:"research.request-origin",version:1,checkpointWhen,scope:"session",family:true,
@@ -18,27 +19,28 @@ function modelInput(name) {
     required:root.required.filter(key=>key!=="request_id"),$defs:schema.$defs}};
 }
 
-export function chatResearch(workspace,env) {
+export function chatResearch(workspace) {
   const tools = ["lookup_catalog","validate_plan","run_experiment","get_experiment","list_experiments",
     "list_research_folders","cancel_experiment","read_result","read_evidence"].map(name=>({
     ...modelInput(name),replay:"safe",
     async execute(args,api,context) {
-      const researcher = await workspace.state.storage.get("researcher");
-      const subject = await env.DB.prepare("SELECT workos_subject FROM researchers WHERE id=?").bind(researcher).first("workos_subject");
-      if (!subject) throw new ResearchError("FORBIDDEN","Researcher access is unavailable");
+      let input,actor;
+      try{
+        input=await originatingInput(workspace,api,context);
+        actor=await activeSessionActor(workspace,input.session_id);
+      }catch(error){
+        if(!(error instanceof ResearchError))throw error;
+        return {output:[{type:"text",text:JSON.stringify(error.body)}],isError:true};
+      }
       const write = name==="run_experiment" || name==="cancel_experiment";
       const requestId = write ? await api.memo("request_id",crypto.randomUUID(),context) : undefined;
-      const live = await api.snapshot(LiveDoc,api.conversationId,context);
-      if (name==="run_experiment") {
-        const source = await workspace.harness.submission(live.run.inputs.at(-1),context);
-        const input = await source.status(context);
+      const {message_id,project_id,session_id,live}=input;
+      if (write) {
         await api.commit(async tx=>{
-          const entry = await tx.entry(input.entry);
-          await tx.doc(originDoc,requestId,{conversation_id:api.conversationId,
-            project_id:entry.data.project_id,message_id:entry.id});
+          await tx.doc(originDoc,requestId,{conversation_id:api.conversationId,project_id,message_id,session_id});
         },context);
       }
-      const result = await workspace.callResearch({subject,owner:true,source:"chat"},name,
+      const result = await workspace.callResearch(actor,name,
         write ? {...args,request_id:requestId} : args);
       if (!result.isError && name==="run_experiment") {
         await api.commit(async tx=>{
@@ -49,6 +51,15 @@ export function chatResearch(workspace,env) {
           const receipt = {experiment_id:origin.receipt.experiment_id,state:origin.receipt.state,result_ref:null};
           await workspace.conversations.recordExperiment(tx,origin.project_id,receipt);
           await tx.appendEntry(api.conversationId,{kind:"research.receipt",data:{...receipt,request_id:requestId}});
+        },context);
+      }
+      if(!result.isError && name==="cancel_experiment"){
+        await api.commit(async tx=>{
+          const origin=await tx.doc(originDoc,requestId,{});
+          if(origin.receipt)return;
+          const {experiment_id,state}=result.structuredContent;
+          origin.receipt={experiment_id,state};
+          await tx.appendEntry(api.conversationId,{kind:"research.control",data:{experiment_id,state,result_ref:null}});
         },context);
       }
       // Pi ends a tool round when every slot agrees. Reads alone still need a model answer.
@@ -70,7 +81,7 @@ export async function receiveCompletion(workspace,event,context) {
   const record = {event_id:event.event_id,experiment_id:event.experiment_id,state:event.state,result_ref:event.result_ref,research_kind:kind,project_id:origin.project_id};
   await workspace.arm();
   const submission = await conversation.submit({requestId:event.event_id,type:"input",whenBusy:"followUp",
-    content:JSON.stringify({type:"experiment.finished",...record}),entry:{kind:"research.finished",data:record}},context);
+    content:JSON.stringify({type:"experiment.finished",...record}),entry:{kind:"research.finished",data:{...record,session_id:origin.session_id}}},context);
   await conversation.commit(async tx=>{
     const request=await tx.doc(originDoc,event.request_id,{});
     request.finished=true;

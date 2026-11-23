@@ -1,6 +1,7 @@
 import {checkpointWhen} from "./pi-documents.mjs";
 import {BACKGROUND_CONTEXT as context} from "@earendil-works/chord/context";
 import {defineDocFamily,defineSignal} from "@earendil-works/pi-durable";
+import {activeSessionActor,originatingInput} from "./chat-authorization.mjs";
 import {factorBacktestSource} from "./factor-backtest.mjs";
 import {ResearchError} from "./errors.mjs";
 
@@ -9,23 +10,17 @@ export const questionDoc=defineDocFamily({kind:"research.question",version:1,che
 const answered=defineSignal({name:"research.question-answered",version:1,schema:{type:"string"}});
 const invalid=message=>new ResearchError("INVALID_INPUT",message);
 
-async function owner(workspace){
-  const id=await workspace.state.storage.get("researcher");
-  const subject=await workspace.env.DB.prepare("SELECT workos_subject FROM researchers WHERE id=?").bind(id).first("workos_subject");
-  if(!subject)throw new ResearchError("FORBIDDEN","Researcher access is unavailable");
-  return {subject,owner:true,source:"chat"};
-}
-
-async function optionsFor(workspace,args){
+async function optionsFor(workspace,args,sessionId){
   const options=[];
   const seen=new Set();
   const input=args.options??[];
   if(args.selection_mode==="free_text" ? input.length>0 : input.length<2)throw invalid("Choose the option count for this question mode");
+  const actor=input.some(o=>o.result_ref) && await activeSessionActor(workspace,sessionId);
   for(const option of input){
     let item;
     if(option.result_ref){
       if(args.selection_mode!=="single_select")throw invalid("Select one source report at a time");
-      const source=await factorBacktestSource(workspace.env,await owner(workspace),option.result_ref,option.experiment_id);
+      const source=await factorBacktestSource(workspace.env,actor,option.result_ref,option.experiment_id);
       item={id:source.result_ref,label:source.name??source.experiment_id,experiment_id:source.experiment_id,
         result_ref:source.result_ref,period:source.run.period};
     }else item={id:option.id,label:option.label};
@@ -47,16 +42,18 @@ export function askUserTool(workspace){
       selection_mode:{type:"string",enum:["free_text","single_select","multi_select"]},options},
       required:["question","selection_mode"],additionalProperties:false},
     replay:"safe",async execute(args,api,ctx){
+      const {session_id}=await originatingInput(workspace,api,ctx);
       const qid=await api.memo("question_id",crypto.randomUUID(),ctx);
       const signal=await api.readSignal(answered,"answer",ctx);
       if(signal && "value" in signal){
         const state=await api.snapshot(questionDoc,qid,ctx);
         if(signal.value!==qid || !state?.answer)throw new ResearchError("STATE_CONFLICT","Question answer could not be verified");
+        if(state.source)await activeSessionActor(workspace,session_id);
         return {output:[{type:"text",text:JSON.stringify({question_id:qid,...state.answer,...(state.source && {source:state.source})})}]};
       }
       const previous=await api.snapshot(questionDoc,qid,ctx);
       if(!previous?.conversation_id){
-        const options=await optionsFor(workspace,args);
+        const options=await optionsFor(workspace,args,session_id);
         await api.commit(async tx=>{
           const state=await tx.doc(questionDoc,qid,null);
           if(state.conversation_id)return;
@@ -79,7 +76,7 @@ function normalizeAnswer(state,input){
   return {option_ids:state.options.filter(o=>ids.includes(o.id)).map(o=>o.id),text};
 }
 
-export async function answerQuestion(workspace,project,conversation,id,input){
+export async function answerQuestion(workspace,project,conversation,id,input,sessionId){
   const chat=await workspace.conversations.find(project,conversation);
   const state=await workspace.harness.snapshot(questionDoc,id,context);
   if(state?.conversation_id!==chat.id)throw new ResearchError("NOT_FOUND","Question was not found");
@@ -92,7 +89,7 @@ export async function answerQuestion(workspace,project,conversation,id,input){
   }
   if(state.answer)return replay(state.answer);
   const selected=state.options.find(o=>o.result_ref && o.id===answer.option_ids[0]);
-  const source=selected && await factorBacktestSource(workspace.env,await owner(workspace),selected.result_ref,selected.experiment_id);
+  const source=selected && await factorBacktestSource(workspace.env,await activeSessionActor(workspace,sessionId),selected.result_ref,selected.experiment_id);
   await workspace.arm();
   const result=await chat.commit(async tx=>{
     const current=await tx.doc(questionDoc,id,null);

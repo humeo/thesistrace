@@ -55,7 +55,7 @@ async function authenticate(c, next) {
     if (!["GET", "HEAD"].includes(c.req.method) && c.req.header("Origin") !== c.env.THESISTRACE_PUBLIC_ORIGIN) return c.body(null, 403);
     const dataOperator=Boolean(c.env.WORKOS_OPERATOR_ORGANIZATION_ID) &&
       session.organizationId===c.env.WORKOS_OPERATOR_ORGANIZATION_ID && session.permissions?.includes("data:manage")===true;
-    c.set("actor", { subject: session.user.id, owner: true, dataOperator });
+    c.set("actor", { subject: session.user.id, sessionId:session.sessionId, owner: true, dataOperator });
   }
   await next();
 }
