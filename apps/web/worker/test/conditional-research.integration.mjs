@@ -40,8 +40,7 @@ test("Pi reads the published five-day metric, latest request and current grant b
   const market=await prepareComputeMarket(t,env,{benchmark:true});
   const poll=market.pollFrom(await nodeBridge(t,env));
   const {request_id,...factorArgs}=market.input;
-  const sid=crypto.randomUUID();
-  const author=await restFor(subject,{sid}),viewer=await restFor(subject);
+  const viewer=await restFor(subject);
   const mcp=await clientFor(subject,"research:read research:execute");
   const read=async(name,args)=>{
     const result=await mcp.callTool({name,arguments:args});
@@ -56,20 +55,21 @@ test("Pi reads the published five-day metric, latest request and current grant b
   const script=async items=>assert.equal((await control("responses",items)).status,204);
   const project=await api("/api/workspace/projects",{title:"带条件的因子研究"});
   const chats="/api/workspace/projects/"+project.id+"/conversations";
-  const send=(path,text,device=author)=>api(path+"/messages",{text,request_id:crypto.randomUUID()},device);
+  const send=(path,text,device)=>api(path+"/messages",{text,request_id:crypto.randomUUID()},device);
   const after=(path,test)=>until(async()=>{const h=await api(path);return !h.running && test(h) && h;},"Expected conversation result");
   const strategies=async()=>await env.DB.prepare("SELECT experiment_id FROM experiments WHERE kind='strategy_backtest'").all().then(r=>r.results);
   const follow=()=>script(Array.from({length:6},()=>({followUp:true})));
-  for(const scenario of ["positive","zero","changed","revoked"]){
+  for(const scenario of ["revoked","zero","changed","positive"]){
+    const sid=crypto.randomUUID(),author=await restFor(subject,{sid});
     const chat=chats+"/"+(await api(chats,{title:scenario})).id;
     await script([{tool:"run_experiment",args:factorArgs}]);
-    await send(chat,"先测五日 Rank IC，大于零再回测。");
+    await send(chat,"先测五日 Rank IC，大于零再回测。",author);
     const accepted=await after(chat,h=>h.messages.some(m=>m.kind==="experiment"));
     const id=accepted.messages.find(m=>m.kind==="experiment").experiment_id;
     if(scenario==="changed"){
       await script([{text:"后续只读取指标。"}]);
       await send(chat,"只看指标，取消后续回测。",viewer);
-      await after(chat,h=>h.messages.some(m=>m.text==="后续只读取指标。"));
+      await after(chat,h=>h.messages.at(-1)?.kind==="assistant");
       assert.equal((await read("get_experiment",{id})).state,"queued");
     }
     const baseline=(await strategies()).length;
@@ -86,7 +86,7 @@ test("Pi reads the published five-day metric, latest request and current grant b
       assert.deepEqual(detail.derived_from,{kind:"experiment",experiment_id:id,result_ref:source.result_ref});
       assert.equal(detail.signals.selection,source.signals.subject);
       await poll();
-      await after(chat,h=>h.messages.some(m=>m.text==="已收到策略或取消结果。"));
+      await after(chat,h=>h.messages.some(m=>m.experiment_id===experiment_id && m.state==="succeeded"));
     }else{
       if(scenario==="revoked"){
         await until(async()=>await (await control("decision-ready")).json(),"Expected model to read the metric and origin");
@@ -95,8 +95,14 @@ test("Pi reads the published five-day metric, latest request and current grant b
         assert.equal((await control("revoke-session",{sessionId:sid})).status,204);
         await control("continue-decision");
       }
-      const expected={zero:"五日 Rank IC 没有大于零。",changed:"按最新要求，只看指标。",revoked:"FORBIDDEN"}[scenario];
-      await after(chat,h=>h.messages.some(m=>m.text===expected));
+      const done=await after(chat,h=>{
+        const inputs=h.messages.filter(m=>m.experiment_id===id && m.state==="succeeded");
+        return inputs.length===1 && h.messages.some(m=>m.kind==="assistant" && m.id>inputs[0].id);
+      });
+      assert.ok(!done.messages.some(m=>m.kind==="experiment" && m.experiment_id!==id));
+      const observed=(await (await control("tool-observations")).json()).filter(row=>row.event==="experiment.finished."+id);
+      assert.ok(observed.some(row=>row.tool==="read_result" && row.code===null));
+      if(scenario==="revoked")assert.ok(observed.some(row=>row.tool==="run_experiment" && row.code==="FORBIDDEN"));
     }
     const source=await read("get_experiment",{id});
     assert.equal(source.state,"succeeded");
@@ -115,7 +121,7 @@ test("Pi reads the published five-day metric, latest request and current grant b
   const chat=chats+"/"+(await api(chats,{title:"取消已受理实验"})).id;
   await script([{tool:"cancel_experiment",args:{id:target.experiment_id}},{text:"已提交取消请求。"}]);
   await send(chat,"取消实验 "+target.experiment_id,viewer);
-  const cancelled=await after(chat,h=>h.messages.some(m=>m.kind==="experiment" && m.state==="cancelling"));
+  const cancelled=await after(chat,h=>h.messages.some(m=>m.kind==="experiment" && m.state==="cancelled"));
   assert.equal(cancelled.messages.find(m=>m.kind==="experiment").experiment_id,target.experiment_id);
   assert.equal((await read("get_experiment",{id:target.experiment_id})).state,"cancelled");
   revoke();

@@ -5,7 +5,7 @@ const textOf=m=>typeof m.content==="string"?m.content:m.content.filter(p=>p.type
 const dataOf=m=>{try{return JSON.parse(textOf(m));}catch{return null;}};
 
 // Deterministic provider for the conditional-research acceptance case. All decisions use Pi's model transcript.
-export async function followUpModel(transcript,gate){
+export async function followUpModel(transcript,gate,observe){
   const messages=transcript.messages;
   const index=messages.findLastIndex(m=>m.role==="user" && dataOf(m)?.type==="experiment.finished");
   if(index<0)return fauxAssistantMessage("No completion input");
@@ -15,6 +15,7 @@ export async function followUpModel(transcript,gate){
   const results=messages.slice(index+1).filter(m=>m.role==="toolResult");
   if(!results.length)return tool("read_result",{result_ref:event.result_ref,table:"factor_summary"});
   const last=results.at(-1),data=dataOf(last);
+  observe({event:event.event_id,tool:last.toolName,code:data?.error?.code??null});
   if(last.isError)return fauxAssistantMessage(data?.error?.code??"Tool failed");
   if(last.toolName==="read_result"){
     const row=data.rows.find(({values:v})=>v.metric_id==="mean_daily_rank_ic" && v.horizon_sessions===5);

@@ -42,24 +42,28 @@ export function chatResearch(workspace) {
       }
       const result = await workspace.callResearch(actor,name,
         write ? {...args,request_id:requestId} : args);
-      if (!result.isError && name==="run_experiment") {
-        await api.commit(async tx=>{
-          const origin = await tx.doc(originDoc,requestId,{});
-          if (origin.receipt) return;
-          origin.receipt = result.structuredContent;
-          if (!origin.finished) (await tx.doc(pendingExperiments,api.conversationId)).ids.push(requestId);
-          const receipt = {experiment_id:origin.receipt.experiment_id,state:origin.receipt.state,result_ref:null};
-          await workspace.conversations.recordExperiment(tx,origin.project_id,receipt);
-          await tx.appendEntry(api.conversationId,{kind:"research.receipt",data:{...receipt,request_id:requestId}});
-        },context);
-      }
-      if(!result.isError && name==="cancel_experiment"){
+      if (!result.isError && write) {
+        const receipt=result.structuredContent;
+        const cancelling=name==="cancel_experiment";
+        let card={experiment_id:receipt.experiment_id,state:receipt.state,result_ref:null};
+        if(cancelling){
+          const current=await workspace.callResearch(await activeSessionActor(workspace,session_id),"get_experiment",{id:receipt.experiment_id});
+          if(current.isError)return {isError:true,output:[...result.content,...current.content]};
+          const {state,result_ref}=current.structuredContent;
+          card={...card,state,result_ref};
+          result.content.push({type:"text",text:JSON.stringify({current_experiment:card})});
+        }
         await api.commit(async tx=>{
           const origin=await tx.doc(originDoc,requestId,{});
           if(origin.receipt)return;
-          const {experiment_id,state}=result.structuredContent;
-          origin.receipt={experiment_id,state};
-          await tx.appendEntry(api.conversationId,{kind:"research.control",data:{experiment_id,state,result_ref:null}});
+          origin.receipt=receipt;
+          if(cancelling){
+            await tx.appendEntry(api.conversationId,{kind:"research.control",data:card});
+            return;
+          }
+          if(!origin.finished)(await tx.doc(pendingExperiments,api.conversationId)).ids.push(requestId);
+          await workspace.conversations.recordExperiment(tx,origin.project_id,card);
+          await tx.appendEntry(api.conversationId,{kind:"research.receipt",data:{...card,request_id:requestId}});
         },context);
       }
       // Pi ends a tool round when every slot agrees. Reads alone still need a model answer.

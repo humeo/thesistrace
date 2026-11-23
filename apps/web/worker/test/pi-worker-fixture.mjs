@@ -16,6 +16,7 @@ export class TestWorkspace extends PersonalWorkspace {
   }
   async fetch(request) {
     const path = new URL(request.url).pathname;
+    if(path==="/fixture/tool-observations")return Response.json(this.observations??[]);
     if(path==="/fixture/pause-decision"){
       this.decision=Promise.withResolvers();
       return new Response(null,{status:204});
@@ -38,7 +39,7 @@ export class TestWorkspace extends PersonalWorkspace {
     if (path==="/fixture/responses") {
       await this.ready;
       const steps=await request.json();
-      this.faux.setResponses(steps.map(step=>step.followUp ? transcript=>followUpModel(transcript,this.decision) : step.verifyToolAnswer ? transcript=>{
+      this.faux.setResponses(steps.map(step=>step.followUp ? transcript=>followUpModel(transcript,this.decision,item=>(this.observations??=[]).push(item)) : step.verifyToolAnswer ? transcript=>{
         const result=transcript.messages.filter(m=>m.role==="toolResult" && m.toolName==="ask_user");
         const valid=result.length===1 && result[0].toolCallId===step.callId && result[0].content.some(p=>p.type==="text" && p.text.includes(step.verifyToolAnswer));
         return fauxAssistantMessage(valid?"Received the original tool result":"Missing original tool result");
