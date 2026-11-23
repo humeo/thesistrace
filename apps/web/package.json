@@ -9,7 +9,8 @@
     "typecheck": "tsc -b --pretty false",
     "check:ui-ownership": "node scripts/assert-ui-ownership.mjs && node --test scripts/ui-ownership.test.mjs",
     "test:shell": "vitest run --config vitest.config.ts",
-    "test:browser": "playwright test --config playwright.browser.config.ts"
+    "test:browser": "playwright test --config playwright.browser.config.ts",
+    "prototype:daily": "vite --config vite.daily-prototype.config.ts"
   },
   "dependencies": {
     "@ag-ui/client": "0.0.59",
