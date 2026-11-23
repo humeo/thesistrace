@@ -22,7 +22,7 @@ SOURCE = """from quantgrove import target_weights
 def decide(data, account, state):
     if not account.positions:
         return target_weights({data.candidates[0]: 1.0})
-    if data.session == "2025-09-03":
+    if data.session == "2025-09-04":
         return target_weights({})
     return None
 """
@@ -53,7 +53,7 @@ def test_settled_assets_restart_with_the_previous_close_and_new_risk_basis(tmp_p
 async def _handover(rest, settings, days, tmp_path):
     cat = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
     source = monthly_cash(cat, days)
-    source["run"]["period"]["decision_to"] = days[22]
+    source["run"]["period"]["decision_to"] = days[23]
     source["run"]["initial_state"]["amount"] = "1000.00"
     strategy = source["plan"]["task"]["strategy"]
     strategy["execution"]["cost_model_ref"] = "zero_costs_v1"
@@ -70,7 +70,10 @@ async def _handover(rest, settings, days, tmp_path):
     assert source_detail["state"] == "succeeded", source_detail
     source_ref = source_detail["result_ref"]
     origin = rest.get("/api/results/" + source_ref).json()
+    assert origin["account_snapshot"]["as_of"] == days[23] + "T15:00:00+08:00"
     assert origin["account_snapshot"]["cash"] == "0.00"
+    events = rest.get("/api/evidence/execution_events." + source_ref).json()["rows"]
+    assert any(row["values"]["event_kind"] == "pending_at_cutoff" for row in events)
     assert (
         rest.get(f"/api/results/{source_ref}/tables/terminal_holdings").json()["rows"][0]["values"][
             "sellable_shares"
@@ -108,6 +111,11 @@ async def _handover(rest, settings, days, tmp_path):
             assert manifest == rest.get("/api/results/" + ref).json()
             return ref, manifest
 
+        skipped = deepcopy(target)
+        skipped["request_id"] = "cannot-skip-friday"
+        skipped["run"]["period"] = {"decision_from": days[25], "decision_to": days[25]}
+        await _assert_rejected_run(rest, mcp, skipped)
+        await _check_hold_interval(run_and_read, rest, mcp, source, target, days)
         ref, manifest = await run_and_read(target)
         assert manifest["return_baseline"] == {
             "as_of": days[23] + "T15:00:00+08:00",
@@ -182,18 +190,31 @@ async def _handover(rest, settings, days, tmp_path):
 
         await _account_permissions(rest, settings, target)
         suspended = momentum_market()
+        for day in (23, 24):
+            _suspend_first_stock(suspended, days[day])
+        publish_current_data(settings, market=suspended, previous=cat["data_ref"])
+        suspension_data = rest.get("/api/catalog/entries", params={"ids": "close"}).json()[
+            "data_ref"
+        ]
+        seed = deepcopy(source)
+        seed["request_id"] = "settle-while-suspended"
+        seed["run"]["data_ref"] = suspension_data
+        seed["run"]["period"]["decision_to"] = days[24]
+        _, settled = await run_and_read(seed)
+        assert settled["account_snapshot"]["as_of"] == days[24] + "T15:00:00+08:00"
         corrected = suspended["prices"][22 * 30]
         for field in ("open", "high", "low", "close"):
             corrected[field + "_raw"] = "9.8500"
             corrected[field + "_adj"] = "9.85000000"
-        for day in (23, 24):
-            _suspend_first_stock(suspended, days[day])
-        publish_current_data(settings, market=suspended, previous=cat["data_ref"])
+        publish_current_data(settings, market=suspended, previous=suspension_data)
         revised = rest.get("/api/catalog/entries", params={"ids": "close"}).json()["data_ref"]
         carried = deepcopy(target)
         carried.update(request_id="account-baseline-suspended")
         carried["run"].update(
             data_ref=revised, period={"decision_from": days[25], "decision_to": days[25]},
+            initial_state={
+                "kind": "snapshot", "account_ref": settled["account_snapshot"]["account_ref"],
+            },
         )
         carried_ref, carried_report = await run_and_read(carried)
         # The target corrected the last close from 9.90 to 9.85, then recorded two suspensions.
@@ -217,7 +238,7 @@ async def _handover(rest, settings, days, tmp_path):
         no_close = deepcopy(carried)
         no_close["run"]["data_ref"] = newer["data_ref"]
         no_close["request_id"] = "account-missing-close"
-        await _assert_missing_account_basis(rest, mcp, no_close)
+        await _assert_rejected_run(rest, mcp, no_close)
         with rest.app.state.core_runtime.database.transaction() as tx:
             tx.execute("UPDATE research_runs.runs SET result_provenance='{}'::jsonb WHERE id=%s",
                        (submitted.json()["experiment_id"],))
@@ -229,6 +250,57 @@ async def _handover(rest, settings, days, tmp_path):
         assert refused.is_error
         assert refused.structured_content["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
 
+
+
+async def _check_hold_interval(run_and_read, rest, mcp, source, target, days):
+    hold = deepcopy(source)
+    hold["request_id"] = "hold-friday-and-monday"
+    hold["plan"]["task"]["strategy"]["policy"]["program"]["source"] = (
+        "def decide(data, account, state):\n    return None\n"
+    )
+    hold["run"].update(
+        period={"decision_from": days[24], "decision_to": days[25]},
+        initial_state=target["run"]["initial_state"],
+    )
+    ref, report = await run_and_read(hold)
+    assert report["return_baseline"]["net_asset_value"] == "1100.00"
+    assert report["account_snapshot"]["as_of"] == days[25] + "T15:00:00+08:00"
+    assert report["account_snapshot"]["cash"] == "0.00"
+    fields = ["session", "cash", "net_asset_value", "fees"]
+    daily = await mcp.call_tool(
+        "read_result", {"result_ref": ref, "table": "portfolio_daily_account", "select": fields}
+    )
+    assert daily.structured_content == rest.get(
+        f"/api/results/{ref}/tables/portfolio_daily_account", params={"select": fields}
+    ).json()
+    assert [r["values"] for r in daily.structured_content["rows"]] == [
+        {"session": days[24], "cash": "0.00", "net_asset_value": "1200.00", "fees": "0.00"},
+        {"session": days[25], "cash": "0.00", "net_asset_value": "960.00", "fees": "0.00"},
+    ]
+    events = rest.get("/api/evidence/execution_events." + ref).json()
+    assert events["availability"] == "available" and events["rows"] == []
+    shares = rest.get(
+        f"/api/results/{ref}/tables/terminal_holdings", params={"select": ["shares"]}
+    )
+    assert [r["values"]["shares"] for r in shares.json()["rows"]] == [100]
+
+    next_strategy = deepcopy(target)
+    next_strategy["request_id"] = "take-over-after-hold"
+    next_strategy["run"].update(
+        period={"decision_from": days[26], "decision_to": days[26]},
+        initial_state={"kind": "snapshot",
+                       "account_ref": report["account_snapshot"]["account_ref"]},
+    )
+    ref, result = await run_and_read(next_strategy)
+    assert result["return_baseline"] == {
+        "as_of": days[25] + "T15:00:00+08:00", "net_asset_value": "960.00",
+    }
+    summary = rest.get(f"/api/results/{ref}/tables/portfolio_daily_account",
+                       params={"select": ["session", "daily_return", "net_asset_value"]}).json()
+    assert [r["values"] for r in summary["rows"]] == [
+        {"session": days[26], "daily_return": pytest.approx(950 / 960 - 1),
+         "net_asset_value": "950.00"},
+    ]
 
 
 def _suspend_first_stock(market, session):
@@ -296,14 +368,14 @@ def test_switching_adjustment_units_preserves_the_settled_account(
     initialize_core(settings.database_url)
     try:
         market = momentum_market()
-        settlement_index = 22 if suspended_at_settlement else 21
-        for day, price in [(settlement_index + 1, 11), (settlement_index + 2, 12)]:
+        settlement_index = 23
+        for day, price in [(22, 11), (23, 11), (24, 12)]:
             quote = market["prices"][day * 30]
             for field in ("open", "high", "low", "close"):
                 quote[field + "_raw"] = f"{price:.4f}"
                 quote[field + "_adj"] = f"{price:.8f}"
         if suspended_at_settlement:
-            _suspend_first_stock(market, market["prices"][22 * 30]["session"])
+            _suspend_first_stock(market, market["prices"][settlement_index * 30]["session"])
         days = publish_current_data(settings, market=market)
         with TestClient(create_initialized_test_app(settings)) as rest:
             cat = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
@@ -330,15 +402,16 @@ def test_switching_adjustment_units_preserves_the_settled_account(
             target["request_id"] = "same-assets-different-price-units"
             target["run"].update(
                 period={
-                    "decision_from": days[settlement_index + 2],
-                    "decision_to": days[settlement_index + 2],
+                    "decision_from": days[settlement_index + 1],
+                    "decision_to": days[settlement_index + 1],
                 },
                 initial_state={"kind": "snapshot", "account_ref": account["account_ref"]},
             )
             anyio.run(_check_rebased_account, rest, settings, target, tmp_path)
 
             # B still has the baseline close, but cannot identify the unit of A's final lot.
-            _suspend_first_stock(market, days[21])
+            last_quote = settlement_index - 1 if suspended_at_settlement else settlement_index
+            _suspend_first_stock(market, days[last_quote])
             publish_current_data(settings, market=market, previous=revised["data_ref"])
             third = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
             target["run"]["data_ref"] = third["data_ref"]
@@ -378,10 +451,10 @@ async def _check_rebased_account(rest, settings, target, tmp_path):
 
 async def _check_missing_settlement_basis(rest, settings, target, tmp_path):
     async with _mcp_client(settings, tmp_path / "unverifiable-account.log") as mcp:
-        await _assert_missing_account_basis(rest, mcp, target)
+        await _assert_rejected_run(rest, mcp, target)
 
 
-async def _assert_missing_account_basis(rest, mcp, target):
+async def _assert_rejected_run(rest, mcp, target, field="initial_state/account_ref"):
     def experiment_count():
         with rest.app.state.core_runtime.database.transaction() as tx:
             return tx.execute("SELECT count(*) AS n FROM research_runs.runs").fetchone()["n"]
@@ -394,10 +467,11 @@ async def _assert_missing_account_basis(rest, mcp, target):
         rest.post("/api/research-plans/validate", json=validation).json()
         == preview.structured_content
     )
+    assert preview.structured_content["valid"] is False, preview.structured_content
     issue = preview.structured_content["issues"][0]
     assert (issue["code"], issue["path"]) == (
         "INVALID_PLAN",
-        "/context/run/initial_state/account_ref",
+        f"/context/run/{field}",
     )
     submission = await mcp.call_tool("run_experiment", target)
     refusal = rest.post("/api/experiments", json=target)
@@ -405,9 +479,65 @@ async def _assert_missing_account_basis(rest, mcp, target):
     for error in (submission.structured_content["error"], refusal.json()["error"]):
         assert (error["code"], error["path"]) == (
             "INVALID_PLAN",
-            "/run/initial_state/account_ref",
+            f"/run/{field}",
         )
     assert experiment_count() == count_before
+
+
+@pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
+def test_handover_uses_the_settled_close_and_the_exchange_calendar(tmp_path):
+    from test_forward_refresh import publish_tracking_data
+
+    settings = isolated_core_settings(tmp_path / "data")
+    settings.data_mount.mkdir(parents=True)
+    drop_product_schemas(settings)
+    initialize_core(settings.database_url)
+    try:
+        market = momentum_market()
+        market["first_trades"] = [{
+            "session": "2025-09-02", "instrument_id": "equity:000001.SZ",
+            "first_trade_at": "2025-09-02T09:30:00+08:00",
+        }]
+        days = publish_current_data(settings, market=market)
+        with TestClient(create_initialized_test_app(settings)) as rest:
+            cat = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+
+            def settle(key, cutoff):
+                run = monthly_cash(cat, days)
+                run["request_id"] = key
+                run["run"]["period"].update(decision_to=days[20], observe_through=cutoff)
+                receipt = rest.post("/api/experiments", json=run)
+                assert receipt.status_code == 202, receipt.text
+                assert_worker_succeeded(run_research_worker_once(settings))
+                detail = rest.get("/api/experiments/" + receipt.json()["experiment_id"]).json()
+                report = rest.get("/api/results/" + detail["result_ref"]).json()
+                assert report["account_snapshot"]["as_of"] == cutoff
+                return report["account_snapshot"]["account_ref"]
+
+            monday = settle("monday-close", days[20] + "T15:00:00+08:00")
+            at_open = settle("tuesday-open", days[21] + "T09:30:00+08:00")
+            tuesday = settle("tuesday-close", days[21] + "T15:00:00+08:00")
+            publish_tracking_data(settings, gap=True, previous=cat["data_ref"])
+            revised = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+
+            async def check_calendar():
+                async with _mcp_client(settings, tmp_path / "calendar.log") as mcp:
+                    for catalog, account, start, end, field in [
+                        (cat, at_open, 22, 22, "initial_state/account_ref"),
+                        (revised, tuesday, 23, 23, "initial_state/account_ref"),
+                        (revised, monday, 21, 23, "period"),
+                    ]:
+                        command = monthly_cash(catalog, days)
+                        command["request_id"] = "calendar-" + str(start)
+                        command["run"].update(
+                            initial_state={"kind": "snapshot", "account_ref": account},
+                            period={"decision_from": days[start], "decision_to": days[end]},
+                        )
+                        await _assert_rejected_run(rest, mcp, command, field)
+
+            anyio.run(check_calendar)
+    finally:
+        drop_product_schemas(settings)
 
 
 @pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
@@ -427,6 +557,7 @@ def test_gains_on_settled_assets_can_exceed_the_new_cash_contribution_limit(tmp_
         with TestClient(create_initialized_test_app(settings)) as rest:
             catalog = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
             source = monthly_cash(catalog, days)
+            source["run"]["period"]["decision_to"] = days[22]
             source["run"]["initial_state"]["amount"] = "1000000000.00"
             source["plan"]["task"]["strategy"]["execution"]["cost_model_ref"] = "zero_costs_v1"
             a = rest.post("/api/experiments", json=source)
@@ -483,7 +614,7 @@ def test_handover_stop_loss_and_holding_age_share_the_settlement_clock(tmp_path)
 async def _risk_programs(rest, settings, days, tmp_path):
     cat = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
     source = monthly_cash(cat, days)
-    source["run"]["period"]["decision_to"] = days[22]
+    source["run"]["period"]["decision_to"] = days[23]
     source["run"]["initial_state"]["amount"] = "1000.00"
     strategy = source["plan"]["task"]["strategy"]
     strategy["execution"]["cost_model_ref"] = "zero_costs_v1"

@@ -83,7 +83,7 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 
 | 策略清单字段 | 类型 | 读取含义 |
 |---|---|---|
-| `account_snapshot` | `{account_ref:Id, as_of:Instant, currency:"CNY", cash:MoneyAmount}` | 本版本实际已结算账户的引用、时点和净现金。账户可以是空仓，也可在截止前已成交但当日尚未收盘 |
+| `account_snapshot` | `{account_ref:Id, as_of:Instant, currency:"CNY", cash:MoneyAmount}` | 本版本实际已结算账户的引用、时点和净现金。账户可以是空仓，也可在截止前已成交但当日尚未收盘。用于下一段回测的账户须已在上一交易日收盘结算 |
 | `valuation_basis` | `"session_close"` 或 `"post_open"` | 该报告发布时的账户估值口径，只读。新策略采用收盘。旧开盘后报告保留原口径、数值和指标版本。方案与运行输入均不接受此字段 |
 | `last_valued_at` | `Instant` 或 `null` | 按本报告口径最后完成估值的实际时点。尚无观测时为 `null`。日表最后一行对应该交易日 |
 | `return_baseline` | `{as_of:Instant或null, net_asset_value:MoneyAmount}` | 现金起步时为 `{as_of:null,net_asset_value:本金}`。接手资产时为 B 首日前一交易日收盘及当时现金加持仓市值，首日和累计收益从同一基准算 |
@@ -307,7 +307,7 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 | `Period.decision_from`、`Period.decision_to` | 两个 `Date` | 必填，首末交易日均含端点，首日须早于或等于末日。研究者说“测到六月底”时，最后打分日取当年六月最后一个交易日。预热可读首日之前的数据 |
 | `Period.observe_through?` | `Instant` | 两类任务均可省略，Core 按冻结市场日历取本次 `decision_to` 收盘。因子只接受这个收盘，策略可显式延长，含截止时刻的成交或估值。尾段只执行此前意图并估值。截止恰为末日收盘时，处理先前到期的委托、费用和收盘估值，再保留当天收盘后形成的决策。实验和批次详情的有效区间总含这个字段 |
 | `CashInitialState`（`InitialState` 的现金分支） | `kind:"cash", currency:"CNY", amount:CashAmount` | 三项必填。以现金开始独立记账。例如 `{"kind":"cash","currency":"CNY","amount":"5000.00"}` |
-| `InitialState` 的快照分支 | `kind:"snapshot", account_ref:Id` | 两项必填。给同一研究者已发布、币种相容的已结算账户。快照的实际 `as_of` 最晚为 B 首日前一交易日收盘。按 B 的快照、公司行动及可卖规则被动承接资产到该收盘。B 保留结算现金、持仓和可卖数量，首日按此基准计收益。B 将接手前一收盘的持仓价值作为自己的初始风险成本，接手交易日计持有第 1 天。原有可卖限制按实际资产承接，起算本身没有成交或费用。来源意图、程序记忆与原收益归属于 A |
+| `InitialState` 的快照分支 | `kind:"snapshot", account_ref:Id` | 两项必填。给同一研究者已发布、币种相容的已结算账户。实际 `as_of` 必须等于 B 首个决策日前一交易所交易日收盘。使用 B 的数据快照核实该收盘及持仓计量单位。中间若有交易日需要只持有，先从相邻的收盘账户运行一个持续返回 `None` 的直接策略，再用其期末账户接手。B 保留结算现金、持仓和可卖数量，首日按此基准计收益。B 将接手前一收盘的持仓价值作为自己的初始风险成本，接手交易日计持有第 1 天。原有可卖限制按实际资产承接，起算本身没有成交或费用。来源意图、程序记忆与原收益归属于 A |
 | `Origin` 的历史来源 | `kind:"experiment", experiment_id:Id` | 两项必填，记录来源实验 |
 | `Origin` 的前瞻来源 | `kind:"forward_result", result_ref:Id` | 两项必填，记录前瞻已经发布的确定版本 |
 
@@ -371,7 +371,7 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 | 改日期 `change_dates` | `run.period.decision_to`，可选 `observe_through`。批次用 `scope.period` | `get_experiment.run.period`、预检 `compile_hash`、回执 `replayed`、日表末行和净资产 |
 | 换快照 `change_snapshot` | `run.data_ref`，保持 `signal_ref` 与 `derived_from` | 新实验的 `run.data_ref` 和 `signals`、清单的 `data_ref`、`terminal_holdings`、`portfolio_daily_account` 及原 `result_ref` |
 | 期末待执行 `pending_at_cutoff` | 只改变同一策略的 `observe_through` | 清单 `account_snapshot.as_of/cash`、`last_valued_at`，日表、期末持仓和 `execution_events` 的委托、股数、原因 |
-| 账户接手 `account_handover` | `run.initial_state={kind:"snapshot",account_ref:"AH"}`，用 B 的快照和首日 | `return_baseline`、`terminal_holdings.sellable_shares`、首日 `daily_return` 和 `total_return`。时点超前或基准无可核验估值时，预检与提交分别定位到 `/context/run/initial_state/account_ref` 和 `/run/initial_state/account_ref` |
+| 账户接手 `account_handover` | `run.initial_state={kind:"snapshot",account_ref:"AH"}`，用 B 的快照和首日 | `return_baseline`、`terminal_holdings.sellable_shares`、首日 `daily_return` 和 `total_return`。早于或晚于规定收盘、缺前一交易日或缺可核验估值时，预检与提交分别定位到 `/context/run/initial_state/account_ref` 和 `/run/initial_state/account_ref`。接手后的区间内缺交易日时定位到 `period`。持有期间的日表归本次持有实验，下一段 B 从其期末净资产起算 |
 | 等权换仓 `weights_at_execution` | 同一收盘目标，分别给 `execution.at=next_open / next_close` | A01 一万股隔夜涨价，选 A02 后按两阶段分别买 10,500 / 11,000 股。期末持仓、现金和收盘净资产与交易阶段一致 |
 | 指数基点 `benchmark_close_basis` | 相同现金回测，另测缺指数基点和接手账户 | 清单 `benchmark_baseline` 与 `return_baseline`，日表 `benchmark_close,benchmark_return,benchmark_reason`。现金回测的指数首日收益为 0、次日为 1%，接手算例首日指数 10% |
 | 指标发现与缺失原因 `metric_and_missing_counts` | 按指标名字搜索、展开详情、加 `horizon_sessions=5` 排名，切到结果表 | `detail.metric_key` 与排序字段一致。打分日 6 只预热不足、4 只缺报价。按周期另读标签未成熟 40 只，无需逐股样本 |

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
@@ -594,14 +594,30 @@ def _maturity(calendar, index):
 def _handover(account, holdings, snapshot, run, source_ref, snapshots):
     period = run["period"]
     path = "/context/run/initial_state/account_ref"
-    first = snapshot.research_sessions.index(date.fromisoformat(period["decision_from"]))
-    if first == 0:
-        raise PlanProblem("INVALID_PLAN", path, "Previous trading session is unavailable")
-    base = snapshot.research_sessions[first - 1]
+    first = date.fromisoformat(period["decision_from"])
+    exchange = exchange_sessions()
+    start = bisect_left(exchange, first)
+    if not 0 < start < len(exchange) or exchange[start] != first:
+        raise PlanProblem("INVALID_PLAN", path, f"Cannot verify the trading session before {first}")
+    base = exchange[start - 1]
+    sessions = snapshot.research_sessions
+    if base not in sessions:
+        raise PlanProblem("INVALID_PLAN", path, f"The snapshot lacks the previous session {base}")
     close = datetime.combine(base, time(15), _MARKET)
     settled = datetime.fromisoformat(account["as_of"]).astimezone(_MARKET)
-    if account["currency"] != "CNY" or settled > close:
-        raise PlanProblem("INVALID_PLAN", path, "Account currency or settlement time is unsuitable")
+    if account["currency"] != "CNY" or settled != close:
+        raise PlanProblem(
+            "INVALID_PLAN", path, f"Expected a CNY account settled at {close.isoformat()}"
+        )
+
+    through = datetime.fromisoformat(period["observe_through"]).date()
+    stop = bisect_right(exchange, through)
+    observed = sessions[bisect_left(sessions, first) : bisect_right(sessions, through)]
+    if exchange[stop - 1] != through or tuple(observed) != exchange[start:stop]:
+        raise PlanProblem(
+            "INVALID_PLAN", "/context/run/period",
+            "The account run needs all exchange sessions through its observation cutoff",
+        )
     assets = {row["instrument_id"] for row in holdings}
     prices = snapshot.position_closes(base.isoformat(), assets)
     scale_changes = {}

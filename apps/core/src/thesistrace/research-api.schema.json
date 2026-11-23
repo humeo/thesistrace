@@ -5558,16 +5558,20 @@
       "K1": {"commission_rate": "0.0003", "other_fees": "0.00", "slippage": "0.00"},
       "DH": {
         "source_result": "RA",
-        "account_snapshot": {"account_ref": "AH", "as_of": "2025-09-01T15:00:00+08:00", "currency": "CNY", "cash": "0.00"},
+        "account_snapshot": {"account_ref": "AH", "as_of": "2025-09-04T15:00:00+08:00", "currency": "CNY", "cash": "0.00"},
         "asset": "A01",
         "shares": 100,
         "sellable_shares": 100,
-        "close": {"2025-09-01": "10.00", "2025-09-04": "11.00", "2025-09-05": "12.00"},
+        "close": {"2025-09-04": "11.00", "2025-09-05": "12.00", "2025-09-08": "9.60", "2025-09-09": "9.50"},
         "corporate_actions": [],
-        "source_pending": "A 在 1 日收盘后已决定于次日开盘卖出 A01 的 100 股。A 的报告截止在 1 日收盘。该证券全程正常交易。",
+        "source_pending": "A 在 4 日收盘后已决定于次日开盘卖出 A01 的 100 股。A 的报告截止在 4 日收盘。该证券全程正常交易。",
         "benchmark_closes": {"2025-09-04": 110, "2025-09-05": 121}
       },
+      "AHEarly": {"copy": "AH", "as_of": "2025-09-03T15:00:00+08:00"},
+      "AHBeforeClose": {"copy": "AH", "as_of": "2025-09-04T09:30:00+08:00"},
       "AHLate": {"as_of": "2025-09-05T09:30:00+08:00"},
+      "DHMissingFriday": {"copy": "DH", "missing_session": "2025-09-05"},
+      "DHMissingMonday": {"copy": "DH", "missing_session": "2025-09-08"},
       "DHMissing": {"copy": "DH", "missing_baseline_close": "2025-09-04", "verified_alternate_valuation": false},
       "seeds": {
         "E1/R1/S1": "先运行流程 A，保存因子实验、成功结果和信号引用。",
@@ -5587,6 +5591,7 @@
         "EV2": {"result_ref": "R2", "table": "execution_events", "field": "tables[].evidence_ref"},
         "EVP": {"result_ref": "RP", "table": "execution_events", "field": "tables[].evidence_ref"},
         "EVOpen": {"result_ref": "ROpen", "table": "execution_events", "field": "tables[].evidence_ref"},
+        "EVHold": {"result_ref": "RHold", "table": "execution_events", "field": "tables[].evidence_ref"},
         "EVB": {"result_ref": "RB", "table": "execution_events", "field": "tables[].evidence_ref"},
         "EVDaily": {"result_ref": "RDaily", "table": "execution_events", "field": "tables[].evidence_ref"},
         "EVLegacy": {"result_ref": "RLegacyNav", "table": "execution_events", "field": "tables[].evidence_ref"},
@@ -5758,6 +5763,21 @@
       },
       "DMemberGap": {"copy": "D1", "scope": "U30", "asset": "A01", "missing_membership_on": "2025-09-01"},
       "plans": {
+        "PHold": {
+          "language_version": 1,
+          "catalog_ref": "C1",
+          "task": {
+            "kind": "strategy_backtest",
+            "strategy": {
+              "schedule": {"at": "after_close", "rule": "every_session"},
+              "policy": {
+                "kind": "direct_python", "universe_ref": "U30",
+                "program": {"runtime_ref": "PY1", "source": "def decide(data, account, state):\n    return None\n"}
+              },
+              "execution": {"at": "next_open", "market_rules_ref": "M1", "cost_model_ref": "K0"}
+            }
+          }
+        },
         "PRisk": {
           "language_version": 1,
           "catalog_ref": "C1",
@@ -6987,13 +7007,13 @@
         ]
       },
       "account_handover": {
-        "setup": "同一研究者的已发布 AH 在 9 月 1 日收盘实有现金 0、A01 100 股，全部可卖，收盘价 10 元。来源待执行意图不能转移。DH 无公司行动，9 月 4 日收盘 11 元、9 月 5 日收盘 12 元。B 只运行 9 月 5 日，PD 当天没有调仓。AHLate 的账户时点为 9 月 5 日 09:30。DHMissing 缺少 9 月 4 日可核验的基准收盘价。",
+        "setup": "同一研究者的已发布 AH 在周四 9 月 4 日收盘实有现金 0、A01 100 股，全部可卖，收盘价 11 元。来源待执行意图不能转移。DH 无公司行动，9 月 4 日收盘 11 元、9 月 5 日收盘 12 元。B 只运行 9 月 5 日，PD 当天没有调仓。AHEarly 在 3 日收盘，AHBeforeClose 在 4 日 09:30，AHLate 在 5 日 09:30。另从 AH 运行只持有策略 PHold 至下周一，周二再将账户交给 B。DHMissing 缺少 9 月 4 日可核验的基准收盘价。",
         "steps": [
           {
             "operation": "manifest",
             "arguments": {"result_ref": "RA"},
             "expect": {
-              "account_snapshot": {"account_ref": "AH", "as_of": "2025-09-01T15:00:00+08:00", "currency": "CNY", "cash": "0.00"},
+              "account_snapshot": {"account_ref": "AH", "as_of": "2025-09-04T15:00:00+08:00", "currency": "CNY", "cash": "0.00"},
               "valuation_basis": "session_close"
             }
           },
@@ -7007,8 +7027,8 @@
                     "asset": "A01",
                     "shares": 100,
                     "sellable_shares": 100,
-                    "as_of": "2025-09-01T15:00:00+08:00",
-                    "close_value": "1000.00"
+                    "as_of": "2025-09-04T15:00:00+08:00",
+                    "close_value": "1100.00"
                   }
                 }
               ],
@@ -7192,6 +7212,229 @@
             "expect_error": {"code": "INVALID_PLAN", "path": "/run/initial_state/account_ref"},
             "created_experiments": 0,
             "rest_status": 422
+          },
+          {
+            "operation": "validate",
+            "arguments": {
+              "plan": {"plan_ref": "PD"},
+              "context": {
+                "mode": "historical",
+                "run": {
+                  "data_ref": "DH",
+                  "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-05"},
+                  "initial_state": {"kind": "snapshot", "account_ref": "AHEarly"}
+                }
+              }
+            },
+            "expect": {
+              "valid": false,
+              "issues": [{"code": "INVALID_PLAN", "path": "/context/run/initial_state/account_ref"}]
+            }
+          },
+          {
+            "operation": "submit",
+            "arguments": {
+              "request_id": "handover-early",
+              "plan": {"plan_ref": "PD"},
+              "run": {
+                "data_ref": "DH",
+                "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-05"},
+                "initial_state": {"kind": "snapshot", "account_ref": "AHEarly"}
+              }
+            },
+            "expect_error": {"code": "INVALID_PLAN", "path": "/run/initial_state/account_ref"},
+            "created_experiments": 0,
+            "rest_status": 422
+          },
+          {
+            "operation": "validate",
+            "arguments": {
+              "plan": {"plan_ref": "PD"},
+              "context": {
+                "mode": "historical",
+                "run": {
+                  "data_ref": "DH",
+                  "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-05"},
+                  "initial_state": {"kind": "snapshot", "account_ref": "AHBeforeClose"}
+                }
+              }
+            },
+            "expect": {
+              "valid": false,
+              "issues": [{"code": "INVALID_PLAN", "path": "/context/run/initial_state/account_ref"}]
+            }
+          },
+          {
+            "operation": "submit",
+            "arguments": {
+              "request_id": "handover-previous-open",
+              "plan": {"plan_ref": "PD"},
+              "run": {
+                "data_ref": "DH",
+                "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-05"},
+                "initial_state": {"kind": "snapshot", "account_ref": "AHBeforeClose"}
+              }
+            },
+            "expect_error": {"code": "INVALID_PLAN", "path": "/run/initial_state/account_ref"},
+            "created_experiments": 0,
+            "rest_status": 422
+          },
+          {
+            "operation": "validate",
+            "arguments": {
+              "plan": {"plan_ref": "PD"},
+              "context": {
+                "mode": "historical",
+                "run": {
+                  "data_ref": "DHMissingFriday",
+                  "period": {"decision_from": "2025-09-08", "decision_to": "2025-09-08"},
+                  "initial_state": {"kind": "snapshot", "account_ref": "AH"}
+                }
+              }
+            },
+            "expect": {
+              "valid": false,
+              "issues": [{"code": "INVALID_PLAN", "path": "/context/run/initial_state/account_ref"}]
+            }
+          },
+          {
+            "operation": "submit",
+            "arguments": {
+              "request_id": "missing-previous-session",
+              "plan": {"plan_ref": "PD"},
+              "run": {
+                "data_ref": "DHMissingFriday",
+                "period": {"decision_from": "2025-09-08", "decision_to": "2025-09-08"},
+                "initial_state": {"kind": "snapshot", "account_ref": "AH"}
+              }
+            },
+            "expect_error": {"code": "INVALID_PLAN", "path": "/run/initial_state/account_ref"},
+            "created_experiments": 0,
+            "rest_status": 422
+          },
+          {
+            "operation": "validate",
+            "arguments": {
+              "plan": {"plan_ref": "PHold"},
+              "context": {
+                "mode": "historical",
+                "run": {
+                  "data_ref": "DHMissingMonday",
+                  "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-09"},
+                  "initial_state": {"kind": "snapshot", "account_ref": "AH"}
+                }
+              }
+            },
+            "expect": {"valid": false, "issues": [{"code": "INVALID_PLAN", "path": "/context/run/period"}]}
+          },
+          {
+            "operation": "submit",
+            "arguments": {
+              "request_id": "incomplete-hold",
+              "plan": {"plan_ref": "PHold"},
+              "run": {
+                "data_ref": "DHMissingMonday",
+                "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-09"},
+                "initial_state": {"kind": "snapshot", "account_ref": "AH"}
+              }
+            },
+            "expect_error": {"code": "INVALID_PLAN", "path": "/run/period"},
+            "created_experiments": 0,
+            "rest_status": 422
+          },
+          {
+            "operation": "submit",
+            "arguments": {
+              "request_id": "hold-until-monday",
+              "plan": {"plan_ref": "PHold"},
+              "run": {
+                "data_ref": "DH",
+                "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-08"},
+                "initial_state": {"kind": "snapshot", "account_ref": "AH"}
+              }
+            },
+            "expect": {"experiment_id": "EHold"}
+          },
+          {
+            "operation": "detail",
+            "arguments": {"id": "EHold"},
+            "expect": {"state": "succeeded", "result_ref": "RHold"}
+          },
+          {
+            "operation": "manifest",
+            "arguments": {"result_ref": "RHold"},
+            "expect": {
+              "return_baseline": {"as_of": "2025-09-04T15:00:00+08:00", "net_asset_value": "1100.00"},
+              "account_snapshot": {"account_ref": "AHHold", "as_of": "2025-09-08T15:00:00+08:00", "currency": "CNY", "cash": "0.00"}
+            }
+          },
+          {
+            "operation": "table",
+            "arguments": {
+              "result_ref": "RHold",
+              "table": "portfolio_daily_account",
+              "select": ["session", "net_asset_value", "fees"]
+            },
+            "expect": {
+              "rows": [
+                {"values": {"session": "2025-09-05", "net_asset_value": "1200.00", "fees": "0.00"}},
+                {"values": {"session": "2025-09-08", "net_asset_value": "960.00", "fees": "0.00"}}
+              ],
+              "next_cursor": null
+            }
+          },
+          {
+            "operation": "table",
+            "arguments": {
+              "result_ref": "RHold",
+              "table": "terminal_holdings",
+              "select": ["asset", "shares", "sellable_shares"]
+            },
+            "expect": {"rows": [{"values": {"asset": "A01", "shares": 100, "sellable_shares": 100}}], "next_cursor": null}
+          },
+          {
+            "operation": "evidence",
+            "arguments": {"evidence_ref": "EVHold"},
+            "expect": {"availability": "available", "rows": [], "next_cursor": null}
+          },
+          {
+            "operation": "submit",
+            "arguments": {
+              "request_id": "take-over-tuesday",
+              "plan": {"plan_ref": "PD"},
+              "run": {
+                "data_ref": "DH",
+                "period": {"decision_from": "2025-09-09", "decision_to": "2025-09-09"},
+                "initial_state": {"kind": "snapshot", "account_ref": "AHHold"}
+              }
+            },
+            "expect": {"experiment_id": "EAfterHold"}
+          },
+          {
+            "operation": "detail",
+            "arguments": {"id": "EAfterHold"},
+            "expect": {"state": "succeeded", "result_ref": "RAfterHold"}
+          },
+          {
+            "operation": "manifest",
+            "arguments": {"result_ref": "RAfterHold"},
+            "expect": {"return_baseline": {"as_of": "2025-09-08T15:00:00+08:00", "net_asset_value": "960.00"}}
+          },
+          {
+            "operation": "table",
+            "arguments": {
+              "result_ref": "RAfterHold",
+              "table": "portfolio_daily_account",
+              "select": ["session", "net_asset_value", "daily_return"]
+            },
+            "expect": {
+              "rows": [
+                {
+                  "values": {"session": "2025-09-09", "net_asset_value": "950.00", "daily_return": -0.01041666666666663}
+                }
+              ],
+              "next_cursor": null
+            }
           }
         ]
       },
@@ -12441,7 +12684,7 @@
           "properties": {"kind": {"const": "snapshot"}, "account_ref": {"$ref": "#/$defs/Id"}},
           "additionalProperties": false,
           "required": ["kind", "account_ref"],
-          "description": "同一研究者已发布账户的实有资产。as_of 须不晚于 B 首日前一交易日收盘，按 B 冻结的快照核算该收盘的收益基准。 B 以该收盘时每份继承持仓的市值建立自己的风险成本，首个交易日计持有第 1 天；可卖限制照实承接，无初始化成交或费用。执行权和来源账户的读取权须同时满足。"
+          "description": "同一研究者已发布账户的实有资产。as_of 必须等于 B 首个决策日前一交易所交易日收盘。按 B 的冻结快照核算该收盘的收益基准。中间若只持有，先运行零下单策略并引用其期末账户。B 以该收盘时每份继承持仓的市值建立自己的风险成本，首个交易日计持有第 1 天；可卖限制照实承接，无初始化成交或费用。执行权和来源账户的读取权须同时满足。"
         }
       ]
     },
