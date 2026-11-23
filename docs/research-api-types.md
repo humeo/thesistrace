@@ -300,7 +300,7 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 
 | 类型与字段 | JSON 类型或允许值 | 必填条件与含义 |
 |---|---|---|
-| `RunSpec.data_ref` | `Id` | 必填。选择已发布的历史数据快照，受理时核对可用性 |
+| `RunSpec.data_ref?` | `Id` | 指定时使用该已发布快照。省略时选用符合方案和日期要求的最新已发布快照。受理后实验详情始终返回实际版本，同键重试及故障恢复沿用该版本 |
 | `RunSpec.period` | `Period` | 必填。给出打分或决策的首末交易日，以及适用于该任务的行情截止 |
 | `RunSpec.evidence_level?` | `EvidenceLevel`，`"standard"` 或 `"detailed"` | 仅因子评估可传，省略时生效值为 `standard`。`detailed` 额外采集逐证券最终分数与对应标签，成功发布后固定保留 7×24 小时。策略的历史、批次、前瞻预检及登记均使用固定报告，策略输入拒绝此字段 |
 | `RunSpec.initial_state?` | `InitialState` | 策略必填，因子省略。历史和批次子项按解析后的任务类型判定。新策略跟踪只接受现金分支 `CashInitialState` |

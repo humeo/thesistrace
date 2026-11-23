@@ -13053,7 +13053,7 @@
         "initial_state": {"$ref": "#/$defs/InitialState"}
       },
       "additionalProperties": false,
-      "required": ["data_ref", "period"],
+      "required": ["period"],
       "dependentSchemas": {"initial_state": {"not": {"required": ["evidence_level"]}}}
     },
     "HistoricalContext": {
@@ -13784,7 +13784,7 @@
         },
         "derived_from": {"anyOf": [{"$ref": "#/$defs/Origin"}, {"type": "null"}]},
         "signals": {"$ref": "#/$defs/Signals"},
-        "run": {"$ref": "#/$defs/RunSpec", "properties": {"period": {"$ref": "#/$defs/ResolvedPeriod"}}},
+        "run": {"$ref": "#/$defs/RunSpec", "required":["data_ref"], "properties": {"period": {"$ref": "#/$defs/ResolvedPeriod"}}},
         "progress": {"$ref": "#/$defs/Progress"},
         "evidence_policy": {"$ref": "#/$defs/EvidencePolicy"},
         "error": {"anyOf": [{"$ref": "#/$defs/BusinessError"}, {"type": "null"}]},

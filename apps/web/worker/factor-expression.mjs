@@ -1,5 +1,6 @@
 import { parser } from "@lezer/python";
 import { ResearchError } from "./errors.mjs";
+import { SnapshotCoverageError } from "./data-versions.mjs";
 
 const numeric = new Set(["number", "numeric_series", "common_numeric_series"]);
 const boolean = new Set(["boolean", "boolean_series", "common_boolean_series"]);
@@ -61,7 +62,7 @@ export function signalRequirements(source, manifest) {
     }
     if (node.name === "VariableName") {
       const name = text(node);
-      if (!Object.hasOwn(manifest.fields, name)) reject("Unavailable signal field: " + name);
+      if (!Object.hasOwn(manifest.fields, name)) throw new SnapshotCoverageError("Unavailable signal field: " + name,path);
       families.add(manifest.fields[name]);
       return { type: "numeric_series", lookback: 0 };
     }
@@ -109,7 +110,7 @@ export function signalRequirements(source, manifest) {
       }
     });
     if (op.result === "common_series") {
-      if (!Object.hasOwn(manifest.fields, "close")) reject("Common input needs adjusted close");
+      if (!Object.hasOwn(manifest.fields, "close")) throw new SnapshotCoverageError("Common input needs adjusted close",path);
       if (manifest.common_inputs[name].industry) { industryWarmup = true; families.add("equity.industry_membership"); }
       work += limits.common_work - 1 - args.length;
       return { type: "common_numeric_series", lookback: 1 };

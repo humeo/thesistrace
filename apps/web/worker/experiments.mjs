@@ -5,6 +5,7 @@ import { admitExperiment, experimentDetail, previousReceipt } from "./experiment
 import { signalRequirements } from "./factor-expression.mjs";
 import { bootstrap } from "./reports.mjs";
 import { notifyExperiment } from "./completion-events.mjs";
+import { selectResearchData, SnapshotCoverageError } from "./data-versions.mjs";
 
 function requireScopes(actor, scopes) {
   for (const scope of scopes) {
@@ -62,16 +63,17 @@ function validateFactor(task, run, manifest, definition) {
   const period = run.period;
   const first = manifest.research_sessions.indexOf(period.decision_from);
   const last = manifest.research_sessions.indexOf(period.decision_to);
-  if (first < 0 || last < first) invalid("Expected ordered trading sessions in this data version", "/run/period");
+  if (period.decision_to < period.decision_from) invalid("Decision dates must be ordered","/run/period");
+  if (first < 0 || last < 0) throw new SnapshotCoverageError("Expected trading sessions in this data version","/run/period");
   if (period.observe_through !== period.decision_to + "T15:00:00+08:00") invalid("Factor observation ends at the final decision close", "/run/period/observe_through");
   const { lookback, families, industryWarmup } = signalRequirements(definition.expression, manifest);
-  if (first < lookback) invalid("Insufficient warmup sessions", "/run/period/decision_from");
+  if (first < lookback) throw new SnapshotCoverageError("Insufficient warmup sessions","/run/period/decision_from");
   if (definition.neutralization === "industry") families.add("equity.industry_membership");
   for (const family of families) {
     const from = family === "equity.industry_membership" && !industryWarmup ? first : first - lookback;
     const coverage = manifest.family_coverage[family];
     if (!coverage || coverage.start > manifest.research_sessions[from] || coverage.end < period.decision_to) {
-      invalid("Required data family does not cover the study period: " + family, "/run/data_ref");
+      throw new SnapshotCoverageError("Required data family does not cover the study period: " + family, "/run/data_ref");
     }
   }
   return last - first + 1;
@@ -91,17 +93,10 @@ export async function submitExperiment(env, actor, raw) {
   const task = plan.task;
   const run = command.run;
   if (task.kind !== "factor_evaluation") invalid("A strategy requires portfolio admission", "/plan/task/kind");
-  const version = await env.DB.prepare("SELECT catalog_ref,manifest_key FROM data_versions WHERE data_ref=?").bind(run.data_ref).first();
-  if (!version) throw new ResearchError("DATA_REF_UNAVAILABLE", "Data version is unavailable", "/run/data_ref");
-  if (plan.catalog_ref !== version.catalog_ref) invalid("Unknown catalog for this version", "/plan/catalog_ref");
-  const file = await env.REPORTS.get(version.manifest_key);
-  if (!file) throw new ResearchError("TEMPORARILY_UNAVAILABLE", "Data version manifest is unavailable");
-  const manifest = await file.json();
-  if (manifest.data_ref !== run.data_ref || manifest.catalog_ref !== plan.catalog_ref) {
-    throw new ResearchError("TEMPORARILY_UNAVAILABLE", "Data version manifest does not match its index");
-  }
   const subject = await resolveSignal(env.DB, owner, plan.catalog_ref, task.signal, useScope);
-  const total = validateFactor(task, run, manifest, subject.definition);
+  const {row:version,value:total}=await selectResearchData(env,run.data_ref,plan.catalog_ref,
+    manifest=>validateFactor(task,run,manifest,subject.definition));
+  run.data_ref=version.data_ref;
   task.signal = { signal_ref: subject.signal_ref };
   const resolved = { subject };
   const compileHash = await contentHash({ plan, context: { mode: "historical", run }, resolved_signals: resolved });
