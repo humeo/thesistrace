@@ -32,7 +32,7 @@ flowchart TB
 
 团队发布 Cloudflare 工作区应用和 Contabo 研究执行器。Web 的新建研究、研究记录、每日追踪和数据入口共用产品域名，浏览器用 A2UI / json-render 渲染研究卡片。Core 的 35 项 REST 中有 25 项研究操作，另外 10 项处理数据概览、账户初始化、用量和运营数据操作。18 个研究 MCP 工具与 REST 的共同操作复用资源权限、方案校验和受理规则。第三方 Agent 直接使用 MCP。[工作区对象边界](../adr/0263-scope-chat-workspace-durable-objects-to-researchers.md)
 
-WorkOS 管网页登录和 MCP 的标准 OAuth 授权。Gateway 提供 MCP 受保护资源元数据，验证令牌签名、签发方、有效期和接收方。工具按实际授权范围核对操作，按业务记录核对资源归属。权限不足时返回授权错误。WorkOS 对自动注册客户端的自定义权限使用环境级配置，需要在选定的环境实测同一研究者的两种授权，包括只读客户端能打开报告、提交实验时被拒。[WorkOS MCP 授权](https://workos.com/docs/authkit/mcp) · [客户端可申请的权限](https://workos.com/docs/authkit/connect/token-claims#configure-client-scopes)
+WorkOS 管网页登录和 MCP 的标准 OAuth 授权。Gateway 提供 MCP 受保护资源元数据，验证令牌签名、签发方、有效期和接收方。工具按实际授权范围核对操作，按业务记录核对资源归属。权限不足时返回授权错误。本轮在 WorkOS Staging 手动注册公共 PKCE 客户端，用同一研究者分别验收只读和可执行授权。只读客户端能打开本人报告，提交实验会被拒绝；撤权后，已有游标的下一页同样需要重新授权。自动注册客户端的验收延期。[WorkOS MCP 授权](https://workos.com/docs/authkit/mcp) · [客户端可申请的权限](https://workos.com/docs/authkit/connect/token-claims#configure-client-scopes)
 
 D1 保存研究方案、实验和批次、所用数据版本、任务、可排序的摘要、报告版本和待投递事件。R2 保存版本化行情、正式报告分片，以及跟踪下次继续计算所需的账户和策略状态。Contabo 使用内部服务身份领取任务和回报结果，按固定版本读 R2，SSD 缓存可重新建立。多个实验可以共用同一份行情分区。每位研究者的 Durable Object 在自己的 SQLite 中保存项目、对话和 Pi 工具收据。[R2 的 S3 接口](https://developers.cloudflare.com/r2/api/s3/api/)
 
