@@ -33,15 +33,16 @@ export async function checkDatasetVariant(env,operator,token,originalLease,kind)
     const index=entries.findIndex(e=>e.key.startsWith("data/objects/"));
     assert.notEqual(index,-1);
     entries.splice(index,1);
-  }else if(kind==="different-family" || kind==="large-indicator"){
+  }else if(["different-family","large-indicator","wrong-family-size"].includes(kind)){
     const member=entries.find(e=>e.key===datasetKey("manifests",release.generation_sha256));
     const root=await read(member.key);
-    if(kind==="large-indicator"){
+    if(kind!=="different-family"){
       const family=root.families.find(f=>f.family_id==="equity.financial_indicator");
       const old=entries.find(e=>e.key===datasetKey("manifests",family.manifest_sha256));
       const large=await put(sha=>datasetKey("manifests",sha),await read(old.key),2*1024*1024);
       entries.push(large);
       family.manifest_sha256=large.sha256;
+      if(kind==="large-indicator")family.manifest_byte_count=large.bytes;
     }else root.families[0].manifest_sha256=root.families[1].manifest_sha256;
     const fields=["schema_contract","data_through_session","research_sessions","field_availability","families","financial_research_readiness"];
     root.data_identity=await contentHash(Object.fromEntries(fields.map(key=>[key,root[key]])));

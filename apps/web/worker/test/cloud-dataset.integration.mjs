@@ -145,7 +145,7 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
     assert.equal(response.status,200);
     assert.deepEqual(await response.json(),{data_ref:final.data_ref,outcome:"published"});
   }
-  for(const kind of ["omitted-partition","different-family","incompatible-benchmark","missing-benchmark-price"]) {
+  for(const kind of ["omitted-partition","different-family","incompatible-benchmark","missing-benchmark-price","wrong-family-size"]) {
     await checkDatasetVariant(env,operator,token,published,kind);
   }
   const newCommand={...experiment,request_id:"new-data"};

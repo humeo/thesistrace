@@ -25,7 +25,10 @@ const leaseArgs=c=>[c.req.param("lease"),c.get("node")];
 const keyFor=(prefix,hash)=>prefix+"/sha256/"+hash.slice(0,2)+"/"+hash;
 
 async function hashedJson(bucket,key,hash,maxBytes) {
-  const object=await bucket.get(key);
+  return decodeHashed(await bucket.get(key),hash,maxBytes);
+}
+
+async function decodeHashed(object,hash,maxBytes) {
   if(!object || object.size>maxBytes) throw incomplete();
   const bytes=await object.arrayBuffer();
   const result=await sha256(bytes);
@@ -33,17 +36,18 @@ async function hashedJson(bucket,key,hash,maxBytes) {
   try {return JSON.parse(new TextDecoder().decode(bytes));} catch {throw incomplete();}
 }
 
-export async function verifyFamily(bucket,family) {
+async function verifyFamily(bucket,family) {
   const indicator=family.family_id==="equity.financial_indicator";
   const key=datasetKey("manifests",family.manifest_sha256);
+  const object=await bucket.get(key);
+  if(!object || object.size!==family.manifest_byte_count)throw incomplete();
   if(indicator){
-    const object=await bucket.get(key);
     let header;
     try{header=await streamManifest(object,family.manifest_sha256);}catch{throw incomplete();}
     if(header.family_id!==family.family_id || header.schema_contract!==family.schema_contract ||
       !Number.isInteger(header.partitions) || !Number.isInteger(header.collection_evidence_sha256s))throw incomplete();
   }else{
-    const doc=await hashedJson(bucket,key,family.manifest_sha256,MiB);
+    const doc=await decodeHashed(object,family.manifest_sha256,MiB);
     if(doc.family_id!==family.family_id || doc.schema_contract!==family.schema_contract || doc.version!==1 ||
       !Array.isArray(doc.tables) || doc.tables.length===0 ||
       doc.format!==(doc.family_id==="equity.financial_pit" ? "thesistrace-financial-family-candidate":"thesistrace-dataset-family"))throw incomplete();
