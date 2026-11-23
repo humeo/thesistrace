@@ -3,6 +3,7 @@ import { defineDoc, defineDocFamily, InboxDoc, LiveDoc } from "@earendil-works/p
 import { ResearchError } from "./errors.mjs";
 import { messageSessionTitle } from "@thesistrace/contracts/chat-title";
 import { experimentSurface } from "@thesistrace/contracts/research-a2ui";
+import { pendingExperiments } from "./chat-research.mjs";
 
 const directory = defineDoc({kind:"workspace.projects",version:1,scope:"session",initial:() => ({items:[]})});
 const projectDoc = defineDocFamily({kind:"workspace.project",version:1,scope:"session",family:true,
@@ -74,6 +75,7 @@ export class Conversations {
   }
   async history(projectId,id,before) {
     const chat = await this.find(projectId,id);
+    const pending = before ? null : await this.harness.snapshot(pendingExperiments,chat.id,context);
     const live = await this.harness.snapshot(LiveDoc,chat.id,context);
     // If a reply settles during the read, this page includes it or the client polls again.
     const page = await chat.entries(before ? {maxEntryId:before-1} : {},50,undefined,context);
@@ -82,7 +84,7 @@ export class Conversations {
     const queued = (inbox?.items ?? []).filter(item=>item.mode !== "write")
       .map(item=>item.entry?.kind==="research.finished" ? experimentCard(item.id,item.entry.data) :
         {id:item.id,kind:"user",text:visibleText(item.content)});
-    return {id,messages:rows.filter(Boolean).reverse(),queued,
+    return {id,messages:rows.filter(Boolean).reverse(),queued,awaiting_completion:!!pending?.ids.length,
       before:page.next ? page.items.at(-1).id : null,
       running:!!live?.run,partial:visibleText(live?.generation?.message?.content)};
   }

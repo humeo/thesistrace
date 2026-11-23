@@ -24,17 +24,25 @@ async function desktop(t) {
   return {origin,device};
 }
 
-export async function checkCompletionDesktop(t,session,project,chat,experiment,ref) {
+export async function watchCompletionDesktop(t,session,project,chat,experiment,input) {
   const {origin,device}=await desktop(t);
   const page=await device(session);
   await page.goto(origin+"/workspace?"+new URLSearchParams({project,chat}));
-  await expect(page.getByRole("link",{name:new RegExp(experiment)})).toHaveCount(2);
-  const report=page.getByRole("link",{name:new RegExp(ref)});
-  await expect(report).toBeVisible();
-  if (process.env.THESISTRACE_COMPLETION_EVIDENCE) await page.screenshot({path:process.env.THESISTRACE_COMPLETION_EVIDENCE});
-  await report.click();
-  await expect(page.getByText(ref,{exact:true})).toBeVisible();
-  await expect(page.getByText("0.9973303670745273",{exact:true})).toBeVisible();
+  const cards=page.getByRole("link",{name:new RegExp(experiment)});
+  await expect(cards).toHaveCount(1);
+  await expect(page.getByText(input.plan.task.signal.universe_ref,{exact:true})).toBeVisible();
+  await expect(page.getByText(input.run.data_ref,{exact:true})).toBeVisible();
+  await expect(page.getByText(input.run.period.decision_from+" – "+input.run.period.decision_to,{exact:true})).toBeVisible();
+  await expect(page.getByText(new RegExp(input.plan.task.metrics[0]))).toBeVisible();
+  return async ref=>{
+    await expect(cards).toHaveCount(2,{timeout:10000});
+    const original=page.getByRole("link",{name:new RegExp(ref)}).first();
+    await expect(original).toBeVisible();
+    if (process.env.THESISTRACE_COMPLETION_EVIDENCE) await page.screenshot({path:process.env.THESISTRACE_COMPLETION_EVIDENCE});
+    await original.click();
+    await expect(page.getByText(ref,{exact:true})).toBeVisible();
+    await expect(page.getByText("0.9973303670745273",{exact:true})).toBeVisible();
+  };
 }
 
 export async function checkWorkspaceDesktop(t, firstDevice, secondDevice, resultRef,newerRef) {

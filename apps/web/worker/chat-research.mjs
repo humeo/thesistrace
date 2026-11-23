@@ -1,9 +1,10 @@
-import { defineDocFamily, LiveDoc } from "@earendil-works/pi-durable";
+import { defineDoc, defineDocFamily, LiveDoc } from "@earendil-works/pi-durable";
 import { researchToolDescriptor } from "./research-mcp.mjs";
 import { ResearchError } from "./errors.mjs";
 
 const originDoc = defineDocFamily({kind:"research.request-origin",version:1,scope:"session",family:true,
-  initial:origin=>({...origin,receipt:null})});
+  initial:origin=>({...origin,receipt:null,finished:false})});
+export const pendingExperiments = defineDoc({kind:"research.pending",version:1,scope:"conversation",initial:()=>({ids:[]})});
 
 function modelInput(name) {
   const descriptor = researchToolDescriptor(name);
@@ -41,12 +42,14 @@ export function chatResearch(workspace,env) {
           const origin = await tx.doc(originDoc,requestId,{});
           if (origin.receipt) return;
           origin.receipt = result.structuredContent;
+          if (!origin.finished) (await tx.doc(pendingExperiments,api.conversationId)).ids.push(requestId);
           const receipt = {experiment_id:origin.receipt.experiment_id,state:origin.receipt.state,result_ref:null};
           await workspace.conversations.recordExperiment(tx,origin.project_id,receipt);
           await tx.appendEntry(api.conversationId,{kind:"research.receipt",data:receipt});
         },context);
       }
-      return {output:result.content,isError:result.isError===true};
+      return {output:result.content,isError:result.isError===true,
+        ...(name==="run_experiment" && !result.isError && {control:{terminate:true}})};
     },
   }));
   return {name:"thesistrace-research",tools};
@@ -62,7 +65,12 @@ export async function receiveCompletion(workspace,event,context) {
   await workspace.arm();
   const submission = await conversation.submit({requestId:event.event_id,type:"input",whenBusy:"followUp",
     content:JSON.stringify({type:"experiment.finished",...record}),entry:{kind:"research.finished",data:record}},context);
-  await conversation.commit(tx=>workspace.conversations.recordExperiment(tx,origin.project_id,record),context);
+  await conversation.commit(async tx=>{
+    (await tx.doc(originDoc,event.request_id,{})).finished=true;
+    const pending = await tx.doc(pendingExperiments,conversation.id);
+    pending.ids=pending.ids.filter(id=>id!==event.request_id);
+    await workspace.conversations.recordExperiment(tx,origin.project_id,record);
+  },context);
   workspace.state.waitUntil(conversation.waitForIdle(context));
   return {event_id:event.event_id,submission_id:submission.id};
 }

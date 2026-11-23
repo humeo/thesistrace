@@ -16,7 +16,7 @@ type Project = Named & {conversations:{id:string;title:string|null}[];reports:{e
 type Message = {id:number;kind:"user" | "assistant";text:string;failure?:string} | ({id:number;kind:"report"} & Reference) |
   {id:number;kind:"experiment";surface:Record<string,unknown>};
 type Queued = {id:number;kind:"user";text:string} | Extract<Message,{kind:"experiment"}>;
-type History = {messages:Message[];before:number | null;running:boolean;partial:string;queued:Queued[]};
+type History = {messages:Message[];before:number | null;running:boolean;partial:string;queued:Queued[];awaiting_completion:boolean};
 const projects = "/api/workspace/projects";
 const reportLink = (ref:string) => "/research?" + new URLSearchParams({report:ref});
 function locationFor(project?:string,chat?:string,ref?:string) {
@@ -48,7 +48,10 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
     queryKey:["conversation",url],initialPageParam:null as number | null,
     queryFn:({pageParam,signal}) => request<History>(url + (pageParam ? "?before=" + pageParam : ""),signal),
     getNextPageParam:page => page.before ?? undefined,
-    refetchInterval:query => query.state.data?.pages[0].running ? 600 : false,
+    refetchInterval:query => {
+      const state=query.state.data?.pages[0];
+      return state?.running ? 600 : state?.awaiting_completion ? 2000 : false;
+    },
   });
   const refresh = () => cache.invalidateQueries({queryKey:["conversation",url]});
   const send = useMutation({

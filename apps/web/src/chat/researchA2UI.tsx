@@ -18,7 +18,8 @@ import {
   RESEARCH_A2UI_DEFINITIONS,
 } from "@thesistrace/contracts/research-a2ui";
 
-import { Alert, App, Card, Collapse, Descriptions, Divider, Flex, Spin, Table, Tag, Typography } from "antd";
+import { Alert, App, Card, Collapse, Descriptions, Divider, Flex, Listy, Spin, Table, Tag, Typography } from "antd";
+import {ExperimentSummary,useExperiment} from "../research/ExperimentSummary";
 import { ResearchResourceDetailsContext, ResearchResourceList } from "./ResearchResourceList";
 import { followCoreLink } from "../shell/navigation";
 
@@ -82,10 +83,16 @@ const researchA2UICatalog = createCatalog(
 
 function ExperimentCard({experiment_id,state,result_ref}:z.infer<typeof researchA2UICatalogDefinitions.Experiment.props>) {
   const {t}=useTranslation("projects");
-  return <Card size="small" title={<a href={"/research?"+new URLSearchParams({experiment:experiment_id})}>{t("experiment")} <code>{experiment_id}</code></a>}>
-    <p>{t(state === "queued" ? "queuedState" : state === "failed" ? "failedState" : state)}</p>
-    {result_ref && <a href={"/research?"+new URLSearchParams({report:result_ref})}>{t("openReport")} <code>{result_ref}</code></a>}
-  </Card>;
+  const detail=useExperiment(experiment_id);
+  const ref=result_ref ?? detail.data?.result_ref;
+  return <div role="list"><Listy items={[experiment_id]} rowKey={id=>id} virtual={false} classNames={{item:"chat-research-list-row"}}
+    itemRender={id=><div role="listitem" className="space-y-2">
+      <a href={"/research?"+new URLSearchParams({experiment:id})}>{t("experiment")} <code>{id}</code></a>
+      <p>{t(`experimentState.${detail.data?.state ?? state}`)}</p>
+      {detail.data && <ExperimentSummary data={detail.data} />}
+      {detail.isError && <p role="alert">{t("recordError")}</p>}
+      {ref && <a href={"/research?"+new URLSearchParams({report:ref})}>{t("openReport")} <code>{ref}</code></a>}
+    </div>} /></div>;
 }
 
 function AlphaProposalSurface({ props }: { props: z.infer<typeof researchA2UICatalogDefinitions.AlphaProposal.props> }) {

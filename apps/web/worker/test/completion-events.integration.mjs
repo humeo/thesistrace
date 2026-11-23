@@ -42,17 +42,21 @@ test("a Pi research tool returns its receipt immediately and admits each termina
     assert.fail("Conversation did not advance: "+JSON.stringify(history).slice(-2000));
   }
   const count=()=>env.DB.prepare("SELECT count(*) AS n FROM experiments").first("n");
+  const control=path=>runtime.fetch("https://fixture.invalid/fixture/"+path,{headers:{"x-fixture-object":account.researcher_id}});
   const receipts=h=>h.messages.filter(m=>m.kind==="experiment" && m.state==="queued");
   await scripts([{text:"按日对股票排序后检验与后续收益的相关性。"}]);
   await send("解释一下因子研究方法");
   await after(h=>!h.running && h.messages.some(m=>m.kind==="assistant"));
   assert.equal(await count(),0);
   async function experiment() {
-    const before=await count();
-    await scripts([{tool:"run_experiment",args},{text:"已受理。"}]);
+    const before=receipts(await api(browser,origin)).length;
+    const total=await count();
+    const calls=await (await control("model-count")).json();
+    await scripts([{tool:"run_experiment",args}]);
     await send("请运行这次动量评估。");
     const history=await after(h=>!h.running && receipts(h).length===before+1);
-    assert.equal(await count(),before+1);
+    assert.equal(await count(),total+1);
+    assert.equal(await (await control("model-count")).json(),calls+1);
     const row=receipts(history).at(-1);
     assert.ok(row.surface.a2ui_operations.length);
     return row.experiment_id;
@@ -67,10 +71,12 @@ test("a Pi research tool returns its receipt immediately and admits each termina
   assert.equal(claim.experiment_id,id);
   await scripts([{text:"它衡量因子排序与后续收益排序之间的关系。"}]);
   await send("Rank IC 是什么？");
-  await after(h=>!h.running && h.messages.filter(m=>m.kind==="assistant").length===3);
+  await after(h=>!h.running && h.messages.filter(m=>m.kind==="assistant").length===2);
   assert.equal((await api(rest,"/api/experiments/"+id)).state,"running");
   const fixture=await loadMomentumReport();
   const resultRef="result_"+claim.lease_id;
+  const watch=process.env.THESISTRACE_TEST_DESKTOP==="1" ?
+    await (await import("./workspace-desktop.mjs")).watchCompletionDesktop(t,browser,project.id,origin.split("/").at(-1),id,input) : null;
   Object.assign(fixture.manifest,{result_ref:resultRef,owner:{kind:"experiment",experiment_id:id},
     plan_ref:claim.frozen.plan_ref,data_ref:claim.frozen.run.data_ref});
   const files={},table_files={};
@@ -109,10 +115,7 @@ test("a Pi research tool returns its receipt immediately and admits each termina
   assert.deepEqual(success.messages.filter(m=>m.state==="succeeded").map(m=>m.result_ref),[resultRef]);
   assert.equal((await api(browser,elsewhere)).messages.length,0);
   await api(browser,elsewhere+"/reports",{result_ref:resultRef});
-  if(process.env.THESISTRACE_TEST_DESKTOP==="1") {
-    const {checkCompletionDesktop}=await import("./workspace-desktop.mjs");
-    await checkCompletionDesktop(t,browser,project.id,origin.split("/").at(-1),id,resultRef);
-  }
+  if(watch) await watch(resultRef);
   assert.equal((await outsider(origin)).status,404);
   const client=await clientFor(subject,"research:read research:execute research:cancel");
   const call=async(name,args)=>(await client.callTool({name,arguments:args})).structuredContent;
@@ -134,9 +137,8 @@ test("a Pi research tool returns its receipt immediately and admits each termina
   await call("cancel_experiment",{id:external.experiment_id,request_id:crypto.randomUUID()});
   assert.equal(await env.DB.prepare("SELECT COUNT(*) n FROM research_events").first("n"),3);
   assert.equal((await rest("/api/workspace/events",{method:"POST",body:"{}"})).status,404);
-  const control=path=>runtime.fetch("https://fixture.invalid/fixture/"+path,{headers:{"x-fixture-object":account.researcher_id}});
   await control("hold-receipt");
-  await scripts([{tool:"run_experiment",args},{error:true}]);
+  await scripts([{tool:"run_experiment",args},{text:"收到完成事件。"}]);
   await send("再评估一次");
   const deadline=Date.now()+12_000;
   let early;
@@ -150,10 +152,18 @@ test("a Pi research tool returns its receipt immediately and admits each termina
   assert.ok(!waiting.messages.some(m=>m.experiment_id===early));
   assert.equal(waiting.queued.length,1);
   await control("release-receipt");
-  const paused=await after(h=>!h.running && h.queued.some(item=>item.experiment_id===early));
+  await after(h=>!h.running && h.messages.filter(m=>m.experiment_id===early).length===2);
+  const interrupted=await experiment();
+  await control("hold-failure");
+  await scripts([{gatedError:true}]);
+  await send("问一个独立的问题");
+  await after(h=>h.running);
+  await api(browser,"/api/experiments/"+interrupted+"/cancel",{request_id:crypto.randomUUID()});
+  await control("release");
+  const paused=await after(h=>!h.running && h.queued.some(item=>item.experiment_id===interrupted));
   assert.ok(paused.queued[0].surface.a2ui_operations.length);
   await scripts([{text:"已看到先前排队的取消通知。"}]);
   await send("继续讨论");
-  await after(h=>!h.running && h.messages.filter(m=>m.experiment_id===early).length===2);
+  await after(h=>!h.running && h.messages.filter(m=>m.experiment_id===interrupted).length===2);
   assert.ok(!(await api(browser,elsewhere)).messages.some(m=>m.kind==="experiment"));
 });

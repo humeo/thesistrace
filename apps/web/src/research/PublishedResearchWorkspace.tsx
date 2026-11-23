@@ -9,17 +9,19 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
 import { request, RequestFailure } from "./workspace-request";
 import { useTranslation } from "../i18n";
 import ProjectConversations from "./ProjectConversations";
+import {ExperimentSummary,useExperiment} from "./ExperimentSummary";
 
 function Failed({ error, retry }: { error: Error; retry: () => void }) {
+  const {t}=useTranslation("projects");
   if (error instanceof RequestFailure && error.status === 401) {
     const params = new URLSearchParams(window.location.search);
     if (window.location.pathname === "/workspace") params.set("page","workspace");
-    return <a href={"/auth/login" + (params.size ? "?" + params : "")}>登录研究工作区</a>;
+    return <a href={"/auth/login" + (params.size ? "?" + params : "")}>{t("login")}</a>;
   }
   if (error instanceof RequestFailure && [403, 404].includes(error.status)) {
-    return <p role="status">无法访问这份研究记录。</p>;
+    return <p role="status">{t("inaccessible")}</p>;
   }
-  return <Alert variant="destructive"><AlertDescription>暂时无法读取研究记录。 <Button variant="outline" onClick={retry}>重试</Button></AlertDescription></Alert>;
+  return <Alert variant="destructive"><AlertDescription>{t("recordError")} <Button variant="outline" onClick={retry}>{t("retry")}</Button></AlertDescription></Alert>;
 }
 
 type Manifest = {
@@ -77,15 +79,12 @@ type Experiment = { experiment_id: string; name: string; result_ref: string | nu
 
 function ExperimentDetails({id}:{id:string}) {
   const {t}=useTranslation("projects");
-  const detail=useQuery({queryKey:["experiment",id],queryFn:({signal})=>request<Experiment & {
-    state:"queued"|"running"|"cancelling"|"succeeded"|"cancelled"|"failed"
-  }>("/api/experiments/"+encodeURIComponent(id),signal),refetchInterval:query=>
-    ["queued","running","cancelling"].includes(query.state.data?.state ?? "") ? 2000 : false});
+  const detail=useExperiment(id);
   if (detail.isPending) return <p role="status">{t("loading")}</p>;
   if (detail.isError) return <Failed error={detail.error} retry={()=>void detail.refetch()} />;
   const data=detail.data;
   return <section className="space-y-3"><h1>{data.name}</h1><code>{data.experiment_id}</code>
-    <p role="status">{t(data.state==="queued"?"queuedState":data.state==="failed"?"failedState":data.state)}</p>
+    <p role="status">{t(`experimentState.${data.state}`)}</p><ExperimentSummary data={data}/>
     {data.result_ref && <a href={"/research?"+new URLSearchParams({report:data.result_ref})}>{t("openReport")} {data.result_ref}</a>}</section>;
 }
 

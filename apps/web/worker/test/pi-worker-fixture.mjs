@@ -11,11 +11,13 @@ export class TestWorkspace extends PersonalWorkspace {
   }
   async fetch(request) {
     const path = new URL(request.url).pathname;
+    if (path==="/fixture/model-count") return Response.json(this.faux.state.callCount);
     if (path==="/fixture/responses") {
       await this.ready;
       const steps=await request.json();
       this.faux.setResponses(steps.map(step=>step.tool ?
         fauxAssistantMessage([fauxToolCall(step.tool,step.args)],{stopReason:"toolUse"}) :
+        step.gatedError ? async ()=>{await this.hold.promise; return fauxAssistantMessage("",{stopReason:"error",errorMessage:"Fixture provider declined"});} :
         step.error ? fauxAssistantMessage("",{stopReason:"error",errorMessage:"Fixture provider declined"}) : fauxAssistantMessage(step.text)));
       return new Response(null,{status:204});
     }
