@@ -15,6 +15,8 @@ from thesistrace.entrypoints.cloud_node import LeaseLost, active_lease, node_cli
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_kernel.factor import FactorDataError
 from thesistrace.research_run.cloud_factor import calculate_factor, stage_factor
+from thesistrace.research_run.cloud_portfolio import run_portfolio
+from thesistrace.research_run.execution import ResearchExecutionError
 
 
 def run_claim(gateway: httpx.Client, s3, bucket: str, cache: Path) -> bool:
@@ -45,17 +47,33 @@ def run_claim(gateway: httpx.Client, s3, bucket: str, cache: Path) -> bool:
             return {"bytes": size, "etag": result["ETag"].strip('"')}
 
         try:
-            obj = s3.get_object(Bucket=bucket, Key=claim["frozen"]["data_manifest_key"])
-            with obj["Body"] as stream:
-                dataset = json.load(stream)
+
+            def read(key, etag=None):
+                check()
+                obj = s3.get_object(Bucket=bucket, Key=key, **({"IfMatch": etag} if etag else {}))
+                if etag and obj["ETag"].strip('"') != etag:
+                    raise ValueError("Source account file differs from its publication")
+                with obj["Body"] as stream:
+                    return stream.read()
+
+            dataset = json.loads(read(claim["frozen"]["data_manifest_key"]))
             store = R2GenerationStore(cache, download)
-            result = calculate_factor(store, dataset, claim["frozen"], check)
-            stage_factor(claim, result, datetime.now(UTC), write)
+            if claim["frozen"]["plan"]["task"]["kind"] == "strategy_backtest":
+                run_portfolio(claim, store, dataset, read, write, check)
+            else:
+                result = calculate_factor(store, dataset, claim["frozen"], check)
+                stage_factor(claim, result, datetime.now(UTC), write)
             check()
             gateway.post(base + "/publish").raise_for_status()
-        except (ValueError, ArithmeticError, GenerationStoreError, FactorDataError):
+        except (
+            ValueError,
+            ArithmeticError,
+            ResearchExecutionError,
+            GenerationStoreError,
+            FactorDataError,
+        ):
             check()
-            logging.exception("Factor calculation failed for %s", claim["experiment_id"])
+            logging.exception("Research calculation failed for %s", claim["experiment_id"])
             gateway.post(base + "/fail").raise_for_status()
     return True
 

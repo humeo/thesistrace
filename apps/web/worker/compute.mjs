@@ -50,10 +50,15 @@ async function publish(c) {
   const key = prefix + "manifest.json";
   const file = await c.env.REPORTS.get(key);
   if (!file) throw missingFile();
-  const { manifest, table_files, files } = await file.json();
+  const { manifest, table_files, files, account_file } = await file.json();
   if (!manifest || !table_files || !files || manifest.view !== "manifest" || manifest.result_ref !== ref ||
       manifest.owner?.kind !== "experiment" || manifest.owner.experiment_id !== id || manifest.plan_ref !== row.plan_ref ||
       manifest.data_ref !== row.data_ref || manifest.kind !== row.kind || !validateResponse("read_result",manifest)) throw missingFile();
+  if(row.kind==="strategy_backtest"){
+    if(account_file?.key!==prefix+"account.json" || manifest.account_snapshot?.account_ref!=="account."+ref)throw missingFile();
+    const stored=await c.env.REPORTS.head(account_file.key);
+    if(!stored || stored.etag!==account_file.etag || stored.size!==account_file.bytes)throw missingFile();
+  }
   for (const table of manifest.tables) {
     if(table.kind==="evidence" && (table.evidence_ref!==table.name+"."+ref || !["not_recorded","available"].includes(table.availability)))
       throw missingFile();

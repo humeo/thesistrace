@@ -28,6 +28,7 @@ export function normalizeResearch(plan,run) {
     plan.task.metrics.sort();
     plan.task.label.holding_sessions.sort((a, b) => a - b);
   }
+  if(plan.task?.kind==="strategy_backtest")plan.task.strategy.execution.unfilled??="cancel_remainder";
 }
 
 export async function experimentIntent(raw) {

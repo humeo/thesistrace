@@ -4,6 +4,14 @@ export class SnapshotCoverageError extends ResearchError {
   constructor(message,path,field=null) { super("INVALID_PLAN",message,path); this.field=field; }
 }
 
+export async function readLanguageCatalog(env,catalogRef){
+  const file=await env.REPORTS.get("data/catalogs/"+catalogRef+".json");
+  const catalog=file && await file.json();
+  if(catalog?.catalog_ref!==catalogRef || !Array.isArray(catalog.entries))
+    throw new ResearchError("TEMPORARILY_UNAVAILABLE","Published field catalog is unavailable");
+  return catalog;
+}
+
 export async function readPublishedData(env,row) {
   const object=await env.REPORTS.get(row.manifest_key);
   if (!object) throw new ResearchError("TEMPORARILY_UNAVAILABLE","Published data manifest is unavailable");

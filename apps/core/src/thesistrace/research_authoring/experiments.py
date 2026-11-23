@@ -183,6 +183,53 @@ def _refuse_admission(outcome: ResearchRunAdmissionRejectedOutcome):
     raise ResearchOperationError("INVALID_PLAN", reason.message, path=issue.path, issues=[issue])
 
 
+def strategy_command(
+    frozen, common, observed, portfolio, benchmark_closes, program_input, scope_universe=None
+):
+    task, run = frozen.definition["task"], frozen.run
+    strategy = task["strategy"]
+    initial = run["initial_state"]
+    config = {**strategy, "period": run["period"]}
+    config.update(month_starts=observed["month_starts"], settled_at=observed["settled_at"])
+    if observed.get("dynamic_cutoff"):
+        config["dynamic_cutoff"] = config["settled_at"] = observed["dynamic_cutoff"]
+    common["end_date"] = observed["end"]
+    if portfolio is not None:
+        config["starting_portfolio"] = portfolio
+    if benchmark_closes is not None:
+        config["benchmark_levels"] = benchmark_closes(
+            portfolio["as_of"][:10] if portfolio else common["start_date"],
+            common["end_date"],
+        )
+    initial_nav = portfolio["net_asset_value"] if portfolio else initial["amount"]
+    cost_ref = strategy["execution"]["cost_model_ref"]
+    costs = frozen.resolved_rules.get(cost_ref) or cost_models()[cost_ref]
+    simulation = dict(initial_cash_cny=initial_nav, **common, costs=costs)
+    if program_input is not None:
+        command_type = (DirectStrategyAdmissionCommand
+                        if strategy["policy"]["kind"] == "direct_python"
+                        else StrategyBacktestAdmissionCommand)
+        terms = {**config, "policy": {"kind": strategy["policy"]["kind"]}}
+        frozen = frozen.model_copy(update={"program_terms": terms})
+        inputs = program_input
+    else:
+        selection = frozen.resolved_signals.get("selection")
+        signal_input = {"universe": scope_universe or "top3000"}
+        if selection is not None:
+            signal = selection["definition"]
+            signal_input = {
+                "formula": signal["expression"], "neutralization": signal["neutralization"],
+                "universe": signal["universe_ref"],
+            }
+        command_type = PolicyStrategyAdmissionCommand
+        inputs = {"strategy_mode": "policy", "config": config, **signal_input}
+    executable = command_type.model_validate(
+        {"research_kind": "strategy_backtest", **inputs, **simulation},
+        context={"settled_assets": portfolio is not None},
+    )
+    return executable, frozen
+
+
 class ResearchExperiments:
     def __init__(
         self, runs: ResearchRunService, plans: ResearchPlans,
@@ -367,47 +414,9 @@ class ResearchExperiments:
                 universe=signal["universe_ref"], neutralization=signal["neutralization"], **common,
             )
         else:
-            strategy = task["strategy"]
-            initial = run["initial_state"]
-            config = {**strategy, "period": run["period"]}
-            observed = compilation.observation
-            config.update(month_starts=observed["month_starts"], settled_at=observed["settled_at"])
-            if observed.get("dynamic_cutoff"):
-                config["dynamic_cutoff"] = config["settled_at"] = observed["dynamic_cutoff"]
-            common["end_date"] = observed["end"]
-            portfolio = compilation.starting_portfolio
-            if portfolio is not None:
-                config["starting_portfolio"] = portfolio
-            if compilation.snapshot.benchmark_closes is not None:
-                config["benchmark_levels"] = compilation.snapshot.benchmark_closes(
-                    portfolio["as_of"][:10] if portfolio else common["start_date"],
-                    common["end_date"],
-                )
-            initial_nav = portfolio["net_asset_value"] if portfolio else initial["amount"]
-            cost_ref = strategy["execution"]["cost_model_ref"]
-            costs = frozen.resolved_rules.get(cost_ref) or cost_models()[cost_ref]
-            simulation = dict(initial_cash_cny=initial_nav, **common, costs=costs)
-            if compilation.program_input is not None:
-                command_type = (DirectStrategyAdmissionCommand
-                                if strategy["policy"]["kind"] == "direct_python"
-                                else StrategyBacktestAdmissionCommand)
-                terms = {**config, "policy": {"kind": strategy["policy"]["kind"]}}
-                frozen = frozen.model_copy(update={"program_terms": terms})
-                inputs = compilation.program_input
-            else:
-                selection = frozen.resolved_signals.get("selection")
-                signal_input = {"universe": scope_universe or "top3000"}
-                if selection is not None:
-                    signal = selection["definition"]
-                    signal_input = {
-                        "formula": signal["expression"], "neutralization": signal["neutralization"],
-                        "universe": signal["universe_ref"],
-                    }
-                command_type = PolicyStrategyAdmissionCommand
-                inputs = {"strategy_mode": "policy", "config": config, **signal_input}
-            executable = command_type.model_validate(
-                {"research_kind": "strategy_backtest", **inputs, **simulation},
-                context={"settled_assets": portfolio is not None},
+            executable, frozen = strategy_command(
+                frozen, common, compilation.observation, compilation.starting_portfolio,
+                compilation.snapshot.benchmark_closes, compilation.program_input, scope_universe,
             )
 
         if command.derived_from:

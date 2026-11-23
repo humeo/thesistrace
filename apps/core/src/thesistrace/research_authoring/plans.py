@@ -475,15 +475,15 @@ class ResearchPlans:
                         actor, initial["account_ref"]
                     )
                     with localcontext(ACCOUNTING_CONTEXT):
-                        starting_portfolio = _handover(
+                        starting_portfolio = handover_portfolio(
                             account,
                             holdings,
                             snapshot,
                             run,
                             source_ref,
-                            self._snapshots,
+                            lambda: self._snapshots.resolve(source_ref),
                         )
-                observation = _strategy_observation(snapshot, task["strategy"], run["period"])
+                observation = strategy_observation(snapshot, task["strategy"], run["period"])
         fingerprint = sha256(
             canonical_json_bytes(
                 {
@@ -579,7 +579,7 @@ def _maturity(calendar, index):
     return exchange[offset]
 
 
-def _handover(account, holdings, snapshot, run, source_ref, snapshots):
+def handover_portfolio(account, holdings, snapshot, run, source_ref, resolve_source):
     period = run["period"]
     path = "/context/run/initial_state/account_ref"
     first = date.fromisoformat(period["decision_from"])
@@ -608,7 +608,7 @@ def _handover(account, holdings, snapshot, run, source_ref, snapshots):
     prices = snapshot.position_closes(base.isoformat(), assets)
     scale_changes = {}
     if assets and source_ref != run["data_ref"]:
-        source = snapshots.resolve(source_ref)
+        source = resolve_source()
         if source is None:
             raise PlanProblem("INVALID_PLAN", path, "The source account price basis is unavailable")
         try:
@@ -712,7 +712,7 @@ def _is_month_start(session, calendar, index):
     return previous is None or (previous.year, previous.month) != (session.year, session.month)
 
 
-def _strategy_observation(snapshot, strategy, period):
+def strategy_observation(snapshot, strategy, period):
     cutoff = datetime.fromisoformat(period["observe_through"]).astimezone(_MARKET)
     calendar = snapshot.research_sessions
     start = date.fromisoformat(period["decision_from"])

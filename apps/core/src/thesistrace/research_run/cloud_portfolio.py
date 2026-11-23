@@ -1,0 +1,219 @@
+"""Execute an admitted portfolio against its immutable R2 generation and publish its account."""
+
+import json
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from datetime import UTC, date, datetime
+from decimal import Decimal, localcontext
+from hashlib import sha256
+
+from thesistrace.alpha_language import alpha_language
+from thesistrace.benchmark.snapshot import decode_snapshot
+from thesistrace.data.admission import snapshot_from_generation
+from thesistrace.data.exchange_calendar import exchange_sessions
+from thesistrace.research_authoring.experiments import strategy_command
+from thesistrace.research_authoring.plans import handover_portfolio, strategy_observation
+from thesistrace.research_authoring.programs import compile_program_policy
+from thesistrace.research_kernel.numeric import ACCOUNTING_CONTEXT
+from thesistrace.research_run.cloud_table import stage_table
+from thesistrace.research_run.execution import calculate_generation_chunks
+from thesistrace.research_run.models import FrozenResearchPlan
+from thesistrace.research_run.reporting import portfolio_report
+from thesistrace.research_run.reports import (
+    execution_event_rows,
+    portfolio_daily_rows,
+    terminal_holdings_rows,
+)
+from thesistrace.research_run.service import (
+    DEFAULT_RESEARCH_EXECUTION_MEMORY_BYTES,
+    _admitted_input,
+)
+
+
+def run_portfolio(claim, store, dataset, read, write, check):
+    data = claim["frozen"]
+    generation = dataset["generation_sha256"]
+    if (
+        data["run"]["data_ref"] != dataset["data_ref"]
+        or data["plan"]["catalog_ref"] != dataset["catalog_ref"]
+    ):
+        raise ValueError("Portfolio and data manifest differ")
+    frozen = FrozenResearchPlan(
+        plan_ref=data["plan_ref"],
+        definition=data["plan"],
+        run=data["run"],
+        resolved_signals=data["resolved_signals"],
+        compile_hash=data["compile_hash"],
+        evidence_policy=data["evidence_policy"],
+        derived_from=data.get("derived_from"),
+    )
+    levels = {}
+    if digest := dataset.get("benchmark_sha256"):
+        content = read(f"data/benchmarks/{digest}.json")
+        if sha256(content).hexdigest() != digest:
+            raise ValueError("Benchmark does not match the frozen generation")
+        levels = {
+            item.session: item.close_level
+            for item in decode_snapshot(content).levels
+            if item.close_level is not None
+        }
+
+    def closes(start, end):
+        return {day: level for day, level in levels.items() if start <= day <= end}
+
+    snapshot = snapshot_from_generation(
+        store, store.open_admission(generation), dataset["data_ref"], closes
+    )
+    run = frozen.run
+    strategy = frozen.definition["task"]["strategy"]
+    portfolio = None
+    if source := data.get("source_account"):
+        original = json.loads(read(source["key"], source["etag"]))
+        if (
+            original["account"]["as_of"] != source["as_of"]
+            or original["account"]["account_ref"] != source["account_ref"]
+            or original["data_ref"] != source["data_ref"]
+        ):
+            raise ValueError("Source settled account differs from its receipt")
+
+        def original_snapshot():
+            return snapshot_from_generation(
+                store, store.open_admission(original["generation_sha256"]), source["data_ref"], None
+            )
+
+        with localcontext(ACCOUNTING_CONTEXT):
+            portfolio = handover_portfolio(
+                original["account"],
+                original["positions"],
+                snapshot,
+                run,
+                source["data_ref"],
+                original_snapshot,
+            )
+    program = compile_program_policy(strategy["policy"], frozen.resolved_signals)
+    observation = strategy_observation(snapshot, strategy, run["period"])
+    common = {
+        "request_id": claim["experiment_id"],
+        "folder_id": "folder_default",
+        "name": None,
+        "hypothesis": None,
+        "start_date": run["period"]["decision_from"],
+        "end_date": observation["end"],
+    }
+    command, frozen = strategy_command(frozen, common, observation, portfolio, closes, program)
+    compiled = alpha_language.compile(command.formula) if command.has_alpha else None
+    immutable = _admitted_input(
+        command,
+        compiled,
+        snapshot,
+        research_plan=frozen,
+        execution_memory_bytes=DEFAULT_RESEARCH_EXECUTION_MEMORY_BYTES,
+    )
+
+    def cancelled():
+        check()
+        return False
+
+    daily = []
+    events = defaultdict(list)
+    for message in calculate_generation_chunks(
+        store, generation, immutable, cancel_requested=cancelled
+    ):
+        chunk = message["chunk"]
+        daily.extend(chunk["strategy_daily_observations"])
+        for section in (
+            "strategy_fills",
+            "strategy_orders",
+            "strategy_targets",
+            "strategy_execution_constraints",
+        ):
+            events[section].extend(chunk["strategy_events"].get(section, ()))
+        final = chunk["final_values"]
+    if not final or not daily:
+        raise ValueError("Strategy did not produce a closing account")
+    terms = immutable.execution_terms
+    sessions = [row["session"] for row in daily]
+    priced = daily[:-1] if terms.get("settled_at") else daily
+    peak = Decimal(command.initial_cash_cny)
+    drawdown = Decimal(0)
+    for row in priced:
+        closing = Decimal(row["net_nav"]).quantize(Decimal("0.01"))
+        peak = max(peak, closing)
+        drawdown = max(drawdown, 1 - closing / peak)
+
+    def locked(session):
+        result = Counter()
+        for fill in events["strategy_fills"]:
+            if fill["side"] == "buy" and fill["session"] == session:
+                result[fill["instrument_id"]] += fill["quantity"]
+        return dict(result)
+
+    report = portfolio_report(frozen, final, sessions, locked, terms, closing, drawdown).value
+    ref = "result_" + claim["lease_id"]
+    prefix = claim["publish_prefix"]
+    account = {**report["account_snapshot"], "account_ref": "account." + ref}
+    positions = final["terminal_strategy_state"]["positions"]
+    account_key = prefix + "account.json"
+    account_file = write(
+        account_key,
+        {
+            "account": account,
+            "positions": positions,
+            "generation_sha256": generation,
+            "data_ref": dataset["data_ref"],
+        },
+    )
+    values = {
+        "portfolio_summary": report["summary"],
+        "portfolio_daily_account": portfolio_daily_rows(
+            priced, report, sessions[0], report["last_valued_at"][:10]
+        ),
+        "terminal_holdings": terminal_holdings_rows(positions, report),
+        "execution_events": (
+            row
+            for section, items in events.items()
+            for item in items
+            for row in execution_event_rows(section, item, report)
+        ),
+    }
+    files, keys = {}, {}
+    for table in report["tables"]:
+        name = table["name"]
+        if table["kind"] == "evidence":
+            table["evidence_ref"] = name + "." + ref
+        keys[name] = prefix + name + ".json"
+        files[name] = stage_table(keys[name], ref, table, values[name], report["coverage"], write)
+    manifest = {
+        "view": "manifest",
+        "result_ref": ref,
+        "plan_ref": frozen.plan_ref,
+        "data_ref": dataset["data_ref"],
+        "kind": "strategy_backtest",
+        "owner": {"kind": "experiment", "experiment_id": claim["experiment_id"]},
+        "published_at": datetime.now(UTC).isoformat(),
+        "account_snapshot": account,
+        **{
+            k: report[k]
+            for k in (
+                "tables",
+                "metrics",
+                "coverage",
+                "last_valued_at",
+                "return_baseline",
+                "benchmark_baseline",
+                "valuation_basis",
+            )
+        },
+    }
+    calendar = exchange_sessions()
+    next_index = bisect_right(calendar, date.fromisoformat(account["as_of"][:10]))
+    next_day = calendar[next_index].isoformat() if next_index < len(calendar) else None
+    write(
+        prefix + "manifest.json",
+        {
+            "manifest": manifest,
+            "files": files,
+            "table_files": keys,
+            "account_file": {"key": account_key, "next_session": next_day, **account_file},
+        },
+    )

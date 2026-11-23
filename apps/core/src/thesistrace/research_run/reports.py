@@ -574,7 +574,7 @@ class ResearchResults:
 
                         def candidates(section, part):
                             for raw in read_strategy_event_partition(section, payload(part)):
-                                for row in _execution_rows(section, raw, report):
+                                for row in execution_event_rows(section, raw, report):
                                     if section == "strategy_fills":
                                         row["target_shares"] = parent_quantity(raw)
                                     row["event_id"] = row["session"] + "." + row["event_id"]
@@ -655,26 +655,7 @@ def _terminal_positions(publication, ref, cursor=None):
 def _portfolio_rows(publication, ref, report, name, after, filters):
     if name == "terminal_holdings":
         cursor = "equity:" + after[0] if after else None
-        snapshot_at = report["account_snapshot"]["as_of"]
-        for row in _terminal_positions(publication, ref, cursor):
-            stock = row["instrument_id"]
-            value = (
-                Decimal(row["adjusted_units"]) * Decimal(row["last_close_adjusted_price"])
-                if row["last_close_adjusted_price"] is not None
-                else None
-            )
-            locked = report["locked_shares"].get(stock, 0)
-            yield {
-                "asset": stock.removeprefix("equity:"),
-                "shares": row["execution_shares"],
-                "sellable_shares": row["execution_shares"] - locked if locked is not None else None,
-                "as_of": snapshot_at,
-                "close_value": f"{value:.2f}"
-                if value is not None
-                and report["valuation_basis"] == "session_close"
-                and snapshot_at == report["last_valued_at"]
-                else None,
-            }
+        yield from terminal_holdings_rows(_terminal_positions(publication, ref, cursor), report)
         return
     predicate = filters.get("session")
     low, high = report["coverage"]["window"]["from"], report["last_valued_at"][:10]
@@ -686,6 +667,36 @@ def _portfolio_rows(publication, ref, report, name, after, filters):
         low, high = max(low, predicate.get("gte", low)), min(high, predicate.get("lte", high))
     if after:
         low = max(low, after[0])
+    if low <= high:
+        yield from portfolio_daily_rows(
+            portfolio_observations(publication, ref, low, high), report, low, high
+        )
+
+
+def terminal_holdings_rows(positions, report):
+    snapshot_at = report["account_snapshot"]["as_of"]
+    for row in positions:
+        stock = row["instrument_id"]
+        value = (
+            Decimal(row["adjusted_units"]) * Decimal(row["last_close_adjusted_price"])
+            if row["last_close_adjusted_price"] is not None
+            else None
+        )
+        locked = report["locked_shares"].get(stock, 0)
+        yield {
+            "asset": stock.removeprefix("equity:"),
+            "shares": row["execution_shares"],
+            "sellable_shares": row["execution_shares"] - locked if locked is not None else None,
+            "as_of": snapshot_at,
+            "close_value": f"{value:.2f}"
+            if value is not None
+            and report["valuation_basis"] == "session_close"
+            and snapshot_at == report["last_valued_at"]
+            else None,
+        }
+
+
+def portfolio_daily_rows(observations, report, low, high):
     previous = Decimal(
         report.get("previous_close_nav", report["return_baseline"]["net_asset_value"])
     )
@@ -693,7 +704,7 @@ def _portfolio_rows(publication, ref, report, name, after, filters):
     cent = Decimal("0.01")
     if low > high:
         return
-    for row in portfolio_observations(publication, ref, low, high):
+    for row in observations:
         session = row["session"]
         if session > high:
             break
@@ -718,7 +729,7 @@ def _portfolio_rows(publication, ref, report, name, after, filters):
         previous = nav
 
 
-def _execution_rows(section, raw, report):
+def execution_event_rows(section, raw, report):
     target = raw["target_id"]
     if section == "strategy_targets":
         if target != report["pending_target_id"]:

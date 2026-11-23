@@ -6,6 +6,7 @@ import { signalRequirements } from "./factor-expression.mjs";
 import { bootstrap } from "./reports.mjs";
 import { notifyExperiment } from "./completion-events.mjs";
 import { catalogVersion,selectResearchData, SnapshotCoverageError } from "./data-versions.mjs";
+import {portfolioInputs} from "./portfolio.mjs";
 
 export function requireScopes(actor, scopes) {
   for (const scope of scopes) {
@@ -93,20 +94,26 @@ function validateFactor(task, run, manifest, definition) {
 async function compileHistorical(env,owner,input,run,useScope) {
   const plan = await resolvePlan(env.DB, owner, input, useScope);
   const task = plan.task;
-  if (task.kind !== "factor_evaluation") invalid("A strategy requires portfolio admission", "/plan/task/kind");
   normalizeResearch(plan,run);
-  const subject = await resolveSignal(env.DB, owner, plan.catalog_ref, task.signal, useScope);
-  const {row:version,value:assessment}=await selectResearchData(env,run.data_ref,plan.catalog_ref,run.period,
-    manifest=>validateFactor(task,run,manifest,subject.definition));
+  const resolve=input=>resolveSignal(env.DB,owner,plan.catalog_ref,input,useScope);
+  let version,assessment,resolved,evidence,account;
+  if(task.kind==="factor_evaluation"){
+    const subject=await resolve(task.signal);
+    ({row:version,value:assessment}=await selectResearchData(env,run.data_ref,plan.catalog_ref,run.period,
+      manifest=>validateFactor(task,run,manifest,subject.definition)));
+    task.signal={signal_ref:subject.signal_ref};
+    resolved={subject};
+    evidence=factorEvidence(task,run.evidence_level);
+  }else{
+    ({version,assessment,resolved,evidence,account}=await portfolioInputs(env,owner,plan,run,resolve,useScope));
+  }
   run.data_ref=version.data_ref;
-  task.signal = { signal_ref: subject.signal_ref };
-  const resolved = { subject };
   const compileHash = await contentHash({ plan, context: { mode: "historical", run }, resolved_signals: resolved });
   const {total,...facts}=assessment;
   return {preview:{valid:true,scope:"complete",issues:[],compile_hash:compileHash,...facts},
-    frozen:{plan,run,resolved_signals:resolved,signals:{subject:subject.signal_ref},compile_hash:compileHash,
+    frozen:{plan,run,resolved_signals:resolved,signals:Object.fromEntries(Object.entries(resolved).map(([name,s])=>[name,s.signal_ref])),compile_hash:compileHash,
       plan_ref:"plan_"+await contentHash(plan),data_manifest_key:version.manifest_key,
-      evidence_policy:factorEvidence(task,run.evidence_level),total_sessions:total}};
+      ...(account && {source_account:account}),evidence_policy:evidence,total_sessions:total}};
 }
 
 export async function validatePlan(env,actor,raw) {

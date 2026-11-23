@@ -21,6 +21,9 @@ function standalone(root) {
 }
 
 const provider = new CfWorkerJsonSchemaValidator();
+export function matchesSchema(schema,value) {
+  return provider.getValidator(schema)(value).valid;
+}
 const tools = new Map();
 const draftValidators=new Map();
 const ownerValidators=new Map();

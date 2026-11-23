@@ -152,10 +152,6 @@ class DatasetAdmissionService:
     def _snapshot(
         self, admission: MountedGenerationAdmission, *, publication_ref=None, benchmark=None
     ) -> DatasetAdmissionSnapshot:
-        sessions = tuple(date.fromisoformat(value) for value in admission.research_calendar)
-        gaps, published, observation_ranges = family_quality(admission.generation)
-        generation = admission.generation.manifest_sha256
-
         def benchmark_closes(start, end):
             if benchmark is None or self._benchmarks is None:
                 return {}
@@ -165,54 +161,66 @@ class DatasetAdmissionService:
                 if start <= level.session <= end and level.close_level is not None
             }
 
-        return DatasetAdmissionSnapshot(
-            benchmark_closes=benchmark_closes,
-            asset_in_universe=lambda universe, asset, sessions: self._generations.asset_in_universe(
-                generation, universe, asset, sessions
-            ),
-            available_universe_sessions=lambda universe, sessions: (
-                self._generations.available_universe_sessions(generation, universe, sessions)
-            ),
-            position_scale_changes=lambda previous, day, assets: (
-                self._generations.position_scale_changes(previous, generation, day, assets)
-            ),
-            position_closes=lambda session, assets: self._generations.position_closes(
-                generation, session, assets
-            ),
-            publication_ref=publication_ref,
-            first_trade=lambda asset, session: self._generations.first_trade(
-                generation, asset, session
-            ),
-            family_gap_ranges=gaps,
-            family_observation_ranges=observation_ranges,
-            family_published_through=published,
-            generation_manifest_sha256=admission.generation.manifest_sha256,
-            data_through_session=date.fromisoformat(admission.generation.data_through_session),
-            coverage_start=sessions[0],
-            coverage_end=sessions[-1],
-            research_sessions=sessions,
-            available_field_ids=frozenset(admission.generation.field_availability),
-            maximum_universe_cardinality=lambda universe, start, end: (
-                self._generations.maximum_universe_cardinality(
-                    admission.generation.manifest_sha256,
-                    universe=universe,
-                    start_session=start.isoformat(),
-                    end_session=end.isoformat(),
-                )
-            ),
-            universe_member_union_cardinalities=lambda universe, windows: (
-                self._generations.universe_member_union_cardinalities(
-                    admission.generation.manifest_sha256,
-                    universe=universe,
-                    session_windows=tuple(
-                        tuple(session.isoformat() for session in window) for window in windows
-                    ),
-                )
-            ),
-            financial_research_readiness=(
-                "not_ready"
-                if admission.financial_research_readiness is None
-                else admission.financial_research_readiness
-            ),
-            family_coverage=generation_family_coverage(admission.generation),
+        return snapshot_from_generation(
+            self._generations, admission, publication_ref, benchmark_closes
         )
+
+
+def snapshot_from_generation(
+    generations, admission: MountedGenerationAdmission, publication_ref, benchmark_closes
+):
+    sessions = tuple(date.fromisoformat(value) for value in admission.research_calendar)
+    gaps, published, observation_ranges = family_quality(admission.generation)
+    generation = admission.generation.manifest_sha256
+
+    return DatasetAdmissionSnapshot(
+        benchmark_closes=benchmark_closes,
+        asset_in_universe=lambda universe, asset, sessions: generations.asset_in_universe(
+            generation, universe, asset, sessions
+        ),
+        available_universe_sessions=lambda universe, sessions: (
+            generations.available_universe_sessions(generation, universe, sessions)
+        ),
+        position_scale_changes=lambda previous, day, assets: (
+            generations.position_scale_changes(previous, generation, day, assets)
+        ),
+        position_closes=lambda session, assets: generations.position_closes(
+            generation, session, assets
+        ),
+        publication_ref=publication_ref,
+        first_trade=lambda asset, session: generations.first_trade(
+            generation, asset, session
+        ),
+        family_gap_ranges=gaps,
+        family_observation_ranges=observation_ranges,
+        family_published_through=published,
+        generation_manifest_sha256=admission.generation.manifest_sha256,
+        data_through_session=date.fromisoformat(admission.generation.data_through_session),
+        coverage_start=sessions[0],
+        coverage_end=sessions[-1],
+        research_sessions=sessions,
+        available_field_ids=frozenset(admission.generation.field_availability),
+        maximum_universe_cardinality=lambda universe, start, end: (
+            generations.maximum_universe_cardinality(
+                admission.generation.manifest_sha256,
+                universe=universe,
+                start_session=start.isoformat(),
+                end_session=end.isoformat(),
+            )
+        ),
+        universe_member_union_cardinalities=lambda universe, windows: (
+            generations.universe_member_union_cardinalities(
+                admission.generation.manifest_sha256,
+                universe=universe,
+                session_windows=tuple(
+                    tuple(session.isoformat() for session in window) for window in windows
+                ),
+            )
+        ),
+        financial_research_readiness=(
+            "not_ready"
+            if admission.financial_research_readiness is None
+            else admission.financial_research_readiness
+        ),
+        family_coverage=generation_family_coverage(admission.generation),
+    )

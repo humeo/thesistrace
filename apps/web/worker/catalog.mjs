@@ -1,6 +1,6 @@
 import {collectionPage} from "./collection-page.mjs";
 import {validateInput} from "./contract.mjs";
-import {catalogVersion,readPublishedData} from "./data-versions.mjs";
+import {catalogVersion,readLanguageCatalog,readPublishedData} from "./data-versions.mjs";
 import {ResearchError} from "./errors.mjs";
 import {requireScopes} from "./experiments.mjs";
 
@@ -32,11 +32,7 @@ export async function lookupCatalog(env,actor,raw) {
     throw error;
   }
   const {row,manifest}=selection;
-  const file=await env.REPORTS.get("data/catalogs/"+row.catalog_ref+".json");
-  const catalog=file && await file.json();
-  if (catalog?.catalog_ref!==row.catalog_ref || !Array.isArray(catalog.entries)) {
-    throw new ResearchError("TEMPORARILY_UNAVAILABLE","Published field catalog is unavailable");
-  }
+  const catalog=await readLanguageCatalog(env,row.catalog_ref);
   const after=page.position?.after;
   const staticEntries=[...catalog.entries,definition("data_source",source,"A股日频数据","Daily research data source.",manifest.data_coverage)];
   if ((!kinds || kinds.includes("dataset")) && (!after || after[0]<="dataset")) {

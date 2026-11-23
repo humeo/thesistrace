@@ -476,8 +476,18 @@ def _calculate_chunks(
     forward_continuation: Mapping[str, object] | None = None,
     cancel_requested: Callable[[], bool],
 ) -> Iterator[dict[str, object]]:
+    yield from calculate_generation_chunks(
+        MountedGenerationStore(data_mount), generation_id, immutable_input, resume_from=resume_from,
+        forward_continuation=forward_continuation, cancel_requested=cancel_requested,
+    )
+
+
+def calculate_generation_chunks(
+    store: MountedGenerationStore, generation_id: str, immutable_input: ImmutableRunInput, *,
+    resume_from: ResearchExecutionResume | None = None, forward_continuation=None,
+    cancel_requested: Callable[[], bool],
+) -> Iterator[dict[str, object]]:
     _require_not_cancelled(cancel_requested)
-    store = MountedGenerationStore(data_mount)
     admission = store.open_admission(generation_id)
     _require_not_cancelled(cancel_requested)
     start_session, end_session = _selected_research_period(
