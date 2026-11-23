@@ -8,6 +8,7 @@ export const suites = {
   'auth-unit': ['apps/auth/src/**/*.test.ts'],
   'auth-integration': ['apps/auth/src/**/*.integration.test.ts'],
   'web-unit': ['apps/web/src/**/*.test.{ts,tsx}'],
+  'gateway-worker': ['apps/web/worker/test/*.test.mjs'],
   'web-ui-ownership': ['apps/web/scripts/ui-ownership.test.mjs'],
   'web-e2e': ['tests/e2e/**/*.spec.ts'],
   'web-browser': ['apps/web/browser/**/*.spec.ts'],
@@ -25,5 +26,6 @@ export const quickCommands = [
   ...['typecheck', 'test'].map(name => ['pnpm', ['--dir', 'apps/auth', name]]),
   ['pnpm', ['exec', 'tsc', '-p', 'tests/tsconfig.json']],
   ['pnpm', ['--dir', 'apps/web', 'check:ui-ownership']],
+  ['node', ['--test', 'apps/web/worker/test/*.test.mjs']],
   ...['typecheck', 'test:shell'].map(name => ['pnpm', ['--dir', 'apps/web', name]]),
 ];

@@ -8,14 +8,16 @@ import { sessionEncryption } from "@workos/authkit-session";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { getPlatformProxy } from "wrangler";
 import app from "../index.mjs";
+import { loadMomentumReport, publishMomentumFixture } from "./momentum-fixture.mjs";
 
 const origin = "https://product.example";
 const issuer = "https://tenant.authkit.app";
-const sessionIssuer = "https://api.workos.com/user_management/client_workspace";
+const sessionIssuer = "https://api.workos.com";
 
 test("an AuthKit session and an independently authorized MCP client read the same published version", async t => {
   const platform = await getPlatformProxy({
     configPath: fileURLToPath(new URL("../../wrangler.jsonc", import.meta.url)),
+    envFiles: [],
     persist: false,
     remoteBindings: false,
   });
@@ -60,14 +62,20 @@ test("an AuthKit session and an independently authorized MCP client read the sam
   const setup = await rest("/api/researcher/bootstrap", { method: "POST" });
   assert.equal(setup.status, 200, "first-party session must initialize the account");
   const account = await setup.json();
+  const wrongClient = await signed({ sid: "other_app", auth_time: Math.floor(Date.now()/1000) },
+    sessionIssuer, "client_other", subject);
+  const wrongSession = await sessionEncryption.sealData({
+    user: { id: subject }, accessToken: wrongClient, refreshToken: "test",
+  }, { password: env.WORKOS_COOKIE_PASSWORD, ttl: 0 });
+  const badAudience = await rest("/api/experiments", { headers: { Cookie: "__Host-thesistrace=" + encodeURIComponent(wrongSession) } });
+  assert.equal(badAudience.status, 401);
   assert.deepEqual(await (await rest("/api/researcher/bootstrap", {method:"POST"})).json(), account);
-  const schema = JSON.parse(await readFile(new URL("../../../core/src/thesistrace/research-api.schema.json", import.meta.url), "utf8"));
-  const examples = schema["x-tools"].read_result["x-examples"];
-  const manifest = examples.find(e => e.result.view === "manifest" && e.result.result_ref === "R1").result;
-  const page = examples.find(e => e.result.result_ref === "R1" && e.result.table === "factor_daily_stats").result;
-  await env.REPORTS.put("fixed/manifest", JSON.stringify({ manifest, table_files:{factor_daily_stats:"fixed/daily"} }));
-  await env.REPORTS.put("fixed/daily", JSON.stringify(page));
-  await env.DB.prepare("INSERT INTO published_results VALUES(?,?,?,?,?,?,?)").bind("R1",account.researcher_id,"experiment","E1","动量",manifest.published_at,"fixed/manifest").run();
+  const fixture = await loadMomentumReport();
+  const { manifest, daily: page } = fixture;
+  await publishMomentumFixture(env, account.researcher_id, fixture);
+  const defaultTable = manifest.tables[0].name;
+  const summary = await (await rest("/api/results/R1/tables/" + defaultTable)).json();
+  assert.equal(summary.rows[0].values.value.toFixed(6), "0.997330");
   assert.deepEqual(await (await rest("/api/results/R1")).json(), manifest);
   assert.equal((await (await rest("/api/experiments")).json()).items[0].experiment_id, "E1");
 
@@ -89,6 +97,7 @@ test("an AuthKit session and an independently authorized MCP client read the sam
   const reader = await clientFor(subject, "research:read");
   const call = (client,args) => client.callTool({name:"read_result",arguments:args});
   assert.deepEqual((await call(reader,{result_ref:"R1"})).structuredContent,manifest);
+  assert.deepEqual((await call(reader, {result_ref: "R1", table: defaultTable})).structuredContent, summary);
   const select = page.columns.map(col => col.name);
   const args = {result_ref:"R1",table:page.table,select};
   const fromMcp = (await call(reader,args)).structuredContent;

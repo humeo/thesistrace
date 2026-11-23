@@ -47,6 +47,11 @@ async function authenticate(c, next) {
     const auth = browserAuth(c.env);
     const { auth: session, refreshedSessionData } = await auth.withAuth(c);
     if (!session.user) return c.body(null, 401);
+    // AuthKit verifies the signature against this application's JWKS and checks the issuer.
+    const claims = session.claims;
+    const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+    if (claims.sub !== session.user.id || !Number.isFinite(claims.exp) || claims.exp <= Date.now() / 1000 ||
+        (claims.aud !== undefined && !audiences.includes(c.env.WORKOS_CLIENT_ID))) return c.body(null, 401);
     if (refreshedSessionData) applyAuthHeaders(c, (await auth.saveSession(undefined, refreshedSessionData)).headers);
     if (!["GET", "HEAD"].includes(c.req.method) && c.req.header("Origin") !== c.env.THESISTRACE_PUBLIC_ORIGIN) return c.body(null, 403);
     c.set("actor", { subject: session.user.id, owner: true });
