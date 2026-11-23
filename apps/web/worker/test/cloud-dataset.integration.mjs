@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import {unstable_splitSqlQuery} from "wrangler";
 import { nodeBridge } from "./cloud-node-bridge.mjs";
+import {rejectDamagedDataset} from "./damaged-dataset.mjs";
 import gateway from "../index.mjs";
 import schema from "../../../core/src/thesistrace/research-api.schema.json" with {type:"json"};
 import { workspaceClient } from "./workspace-client.mjs";
@@ -70,12 +71,35 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
   const head=async()=>(await (await rest("/api/data")).json()).data_ref;
   assert.equal(await head(),v1);
   // Pre-0006 published heads have no dataset-refresh receipt. Certify the original files, then attach the proof twice.
-  await env.DB.prepare("DELETE FROM dataset_inventories WHERE data_ref=?").bind(v1).run();
+  const originalKey="data/versions/"+v1+".json";
+  const admission=await (await env.REPORTS.get(originalKey)).json();
+  const historicalKey="data/retained/"+v1+"/admission.json";
+  const historical={...admission};
+  for(const key of ["catalog_fields","field_coverage","data_coverage","calendar_tail"]) delete historical[key];
+  await env.REPORTS.put(historicalKey,JSON.stringify(historical));
+  const rootKey="data/manifests/sha256/"+admission.generation_sha256.slice(0,2)+"/"+admission.generation_sha256+".json";
+  const rootBytes=await (await env.REPORTS.get(rootKey)).arrayBuffer();
+  await env.REPORTS.put(rootKey,rootBytes);
+  await env.REPORTS.delete("data/catalogs/"+admission.catalog_ref+".json");
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM dataset_inventories WHERE data_ref=?").bind(v1),
+    env.DB.prepare("DELETE FROM dataset_search_bounds WHERE data_ref=?").bind(v1),
+    env.DB.prepare("UPDATE data_versions SET manifest_key=? WHERE data_ref=?").bind(historicalKey,v1),
+  ]);
   const upgrade=path.join(dir,"certify.sql");
-  await python("node-a",["thesistrace.migrations.cloud_dataset_inventory","--data-ref",v1,"--manifest-key","data/versions/"+v1+".json","--output-sql",upgrade]);
+  await python("node-a",["thesistrace.migrations.cloud_dataset_inventory","--data-ref",v1,"--manifest-key",historicalKey,"--output-sql",upgrade]);
   const sql=await readFile(upgrade,"utf8");
-  await env.DB.batch(unstable_splitSqlQuery(sql).map(statement=>env.DB.prepare(statement)));
-  await env.DB.batch(unstable_splitSqlQuery(sql).map(statement=>env.DB.prepare(statement)));
+  const apply=()=>env.DB.batch(unstable_splitSqlQuery(sql).map(statement=>env.DB.prepare(statement)));
+  await env.DB.prepare("UPDATE data_versions SET manifest_key='changed' WHERE data_ref=?").bind(v1).run();
+  await assert.rejects(apply);
+  assert.equal(await env.DB.prepare("SELECT 1 FROM dataset_inventories WHERE data_ref=?").bind(v1).first(),null);
+  await env.DB.prepare("UPDATE data_versions SET manifest_key=? WHERE data_ref=?").bind(historicalKey,v1).run();
+  await apply();await apply();
+  assert.ok(await env.REPORTS.head(historicalKey));
+  assert.equal((await env.REPORTS.head(rootKey)).customMetadata.sha256,admission.generation_sha256);
+  const fieldPage=await rest("/api/catalog/entries?ids=close&data_ref="+v1);
+  assert.equal(fieldPage.status,200,await fieldPage.clone().text());
+  assert.ok((await fieldPage.json()).items[0].detail.coverage.published_through);
   const catalog=(await (await rest("/api/data")).json()).catalog_ref;
   const plan=structuredClone(schema["x-tools"].run_experiment["x-examples"][0].arguments.plan);
   plan.catalog_ref=catalog;
@@ -114,6 +138,16 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
   assert.equal(final.base_ref,v1);
   assert.notEqual(final.data_ref,v1);
   assert.equal(await head(),final.data_ref);
+  const published=await env.DB.prepare("SELECT lease_id FROM dataset_refreshes WHERE idempotency_key='recovered'").first("lease_id");
+  for(let i=0;i<2;i++){
+    const response=await gateway.fetch(new Request("https://product.example/internal/compute/datasets/leases/"+published+"/publish",
+      {method:"POST",headers:{Authorization:"Bearer "+token}}),env);
+    assert.equal(response.status,200);
+    assert.deepEqual(await response.json(),{data_ref:final.data_ref,outcome:"published"});
+  }
+  for(const kind of ["omitted-partition","different-family","incompatible-benchmark"]) {
+    await rejectDamagedDataset(env,operator,token,published,kind);
+  }
   const newCommand={...experiment,request_id:"new-data"};
   const fresh=await submit(newCommand);
   const client=await clientFor(subject,"research:read research:execute");

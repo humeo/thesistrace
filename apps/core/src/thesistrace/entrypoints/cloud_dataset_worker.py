@@ -116,6 +116,7 @@ def run_dataset_claim(gateway, s3, bucket, cache, provider, financial_source, bo
             benchmark_body = encode_benchmark_snapshot(
                 benchmark.levels, published_at=datetime.fromisoformat(benchmark.published_at)
             )
+            store.validate_generation(generation.manifest_sha256)
             receipt = stage_dataset(
                 store,
                 generation.manifest_sha256,

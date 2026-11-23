@@ -56,3 +56,21 @@ test("a new experiment selects current data while a replay and a leased job keep
     .bind("D3",version.catalog_ref,partialKey,new Date().toISOString()).run();
   assert.equal(await idFor(await viaRest({...input,request_id:"newest-eligible"})),"D2");
 });
+
+test("a non-trading decision day is rejected across a thousand historical versions without opening their R2 data",async t=>{
+  const {env,rest}=await workspaceClient(t);
+  const {input,manifest}=await publishRunFixture(env);
+  const {research_sessions:sessions,fields,family_coverage}=manifest;
+  // The older manifests are deliberately unreachable. No date match may trigger an R2 GET.
+  await env.DB.prepare(`WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<1000)
+    INSERT INTO data_versions SELECT 'historical-'||i,?,'archives/'||i,'2023-01-01' FROM ids`).bind(manifest.catalog_ref).run();
+  await env.DB.prepare(`INSERT INTO dataset_search_bounds SELECT data_ref,?,?,?,? FROM data_versions`)
+    .bind(sessions[0],sessions.at(-1),JSON.stringify(Object.keys(fields)),JSON.stringify({research_sessions:sessions,fields,family_coverage,field_coverage:{}})).run();
+  delete input.run.data_ref;
+  input.run.period={decision_from:"2025-08-09",decision_to:"2025-08-09"};
+  const response=await rest("/api/research-plans/validate",{method:"POST",body:JSON.stringify({plan:input.plan,context:{mode:"historical",run:input.run}})});
+  assert.equal(response.status,200,await response.clone().text());
+  const verdict=await response.json();
+  assert.equal(verdict.valid,false);
+  assert.equal(verdict.issues[0].code,"INVALID_PLAN");
+});

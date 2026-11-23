@@ -160,7 +160,8 @@ D1 批处理会在 SQL 报错时整体回滚，条件更新命中零行本身是
 ```sql
 SELECT v.data_ref, v.manifest_key FROM data_versions v
 LEFT JOIN dataset_inventories i USING (data_ref)
-WHERE i.data_ref IS NULL;
+LEFT JOIN dataset_search_bounds b USING (data_ref)
+WHERE i.data_ref IS NULL OR b.data_ref IS NULL;
 ```
 
-在带有原行情代备份的计算节点上执行 `python -m thesistrace.migrations.cloud_dataset_inventory --data-ref <原引用> --manifest-key <原清单路径> --output-sql <登记文件>`。工具读取指定版本，上传缺少的不可变文件，并在空目录从 R2 恢复、核验整个数据代，成功后才生成 SQL。用 Wrangler 对已备份的同一 D1 执行该文件。登记语句核对原引用、目录和清单路径，可重复执行。遇到文件哈希错误或坐标冲突时，修复备份后重试。重新查询确认待登记列表为空，再开放运营更新。
+在带有原行情代备份的计算节点上执行 `python -m thesistrace.migrations.cloud_dataset_inventory --data-ref <原引用> --manifest-key <原清单路径> --output-sql <登记文件>`。工具读取指定版本，核对旧对象的原始字节，为缺少元数据的同一对象补记校验值，并在空目录从 R2 恢复整个数据代。它保留原文件，为同一数据引用创建当前目录和可用区间清单，核验成功后才生成 SQL。用 Wrangler 对已备份的同一 D1 执行该文件。登记语句核对原引用、目录和清单路径，可重复执行。遇到文件哈希错误或坐标冲突时，修复备份后重试。重新查询确认待登记列表为空，再开放运营更新。

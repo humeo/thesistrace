@@ -14,10 +14,11 @@ export async function nodeBridge(t, env, {corrupt, observe} = {}) {
           const chunks=[];
           for await (const chunk of req) chunks.push(chunk);
           const body=Buffer.concat(chunks);
-          assert.equal(req.headers["if-none-match"],"*");
+          const existing=req.headers["if-match"];
+          if(!existing) assert.equal(req.headers["if-none-match"],"*");
           if (req.headers["content-md5"]) assert.equal(createHash("md5").update(body).digest("base64"),req.headers["content-md5"]);
           const sha256=req.headers["x-amz-meta-sha256"];
-          const object=await env.REPORTS.put(key,body,{onlyIf:{etagDoesNotMatch:"*"},customMetadata:sha256 ? {sha256} : {}});
+          const object=await env.REPORTS.put(key,body,{onlyIf:existing ? {etagMatches:String(existing).replaceAll('"','')} : {etagDoesNotMatch:"*"},customMetadata:sha256 ? {sha256} : {}});
           return res.writeHead(object ? 200 : 412,object ? {ETag:object.httpEtag}:{}).end();
         }
         const object=req.method==="HEAD" ? await env.REPORTS.head(key) : await env.REPORTS.get(key);

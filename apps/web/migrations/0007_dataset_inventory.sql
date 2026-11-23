@@ -1,5 +1,5 @@
 CREATE TABLE dataset_inventories (
-    data_ref TEXT PRIMARY KEY REFERENCES data_versions(data_ref),
+    data_ref TEXT PRIMARY KEY NOT NULL REFERENCES data_versions(data_ref),
     lease_id TEXT NOT NULL UNIQUE,
     release_sha256 TEXT NOT NULL
 );
@@ -27,8 +27,9 @@ END;
 
 CREATE INDEX data_versions_by_catalog ON data_versions(catalog_ref,published_at DESC,data_ref DESC);
 CREATE TABLE dataset_search_bounds (
-    data_ref TEXT PRIMARY KEY REFERENCES data_versions(data_ref),
+    data_ref TEXT PRIMARY KEY NOT NULL REFERENCES data_versions(data_ref),
     first_session TEXT NOT NULL,
     last_session TEXT NOT NULL,
-    fields_json TEXT NOT NULL CHECK (json_valid(fields_json))
+    fields_json TEXT NOT NULL CHECK (json_valid(fields_json)),
+    coverage_json TEXT NOT NULL CHECK (json_valid(coverage_json))
 );

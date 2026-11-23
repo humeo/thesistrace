@@ -32,27 +32,36 @@ export async function selectResearchData(env,dataRef,catalogRef,period,inspect) 
   if(!row) throw new ResearchError("DATA_REF_UNAVAILABLE","No published data version is available","/run/data_ref");
   if(row.catalog_ref!==catalogRef) throw new ResearchError("INVALID_PLAN","Catalog does not match the selected data","/plan/catalog_ref");
   let manifest=await readPublishedData(env,row);
+  const language=manifest;
   let firstError;
   const missingFields=new Set();
   let candidates=[];
   for(;;){
-    try {return {row,manifest,value:inspect(manifest)};}
+    try {
+      if(row.coverage_json) {
+        inspect({...language,...JSON.parse(row.coverage_json)});
+        manifest=await readPublishedData(env,row);
+      }
+      return {row,manifest,value:inspect(manifest)};
+    }
     catch(error){
       if(dataRef || !(error instanceof SnapshotCoverageError)) throw error;
       firstError??=error;
       if(error.field && !missingFields.has(error.field)) {missingFields.add(error.field);candidates=[];}
     }
     if(!candidates.length){
-      const matches=await db.prepare(`SELECT v.* FROM data_versions v LEFT JOIN dataset_search_bounds b USING(data_ref)
+      const matches=await db.prepare(`SELECT v.*,b.coverage_json FROM data_versions v LEFT JOIN dataset_search_bounds b USING(data_ref)
         WHERE v.catalog_ref=? AND (v.published_at,v.data_ref)<(?,?) AND (
-          b.data_ref IS NULL OR (b.first_session<=? AND b.last_session>=? AND NOT EXISTS(
+          b.data_ref IS NULL OR (b.first_session<=? AND b.last_session>=?
+          AND EXISTS(SELECT 1 FROM json_each(b.coverage_json,'$.research_sessions') WHERE value=?)
+          AND EXISTS(SELECT 1 FROM json_each(b.coverage_json,'$.research_sessions') WHERE value=?) AND NOT EXISTS(
             SELECT 1 FROM json_each(?) needed WHERE needed.value NOT IN(SELECT value FROM json_each(b.fields_json)))))
         ORDER BY v.published_at DESC,v.data_ref DESC LIMIT 32`)
-        .bind(catalogRef,row.published_at,row.data_ref,period.decision_from,period.decision_to,JSON.stringify([...missingFields])).all();
+        .bind(catalogRef,row.published_at,row.data_ref,period.decision_from,period.decision_to,period.decision_from,period.decision_to,JSON.stringify([...missingFields])).all();
       candidates=matches.results;
       if(!candidates.length)throw firstError;
     }
     row=candidates.shift();
-    manifest=await readPublishedData(env,row);
+    if(!row.coverage_json) manifest=await readPublishedData(env,row);
   }
 }

@@ -1,5 +1,6 @@
 import {z} from "zod";
 import {ResearchError} from "./errors.mjs";
+import {contentHash} from "./experiment-intent.mjs";
 import {sha256} from "./sha256.mjs";
 import {dailyChildren,datasetKey,manifestChildren,permittedMember} from "./dataset-inventory.mjs";
 
@@ -121,15 +122,38 @@ async function publish(c) {
   const rootKey=keyFor("data/manifests",metadata.generation_sha256)+".json";
   const generation=await hashedJson(bucket,rootKey,metadata.generation_sha256,4*1024*1024);
   const through=admission.data_coverage.published_through;
-  if(generation.data_through_session!==through ||
+  const requiredFamilies=["market.research_calendar","market.instrument_identity","equity.eod_price","equity.adjustment_factor",
+    "equity.trading_state","equity.price_limit","equity.base_pool","equity.liquidity_universe","data.field_catalog",
+    "equity.financial_pit","equity.financial_indicator","equity.industry_membership"];
+  const identity={};
+  for(const field of ["schema_contract","data_through_session","research_sessions","field_availability","families","financial_research_readiness"]){
+    if(!Object.hasOwn(generation,field))throw incomplete();
+    identity[field]=generation[field];
+  }
+  if(generation.format!=="thesistrace-family-generation" || generation.version!==1 || generation.schema_contract!=="canonical-research" ||
+    await contentHash(identity)!==generation.data_identity || generation.data_through_session!==through ||
+    JSON.stringify(generation.research_sessions)!==JSON.stringify(admission.research_sessions) ||
     ["market","benchmark","financial","industry"].some(name=>stages[name].observation_through_session!==through) ||
-    !Array.isArray(generation.families) ||
-    ["equity.eod_price","equity.financial_pit","equity.financial_indicator","equity.industry_membership"]
-      .some(name=>!generation.families.some(family=>family.family_id===name))) throw incomplete();
+    !Array.isArray(generation.families) || generation.families.length>32) throw incomplete();
+  const families=new Set(generation.families.map(family=>family.family_id));
+  if(families.size!==generation.families.length || requiredFamilies.some(name=>!families.has(name)))throw incomplete();
+  for(const family of generation.families){
+    const doc=await hashedJson(bucket,datasetKey("manifests",family.manifest_sha256),family.manifest_sha256,1024*1024);
+    if(doc.family_id!==family.family_id || doc.schema_contract!==family.schema_contract)throw incomplete();
+    if(doc.family_id==="equity.financial_indicator"){
+      if(!Array.isArray(doc.partitions) || !Array.isArray(doc.collection_evidence_sha256s))throw incomplete();
+    }else if(doc.version!==1 || !Array.isArray(doc.tables) || doc.tables.length===0 ||
+      doc.format!==(doc.family_id==="equity.financial_pit" ? "thesistrace-financial-family-candidate":"thesistrace-dataset-family"))throw incomplete();
+  }
+  const industryKey=datasetKey("industry/raw",generation.industry_publication_coordinate);
+  if(!await db.prepare("SELECT 1 FROM dataset_inventory_members WHERE lease_id=? AND object_key=? AND present=1")
+    .bind(lease,industryKey).first())throw incomplete();
   const benchmark=await hashedJson(bucket,"data/benchmarks/"+metadata.benchmark_sha256+".json",metadata.benchmark_sha256,8*1024*1024);
-  if(benchmark.format!=="thesistrace-benchmark-snapshot" || benchmark.benchmark?.id!=="csi300-price-index-open" ||
+  if(benchmark.format!=="thesistrace-benchmark-snapshot" || benchmark.version!==2 || benchmark.contract_version!=="tushare-csi300-price-index-daily-v2" ||
+    benchmark.benchmark?.id!=="csi300-price-index-open" || benchmark.benchmark.ts_code!=="399300.SZ" ||
+    benchmark.source?.provider!=="tushare" || benchmark.source.api_name!=="index_daily" || !Number.isFinite(Date.parse(benchmark.published_at)) ||
     !Array.isArray(benchmark.levels) || benchmark.coverage?.end_session!==through ||
-    benchmark.coverage.session_count!==benchmark.levels.length) throw incomplete();
+    benchmark.coverage.start_session!==benchmark.levels[0]?.session || benchmark.coverage.session_count!==benchmark.levels.length) throw incomplete();
   const benchmarkSessions=new Set(benchmark.levels.map(level=>level.session));
   if(admission.research_sessions.some(session=>!benchmarkSessions.has(session))) throw incomplete();
   // The guarded insertion and its receipt commit in one D1 transaction. A different head or an expired lease admits nothing.
@@ -141,9 +165,10 @@ async function publish(c) {
       phase='publication',updated_at=${now} WHERE lease_id=? AND lease_node=? AND status='running' AND
       ((changes()=1) OR (lease_expires>unixepoch() AND base_ref=? AND base_ref IS ${head}))`)
       .bind(ref,ref,lease,node,ref),
-    db.prepare(`INSERT INTO dataset_search_bounds(data_ref,first_session,last_session,fields_json)
-      SELECT published_ref,?,?,? FROM dataset_refreshes WHERE lease_id=? AND lease_node=? AND status='succeeded'
-      ON CONFLICT(data_ref) DO NOTHING`).bind(admission.research_sessions[0],through,JSON.stringify(Object.keys(admission.fields)),lease,node),
+    db.prepare(`INSERT INTO dataset_search_bounds(data_ref,first_session,last_session,fields_json,coverage_json)
+      SELECT published_ref,?,?,?,? FROM dataset_refreshes WHERE lease_id=? AND lease_node=? AND status='succeeded'
+      ON CONFLICT(data_ref) DO NOTHING`).bind(admission.research_sessions[0],through,JSON.stringify(Object.keys(admission.fields)),
+        JSON.stringify({research_sessions:admission.research_sessions,fields:admission.fields,family_coverage:admission.family_coverage,field_coverage:admission.field_coverage}),lease,node),
   ]);
   if(!updated.meta.changes){const receipt=await prior();if(receipt) return c.json(receipt);throw state();}
   return c.json(await prior());

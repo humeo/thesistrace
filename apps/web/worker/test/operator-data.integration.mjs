@@ -39,7 +39,7 @@ test("only the designated WorkOS operations organization may submit, inspect, ca
   assert.equal(operations.find(op=>op.idempotency_key===command.idempotency_key).status,"cancelled");
 });
 
-test("a missing shard, a cancelled lease and a lost publication response preserve the correct research snapshot",async t=>{
+test("a missing shard, a cancelled lease and an invalid generation preserve the correct research snapshot",async t=>{
   const {env,rest,restFor,subject,origin}=await workspaceClient(t);
   const {manifest}=await publishRunFixture(env);
   env.WORKOS_OPERATOR_ORGANIZATION_ID="org_operations";
@@ -109,23 +109,8 @@ test("a missing shard, a cancelled lease and a lost publication response preserv
   await put(shardKey,shard);
   for(let i=0;i<2;i++) assert.deepEqual(await (await node("verify-page",verify)).json(),{verified_pages:1});
   assert.equal(await head(),"D1");
-  for(let i=0;i<2;i++) {
-    const response=await node("publish");
-    assert.equal(response.status,200,await response.clone().text());
-    assert.deepEqual(await response.json(),{data_ref:"D2",outcome:"published"});
-  }
-  assert.equal(await head(),"D2");
-  assert.equal(await env.DB.prepare("SELECT COUNT(*) FROM data_versions").first("COUNT(*)"),2);
-  await post("dataset",{...command,idempotency_key:"omitted-member"});
-  const incomplete=await (await machine("claim")).json();
-  const verifyIncomplete=(suffix,body)=>machine("leases/"+incomplete.lease_id+"/"+suffix,body);
-  const nested=JSON.stringify(JSON.parse(tableBody).filter(member=>member.key!==shardKey));
-  const nextPrefix="data-refresh/"+incomplete.lease_id+"/";
-  const metadata=JSON.stringify({...JSON.parse(releaseBody),pages:[hash(nested)]});
-  await put(nextPrefix+"pages/"+hash(nested)+".json",nested);
-  await put(nextPrefix+"release.json",metadata);
-  for(const phase of ["market","benchmark","financial","industry"]) await verifyIncomplete("progress",{...stage,phase});
-  assert.equal((await verifyIncomplete("verify-page",{index:0,release_sha256:hash(metadata)})).status,200);
-  assert.equal((await verifyIncomplete("publish")).status,503);
-  assert.equal(await head(),"D2");
+  // Every listed object is present, but these four different families point to the same untyped manifest.
+  assert.equal((await node("publish")).status,503);
+  assert.equal(await head(),"D1");
+  assert.equal(await env.DB.prepare("SELECT COUNT(*) FROM data_versions").first("COUNT(*)"),1);
 });
