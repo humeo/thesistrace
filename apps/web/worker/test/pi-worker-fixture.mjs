@@ -1,11 +1,33 @@
 import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { PersonalWorkspace } from "../personal-workspace.mjs";
 
 export class TestWorkspace extends PersonalWorkspace {
   instance = crypto.randomUUID();
+  async callResearch(actor,name,args) {
+    const result = await super.callResearch(actor,name,args);
+    if (name==="run_experiment" && this.receiptGate) await this.receiptGate.promise;
+    return result;
+  }
   async fetch(request) {
     const path = new URL(request.url).pathname;
+    if (path==="/fixture/responses") {
+      await this.ready;
+      const steps=await request.json();
+      this.faux.setResponses(steps.map(step=>step.tool ?
+        fauxAssistantMessage([fauxToolCall(step.tool,step.args)],{stopReason:"toolUse"}) :
+        step.error ? fauxAssistantMessage("",{stopReason:"error",errorMessage:"Fixture provider declined"}) : fauxAssistantMessage(step.text)));
+      return new Response(null,{status:204});
+    }
+    if (path==="/fixture/hold-receipt") {
+      this.receiptGate=Promise.withResolvers();
+      return new Response(null,{status:204});
+    }
+    if (path==="/fixture/release-receipt") {
+      this.receiptGate.resolve();
+      this.receiptGate=undefined;
+      return new Response(null,{status:204});
+    }
     if (path === "/fixture/instance") return Response.json(this.instance);
     if (path === "/fixture/hold-failure") {
       this.hold = Promise.withResolvers();
@@ -27,6 +49,7 @@ export class TestWorkspace extends PersonalWorkspace {
   }
   agent() {
     const model = fauxProvider({tokensPerSecond:48,tokenSize:{min:1,max:1}});
+    this.faux = model;
     model.setResponses(Array.from({length:24},() => async () => {
       if (this.hold) {
         await this.hold.promise;

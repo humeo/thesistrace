@@ -2,6 +2,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { defineDoc, defineDocFamily, InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
 import { ResearchError } from "./errors.mjs";
 import { messageSessionTitle } from "@thesistrace/contracts/chat-title";
+import { experimentSurface } from "@thesistrace/contracts/research-a2ui";
 
 const directory = defineDoc({kind:"workspace.projects",version:1,scope:"session",initial:() => ({items:[]})});
 const projectDoc = defineDocFamily({kind:"workspace.project",version:1,scope:"session",family:true,
@@ -13,6 +14,9 @@ function visibleText(content) {
   return (content ?? []).filter(part => part.type === "text").map(part => part.text).join("");
 }
 async function message(entry,chat,tx) {
+  if (entry.kind==="research.receipt" || entry.kind==="research.finished") {
+    return experimentCard(entry.id,entry.data);
+  }
   if (entry.kind === "research.report") return {id:entry.id,kind:"report",...entry.data};
   if (!["research.input","pi.user","pi.assistant"].includes(entry.kind)) return null;
   const contribution = entry.model?.find(item => item.role === (entry.kind === "pi.assistant" ? "assistant" : "user"));
@@ -22,6 +26,11 @@ async function message(entry,chat,tx) {
   if (!text) return null;
   const input = entry.kind === "research.input" && await tx.submissionByRequest(chat.id,entry.data.request_id);
   return {id:entry.id,kind:contribution.role,text,...(input?.status === "unanswered" && {failure:input.reason})};
+}
+
+function experimentCard(id,{experiment_id,state,result_ref}) {
+  return {id,kind:"experiment",experiment_id,state,result_ref,
+    surface:experimentSurface({experiment_id,state,result_ref},"experiment-"+id)};
 }
 
 export class Conversations {
@@ -71,7 +80,8 @@ export class Conversations {
     const rows = await chat.commit(tx=>Promise.all(page.items.map(entry => message(entry,chat,tx))),context);
     const inbox = before ? null : await this.harness.snapshot(InboxDoc,chat.id,context);
     const queued = (inbox?.items ?? []).filter(item=>item.mode !== "write")
-      .map(item=>({id:item.id,text:visibleText(item.content)}));
+      .map(item=>item.entry?.kind==="research.finished" ? experimentCard(item.id,item.entry.data) :
+        {id:item.id,kind:"user",text:visibleText(item.content)});
     return {id,messages:rows.filter(Boolean).reverse(),queued,
       before:page.next ? page.items.at(-1).id : null,
       running:!!live?.run,partial:visibleText(live?.generation?.message?.content)};
@@ -79,7 +89,7 @@ export class Conversations {
   async submit(projectId,id,input) {
     const chat = await this.find(projectId,id);
     const submission = await chat.submit({type:"input",content:input.text,requestId:input.request_id,whenBusy:"followUp",
-      entry:{kind:"research.input",data:{request_id:input.request_id}}},context);
+      entry:{kind:"research.input",data:{request_id:input.request_id,project_id:projectId}}},context);
     const project = await this.harness.snapshot(projectDoc,projectId,context);
     if (project.conversations.find(item=>item.id===id)?.title === null) {
       await this.harness.commit(async tx => {
@@ -89,13 +99,16 @@ export class Conversations {
     }
     return {submission_id:submission.id};
   }
+  async recordExperiment(tx,projectId,{experiment_id,result_ref}) {
+    const project = await tx.doc(projectDoc,projectId,"");
+    const row = project.reports.find(item=>item.experiment_id===experiment_id);
+    if (!row) project.reports.push({experiment_id,result_ref});
+    else if (result_ref) row.result_ref = result_ref;
+  }
   async reference(projectId,id,report) {
     const chat = await this.find(projectId,id);
     return chat.commit(async tx => {
-      const project = await tx.doc(projectDoc,projectId,"");
-      const row = project.reports.find(item => item.experiment_id === report.experiment_id);
-      if (row) row.result_ref = report.result_ref;
-      else project.reports.push(report);
+      await this.recordExperiment(tx,projectId,report);
       const card = await tx.appendEntry(chat.id,{kind:"research.report",data:report,model:[{
         role:"user",content:"引用研究实验 " + report.experiment_id + " 的报告版本 " + report.result_ref,
         timestamp:Date.now(),

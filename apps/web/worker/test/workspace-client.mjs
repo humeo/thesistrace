@@ -12,11 +12,14 @@ const origin = "https://product.example";
 const issuer = "https://tenant.authkit.app";
 const sessionIssuer = "https://api.workos.com";
 
-export async function workspaceClient(t) {
-  const platform = createTestHarness({workers:[{configPath:fileURLToPath(new URL("../../wrangler.jsonc", import.meta.url))}]});
-  await platform.listen();
-  t.after(() => platform.close());
-  const env = { ...await platform.getWorker().getEnv(),
+export async function workspaceClient(t,bindings) {
+  if (!bindings) {
+    const platform = createTestHarness({workers:[{configPath:fileURLToPath(new URL("../../wrangler.jsonc", import.meta.url))}]});
+    await platform.listen();
+    t.after(() => platform.close());
+    bindings = await platform.getWorker().getEnv();
+  }
+  const env = { ...bindings,
     THESISTRACE_PUBLIC_ORIGIN: origin,
     WORKOS_CLIENT_ID: "client_workspace",
     WORKOS_SESSION_ISSUER: sessionIssuer,

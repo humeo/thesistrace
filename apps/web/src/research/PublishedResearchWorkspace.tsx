@@ -75,6 +75,20 @@ function Report({ resultRef }: { resultRef: string }) {
 
 type Experiment = { experiment_id: string; name: string; result_ref: string | null };
 
+function ExperimentDetails({id}:{id:string}) {
+  const {t}=useTranslation("projects");
+  const detail=useQuery({queryKey:["experiment",id],queryFn:({signal})=>request<Experiment & {
+    state:"queued"|"running"|"cancelling"|"succeeded"|"cancelled"|"failed"
+  }>("/api/experiments/"+encodeURIComponent(id),signal),refetchInterval:query=>
+    ["queued","running","cancelling"].includes(query.state.data?.state ?? "") ? 2000 : false});
+  if (detail.isPending) return <p role="status">{t("loading")}</p>;
+  if (detail.isError) return <Failed error={detail.error} retry={()=>void detail.refetch()} />;
+  const data=detail.data;
+  return <section className="space-y-3"><h1>{data.name}</h1><code>{data.experiment_id}</code>
+    <p role="status">{t(data.state==="queued"?"queuedState":data.state==="failed"?"failedState":data.state)}</p>
+    {data.result_ref && <a href={"/research?"+new URLSearchParams({report:data.result_ref})}>{t("openReport")} {data.result_ref}</a>}</section>;
+}
+
 function Records() {
   const records = useQuery({ queryKey: ["experiments"],
     queryFn: ({ signal }) => request<{items: Experiment[]}>("/api/experiments", signal) });
@@ -91,12 +105,14 @@ export default function Workspace() {
   const { t } = useTranslation("projects");
   const account = useQuery({ queryKey: ["account"], queryFn: ({ signal }) => request("/api/researcher/bootstrap", signal, "POST") });
   const report = new URLSearchParams(window.location.search).get("report");
+  const experiment = new URLSearchParams(window.location.search).get("experiment");
   return <main className="mx-auto max-w-5xl space-y-6 p-8">
     {account.isPending ? <p role="status">正在打开工作区…</p> : account.isError ?
       <Failed error={account.error} retry={() => void account.refetch()} /> :
       <><header className="flex items-center justify-between"><strong>QAgentis</strong>
         <nav className="flex gap-4 text-sm"><a href="/workspace">{t("space")}</a><a href="/research">{t("records")}</a></nav>
         <form action="/auth/logout" method="post"><Button type="submit" variant="ghost">退出登录</Button></form></header>
-      {window.location.pathname === "/workspace" ? <ProjectConversations /> : report ? <Report resultRef={report} /> : <Records />}</>}
+      {window.location.pathname === "/workspace" ? <ProjectConversations /> : report ? <Report resultRef={report} /> :
+        experiment ? <ExperimentDetails id={experiment} /> : <Records />}</>}
   </main>;
 }

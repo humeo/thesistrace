@@ -14,6 +14,7 @@ export type ResearchA2UIViewInput =
   | { view: "alpha_proposal"; proposal: AlphaProposal }
   | { view: "daily_track"; trackId: string };
 export function createResearchA2UIView(input: ResearchA2UIViewInput, surfaceId: string): Record<string, unknown>;
+export function experimentSurface(receipt:{experiment_id:string;state:string;result_ref:string|null},surfaceId:string): Record<string,unknown>;
 export const RESEARCH_A2UI_VIEW_SCHEMA: z.ZodType<ResearchA2UIViewInput>;
 export const RESEARCH_A2UI_VIEW_JSON_SCHEMA: {
   type: "object"; additionalProperties: false; required: string[];
@@ -30,6 +31,7 @@ export const RESEARCH_A2UI_DEFINITIONS: {
   Formula: Definition<{ expression: string; label?: string }>;
   AlphaProposal: Definition<AlphaProposal>;
   ResearchRun: Definition<{ runId: string }>;
+  Experiment: Definition<{experiment_id:string;state:"queued"|"running"|"cancelling"|"cancelled"|"failed"|"succeeded";result_ref:string|null}>;
   ResearchComparison: Definition<{ runIds: string[] }>;
   DailyTrack: Definition<{ trackId: string }>;
   Table: Definition<{ caption: string; columns: string[]; initiallyExpanded?: boolean; rows: string[][]; summary: string }>;

@@ -1,6 +1,7 @@
 import React from "react";
 import { Bubble, Sender } from "@ant-design/x";
 const AssistantMarkdown = React.lazy(() => import("../chat/AssistantMarkdown").then(({AssistantMarkdown})=>({default:AssistantMarkdown})));
+const ResearchActivity = React.lazy(() => import("../chat/researchA2UI").then(({ResearchA2UIActivity})=>({default:ResearchA2UIActivity})));
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "../i18n";
 import { Button } from "../components/ui/button";
@@ -11,9 +12,11 @@ import { request } from "./workspace-request";
 
 type Named = {id:string;title:string};
 type Reference = {experiment_id:string;result_ref:string};
-type Project = Named & {conversations:{id:string;title:string|null}[];reports:Reference[]};
-type Message = {id:number;kind:"user" | "assistant";text:string;failure?:string} | ({id:number;kind:"report"} & Reference);
-type History = {messages:Message[];before:number | null;running:boolean;partial:string;queued:{id:number;text:string}[]};
+type Project = Named & {conversations:{id:string;title:string|null}[];reports:{experiment_id:string;result_ref:string|null}[]};
+type Message = {id:number;kind:"user" | "assistant";text:string;failure?:string} | ({id:number;kind:"report"} & Reference) |
+  {id:number;kind:"experiment";surface:Record<string,unknown>};
+type Queued = {id:number;kind:"user";text:string} | Extract<Message,{kind:"experiment"}>;
+type History = {messages:Message[];before:number | null;running:boolean;partial:string;queued:Queued[]};
 const projects = "/api/workspace/projects";
 const reportLink = (ref:string) => "/research?" + new URLSearchParams({report:ref});
 function locationFor(project?:string,chat?:string,ref?:string) {
@@ -26,6 +29,13 @@ function locationFor(project?:string,chat?:string,ref?:string) {
 function Notice({retry}:{retry?:()=>void}) {
   const {t} = useTranslation("projects");
   return <p role="alert" className="text-sm text-destructive">{t("error")} {retry && <Button size="sm" variant="ghost" onClick={retry}>{t("retry")}</Button>}</p>;
+}
+
+function ExperimentActivity({item}:{item:Extract<Message,{kind:"experiment"}>}) {
+  const {t}=useTranslation("projects");
+  return <React.Suspense fallback={<p role="status">{t("loading")}</p>}>
+    <ResearchActivity message={{role:"activity",activityType:"a2ui-surface",id:"a2ui-surface-"+item.id,content:item.surface}} />
+  </React.Suspense>;
 }
 
 function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projectKey:string}) {
@@ -63,12 +73,14 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
     <Bubble.List aria-live="polite" className="flex-1" items={items.map(item => ({
       key:item.id, role:item.kind === "user" ? "user" : "ai",
       placement:item.kind === "user" ? "end" : "start", variant:item.kind === "user" ? "filled" : "borderless",
-      content:item.kind === "report" ? <a href={reportLink(item.result_ref)}>{t("openReport")} <code>{item.result_ref}</code></a> :
+      content:item.kind === "experiment" ? <ExperimentActivity item={item} /> :
+        item.kind === "report" ? <a href={reportLink(item.result_ref)}>{t("openReport")} <code>{item.result_ref}</code></a> :
         item.kind === "assistant" ? <div aria-label={t("assistant")}><React.Suspense fallback={<p>{item.text}</p>}><AssistantMarkdown content={item.text} /></React.Suspense></div> :
         <><p className="whitespace-pre-wrap">{item.text}</p>{item.failure && <p role="alert">{t("failed")} <code>{item.failure}</code></p>}</>,
     }))} />
     {latest?.running && <p role="status" className="whitespace-pre-wrap text-sm text-muted-foreground">{latest.partial || t("working")}</p>}
-    {latest?.queued.map(item=><p key={item.id} role="status">{t(latest.running ? "queued" : "paused")} · {item.text}</p>)}
+    {latest?.queued.map(item=><div key={item.id}><p role="status">{t(latest.running ? "queued" : "paused")}{item.kind==="user" && " · "+item.text}</p>
+      {item.kind==="experiment" && <ExperimentActivity item={item}/>}</div>)}
     <div className="flex items-center gap-2">
       <Select value={ref} onValueChange={value => setRef(value ?? "")}>
         <SelectTrigger aria-label={t("chooseReport")}><SelectValue placeholder={t("chooseReport")} /></SelectTrigger>
@@ -123,7 +135,8 @@ export default function ProjectConversations() {
         <Thread key={chat} url={base + "/conversations/" + encodeURIComponent(chat)} initialRef={ref} projectKey={id} /> :
         <p className="text-sm text-muted-foreground">{id ? t("start") : t("select")}</p>}
       {!chat && !!project.data?.reports.length && <section className="space-y-2"><h2 className="text-sm">{t("reports")}</h2>
-        {project.data.reports.map(report=><a className="block font-mono text-sm" key={report.experiment_id} href={reportLink(report.result_ref)}>{report.experiment_id}</a>)}</section>}
+        {project.data.reports.map(report=><a className="block font-mono text-sm" key={report.experiment_id}
+          href={report.result_ref ? reportLink(report.result_ref) : "/research?" + new URLSearchParams({experiment:report.experiment_id})}>{report.experiment_id}</a>)}</section>}
     </section>
   </div>;
 }

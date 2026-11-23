@@ -62,6 +62,11 @@ export const RESEARCH_A2UI_DEFINITIONS = {
     }).strict(),
   },
   ResearchRun: { description: "Current ResearchRun from Core.", props: z.object({ runId: z.string().regex(/^run_[a-f0-9]{20}$/) }).strict() },
+  Experiment: {description:"An admitted experiment and its published report version.",props:z.object({
+    experiment_id:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._~-]{0,127}$/),
+    state:z.enum(["queued","running","cancelling","cancelled","failed","succeeded"]),
+    result_ref:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._~-]{0,127}$/).nullable(),
+  }).strict()},
   ResearchComparison: { description: "Ordered authoritative ResearchRuns.", props: z.object({ runIds: z.array(z.string().regex(/^run_[a-f0-9]{20}$/)).min(1).max(20).refine(ids => new Set(ids).size === ids.length, "Resource IDs must be distinct") }).strict() },
   DailyTrack: { description: "Current DailyTrack from Core.", props: z.object({ trackId: z.string().regex(/^track_[a-f0-9]{20}$/) }).strict() },
   Table: {
@@ -158,6 +163,14 @@ export function createResearchA2UIView(input, surfaceId) {
     : input.view === "daily_track"
       ? { component: "DailyTrack", trackId: input.trackId }
       : { component: "AlphaProposal", ...input.proposal };
+  return surface(surfaceId,component);
+}
+
+export function experimentSurface(receipt,surfaceId) {
+  return surface(surfaceId,{component:"Experiment",...RESEARCH_A2UI_DEFINITIONS.Experiment.props.parse(receipt)});
+}
+
+function surface(surfaceId,component) {
   return { a2ui_operations: [
     { version: RESEARCH_A2UI_PROTOCOL_VERSION, createSurface: { catalogId: RESEARCH_A2UI_CATALOG_ID, surfaceId } },
     { version: RESEARCH_A2UI_PROTOCOL_VERSION, updateComponents: { surfaceId, components: [{ ...component, id: "root" }] } },

@@ -6,6 +6,8 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { Hono } from "hono";
 import { z } from "zod";
 import { Conversations } from "./conversations.mjs";
+import { chatResearch, receiveCompletion } from "./chat-research.mjs";
+import { callChatTool } from "./research-mcp.mjs";
 import { ResearchError } from "./errors.mjs";
 import { bootstrap, readResult } from "./reports.mjs";
 
@@ -23,13 +25,14 @@ async function body(c,schema) {
 
 export function mountWorkspace(app) {
   app.all(prefix + "/*",async c => {
+    if (!/^\/api\/workspace\/projects(?:\/|$)/.test(c.req.path)) return c.body(null,404);
     const actor = c.get("actor");
     const known = await c.env.DB.prepare("SELECT id FROM researchers WHERE workos_subject=?").bind(actor.subject).first("id");
     const researcher = known ?? (await bootstrap(c.env,actor.subject)).researcher_id;
     const stub = c.env.WORKSPACES.get(c.env.WORKSPACES.idFromName(researcher));
     const url = new URL(c.req.url);
     url.pathname = url.pathname.slice(prefix.length);
-    const options = {method:c.req.method};
+    const options = {method:c.req.method,headers:{"x-workspace-researcher":researcher}};
     if (c.req.method === "POST" && url.pathname.endsWith("/reports")) {
       const {result_ref} = await body(c,attach);
       const report = await readResult(c.env,actor,{result_ref});
@@ -45,6 +48,7 @@ export function mountWorkspace(app) {
 const api = new Hono();
 const service = c => c.env.workspace.conversations;
 const thread = "/projects/:project/conversations/:id";
+api.post("/events",async c=>c.json(await receiveCompletion(c.env.workspace,await c.req.json(),context),202));
 api.get("/projects",async c => c.json({items:await service(c).list()}));
 api.post("/projects",async c => c.json(await service(c).createProject((await body(c,title)).title),201));
 api.get("/projects/:project",async c => c.json(await service(c).project(c.req.param("project"))));
@@ -73,10 +77,13 @@ api.onError((error,c) => {
 export class PersonalWorkspace {
   constructor(state,env) {
     this.state = state;
+    this.env = env;
     this.ready = state.blockConcurrencyWhile(async () => {
       const storage = await openDurableObjectSqliteStorage(state.storage);
       const {models,model} = this.agent(env);
-      this.harness = await Harness.open(storage,{models,registry:createRegistry()},context);
+      const registry = createRegistry();
+      registry.install(chatResearch(this,env));
+      this.harness = await Harness.open(storage,{models,registry},context);
       this.conversations = new Conversations(this.harness,model);
       this.harness.resume();
     });
@@ -88,6 +95,9 @@ export class PersonalWorkspace {
     }});
     models.setProvider(openaiProvider());
     return {models,model:{provider:"openai",modelId:env.THESISTRACE_CHAT_MODEL}};
+  }
+  callResearch(actor,name,args) {
+    return callChatTool(this.env,actor,name,args);
   }
   async arm() {
     const at = Date.now()+60_000;
@@ -105,6 +115,13 @@ export class PersonalWorkspace {
   }
   async fetch(request) {
     await this.ready;
+    const researcher = request.headers.get("x-workspace-researcher");
+    if (!researcher || !this.env.WORKSPACES.idFromName(researcher).equals(this.state.id)) return new Response(null,{status:403});
+    this.researcher ??= await this.state.storage.get("researcher");
+    if (!this.researcher) {
+      await this.state.storage.put("researcher",researcher);
+      this.researcher = researcher;
+    }
     return api.fetch(request,{workspace:this});
   }
 }

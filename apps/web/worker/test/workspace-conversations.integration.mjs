@@ -1,36 +1,13 @@
+import {personalWorkspaceClient} from "./personal-workspace-client.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
-import { createTestHarness } from "wrangler";
 import { Hono } from "hono";
 import { mountLogin } from "../identity.mjs";
-import { workspaceClient } from "./workspace-client.mjs";
 import { loadMomentumReport, publishMomentumFixture } from "./momentum-fixture.mjs";
 
 test("a researcher's projects, independent Pi transcripts and report references survive a new device and object eviction",async t => {
-  const root = fileURLToPath(new URL("../../",import.meta.url));
-  const harness = createTestHarness({root,workers:[{config:{
-    name:"pi-workspace-acceptance",main:"worker/test/pi-worker-fixture.mjs",compatibility_date:"2026-11-19",
-    compatibility_flags:["nodejs_compat"],durable_objects:{bindings:[{name:"WORKSPACES",class_name:"TestWorkspace"}]},
-    migrations:[{tag:"v1",new_sqlite_classes:["TestWorkspace"]}],
-  }}]});
-  await harness.listen();
-  t.after(() => harness.close());
-  const runtime = harness.getWorker();
-  const {env,rest,restFor,subject,account} = await workspaceClient(t);
-  let dispatchError;
-  env.WORKSPACES = { idFromName:name => name, get:name => ({async fetch(request) {
-    const headers = new Headers(request.headers);
-    headers.set("x-fixture-object",name);
-    try {
-      return await runtime.fetch(request.url,{method:request.method,headers:Object.fromEntries(headers),
-        ...(request.body && {body:await request.text()})});
-    } catch (error) {
-      dispatchError = error;
-      throw error;
-    }
-  }}) };
+  const {runtime,env,rest,restFor,subject,account}=await personalWorkspaceClient(t);
   const device = await restFor(subject);
   const other = await restFor("user_unrelated");
   const fixture = await loadMomentumReport();
@@ -40,7 +17,7 @@ test("a researcher's projects, independent Pi transcripts and report references 
   const send = async (browser,path,value) => {
     const response = await browser(path,value === undefined ? {} : {method:"POST",body:JSON.stringify(value)});
     const entity = await response.json();
-    assert.ok(response.ok,dispatchError?.stack ?? JSON.stringify(entity));
+    assert.ok(response.ok,JSON.stringify(entity));
     return entity;
   };
   const a = await send(rest,endpoint,{title:"动量"});

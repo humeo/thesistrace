@@ -68,6 +68,7 @@ const researchA2UICatalog = createCatalog(
     Formula: ({ props }) => <FormulaSurface expression={props.expression} label={props.label} />,
     AlphaProposal: ({ props }) => <AlphaProposalSurface props={props} />,
     ResearchRun: ({ props }) => <ResearchResourceList kind="run" ids={[props.runId]} />,
+    Experiment: ({props})=><ExperimentCard {...props} />,
     ResearchComparison: ({ props }) => <ResearchResourceList kind="run" ids={props.runIds} />,
     DailyTrack: ({ props }) => <ResearchResourceList kind="track" ids={[props.trackId]} />,
     Table: ({ props }) => <ResearchTable {...props} />,
@@ -78,6 +79,14 @@ const researchA2UICatalog = createCatalog(
     includeBasicCatalog: false,
   },
 );
+
+function ExperimentCard({experiment_id,state,result_ref}:z.infer<typeof researchA2UICatalogDefinitions.Experiment.props>) {
+  const {t}=useTranslation("projects");
+  return <Card size="small" title={<a href={"/research?"+new URLSearchParams({experiment:experiment_id})}>{t("experiment")} <code>{experiment_id}</code></a>}>
+    <p>{t(state === "queued" ? "queuedState" : state === "failed" ? "failedState" : state)}</p>
+    {result_ref && <a href={"/research?"+new URLSearchParams({report:result_ref})}>{t("openReport")} <code>{result_ref}</code></a>}
+  </Card>;
+}
 
 function AlphaProposalSurface({ props }: { props: z.infer<typeof researchA2UICatalogDefinitions.AlphaProposal.props> }) {
   const { t } = useTranslation("chat");

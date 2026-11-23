@@ -4,7 +4,7 @@ import { chromium, expect } from "@playwright/test";
 import { preview } from "vite";
 
 // Use the production bundle with an independently sealed Gateway session per browser context.
-export async function checkWorkspaceDesktop(t, firstDevice, secondDevice, resultRef,newerRef) {
+async function desktop(t) {
   const root = fileURLToPath(new URL("../../",import.meta.url));
   const server = await preview({root,configFile:false,preview:{host:"127.0.0.1",port:0},logLevel:"error"});
   t.after(() => server.close());
@@ -21,6 +21,24 @@ export async function checkWorkspaceDesktop(t, firstDevice, secondDevice, result
     });
     return context.newPage();
   }
+  return {origin,device};
+}
+
+export async function checkCompletionDesktop(t,session,project,chat,experiment,ref) {
+  const {origin,device}=await desktop(t);
+  const page=await device(session);
+  await page.goto(origin+"/workspace?"+new URLSearchParams({project,chat}));
+  await expect(page.getByRole("link",{name:new RegExp(experiment)})).toHaveCount(2);
+  const report=page.getByRole("link",{name:new RegExp(ref)});
+  await expect(report).toBeVisible();
+  if (process.env.THESISTRACE_COMPLETION_EVIDENCE) await page.screenshot({path:process.env.THESISTRACE_COMPLETION_EVIDENCE});
+  await report.click();
+  await expect(page.getByText(ref,{exact:true})).toBeVisible();
+  await expect(page.getByText("0.9973303670745273",{exact:true})).toBeVisible();
+}
+
+export async function checkWorkspaceDesktop(t, firstDevice, secondDevice, resultRef,newerRef) {
+  const {origin,device}=await desktop(t);
   const first = await device(firstDevice);
   await first.goto(origin + "/research?report=" + encodeURIComponent(resultRef));
   await first.getByRole("link",{name:/Discuss in workspace|在工作区讨论/}).click();
