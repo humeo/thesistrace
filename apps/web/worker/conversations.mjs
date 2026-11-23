@@ -20,7 +20,7 @@ async function message(entry,chat,tx) {
     return experimentCard(entry.id,{...entry.data,result_ref:origin.result_ref ?? null});
   }
   if (entry.kind==="research.finished") {
-    return experimentCard(entry.id,entry.data);
+    return {...experimentCard(entry.id,entry.data),starts_turn:true};
   }
   if (entry.kind === "research.report") return {id:entry.id,kind:"report",...entry.data};
   if (!["research.input","pi.user","pi.assistant"].includes(entry.kind)) return null;

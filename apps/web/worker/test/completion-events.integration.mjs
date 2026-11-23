@@ -71,9 +71,6 @@ test("a Pi research tool returns its receipt immediately and admits each termina
   assert.equal(claim.experiment_id,id);
   const watch=process.env.THESISTRACE_TEST_DESKTOP==="1" ?
     await (await import("./workspace-desktop.mjs")).watchCompletionDesktop(t,browser,project.id,origin.split("/").at(-1),id,input) : null;
-  await scripts([{text:"它衡量因子排序与后续收益排序之间的关系。"}]);
-  await send("Rank IC 是什么？");
-  await after(h=>!h.running && h.messages.filter(m=>m.kind==="assistant").length===2);
   assert.equal((await api(rest,"/api/experiments/"+id)).state,"running");
   const fixture=await loadMomentumReport();
   const resultRef="result_"+claim.lease_id;
@@ -124,6 +121,10 @@ test("a Pi research tool returns its receipt immediately and admits each termina
     (await api(browser,"/api/results/"+resultRef+"/tables/factor_summary")).rows[0].values.value);
   const failId=await experiment();
   const failLease=await(await machine("claim")).json();
+  await scripts([{text:"它衡量因子排序与后续收益排序之间的关系。"}]);
+  await send("Rank IC 是什么？");
+  await after(h=>!h.running && h.messages.some(m=>m.text==="它衡量因子排序与后续收益排序之间的关系。"));
+  assert.equal((await api(rest,"/api/experiments/"+failId)).state,"running");
   await scripts([{text:"执行器报告了失败。"}]);
   assert.equal((await machine("experiments/"+failId+"/leases/"+failLease.lease_id+"/fail")).status,204);
   await after(h=>!h.running && h.messages.some(m=>m.experiment_id===failId && m.state==="failed"));

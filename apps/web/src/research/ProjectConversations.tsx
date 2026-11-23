@@ -14,7 +14,7 @@ type Named = {id:string;title:string};
 type Reference = {experiment_id:string;result_ref:string};
 type Project = Named & {conversations:{id:string;title:string|null}[];reports:{experiment_id:string;result_ref:string|null}[]};
 type Message = {id:number;kind:"user" | "assistant";text:string;failure?:string} | ({id:number;kind:"report"} & Reference) |
-  {id:number;kind:"experiment";experiment_id:string;result_ref:string|null;surface:Record<string,unknown>};
+  {id:number;kind:"experiment";experiment_id:string;result_ref:string|null;surface:Record<string,unknown>;starts_turn?:true};
 type Queued = {id:number;kind:"user";text:string} | Extract<Message,{kind:"experiment"}>;
 type History = {messages:Message[];before:number | null;running:boolean;partial:string;queued:Queued[];awaiting_completion:boolean};
 const projects = "/api/workspace/projects";
@@ -71,7 +71,7 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
   });
   const latest = history.data?.pages[0];
   const items = history.data?.pages.slice().reverse().flatMap(page => page.messages) ?? [];
-  const turnStart=items.map(item=>item.kind).lastIndexOf("user");
+  const turnStart=items.map(item=>item.kind==="user" || (item.kind==="experiment" && !!item.starts_turn)).lastIndexOf(true);
   const latestRefs=[...items.slice(Math.max(0,turnStart)),...(latest?.queued ?? [])]
     .filter(item=>item.kind==="experiment").map(item=>item.experiment_id).reverse();
   const details=new Set([...new Set(latestRefs)].slice(0,5));
