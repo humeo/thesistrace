@@ -49,7 +49,7 @@ export async function ownerUsage(env, subject) {
 
 // The transaction decides which caller reserved a run. A lost response, concurrent
 // request, or exhausted quota must still leave the original receipt available.
-export async function admitExperiment(db, owner, command, hash, frozen, authorizeSources) {
+export async function admitExperiment(db, owner, command, hash, frozen, authorizeSources,notifyChat=false) {
   const id = crypto.randomUUID();
   const created = new Date();
   const quotaDay = dayFormat.format(created);
@@ -58,8 +58,8 @@ export async function admitExperiment(db, owner, command, hash, frozen, authoriz
   const name = command.name ?? (kind === "factor_evaluation" ? "因子评估" : "策略回测");
   const write = db.prepare(`
     INSERT INTO experiments (experiment_id, researcher_id, request_id, request_hash, data_ref, folder_id,
-      kind, name, hypothesis, origin_json, plan_ref, frozen_json, total_sessions, quota_day, created_at)
-    SELECT ?, u.id, ?, ?, ?, f.id, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      kind, name, hypothesis, origin_json, plan_ref, frozen_json, total_sessions, quota_day, created_at,notify_chat)
+    SELECT ?, u.id, ?, ?, ?, f.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
     FROM researchers u JOIN research_folders f ON f.researcher_id=u.id
     WHERE u.id=? AND f.id=? AND
       (SELECT COUNT(*) FROM experiments WHERE researcher_id=u.id AND quota_day=?
@@ -68,7 +68,7 @@ export async function admitExperiment(db, owner, command, hash, frozen, authoriz
     ON CONFLICT(researcher_id, request_id) DO NOTHING`).bind(
     id, command.request_id, hash, frozen.run.data_ref, kind, name, command.hypothesis ?? null,
     command.derived_from ? JSON.stringify(command.derived_from) : null, frozen.plan_ref,
-    JSON.stringify(frozen), frozen.total_sessions, quotaDay, created.toISOString(), owner, folder,
+    JSON.stringify(frozen), frozen.total_sessions, quotaDay, created.toISOString(),Number(notifyChat), owner, folder,
     quotaDay, quotaPolicy.plans.free.daily_run_limit, quotaPolicy.plans.pro.daily_run_limit,
     quotaPolicy.plans.max.daily_run_limit,
   );

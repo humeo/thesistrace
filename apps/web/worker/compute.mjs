@@ -1,5 +1,6 @@
 import { ResearchError } from "./errors.mjs";
 import { validateResponse } from "./contract.mjs";
+import { notifyExperiment } from "./completion-events.mjs";
 
 const leaseSeconds = 120;
 const leaseConflict = () => new ResearchError("STATE_CONFLICT", "This node does not hold the current experiment lease");
@@ -79,6 +80,7 @@ async function publish(c) {
       (SELECT 1 FROM published_results WHERE result_ref=? AND owner_id=?)`).bind(ref,JSON.stringify(metrics),id,lease,node,ref,id),
   ]);
   if (!insert.meta.changes && !(await previous())) throw leaseConflict();
+  await notifyExperiment(c.env,id);
   return c.json({ result_ref: ref });
 }
 
@@ -97,6 +99,7 @@ export function mountCompute(app) {
     const result = await c.env.DB.prepare("UPDATE experiments SET state='failed',error_json=? WHERE " + currentLease)
       .bind(JSON.stringify({code:"EXECUTION_FAILED",message:"Experiment execution failed",retryable:false}),...leaseArgs(c)).run();
     if (!result.meta.changes) throw leaseConflict();
+    await notifyExperiment(c.env,c.req.param("experiment"));
     return c.body(null,204);
   });
 }

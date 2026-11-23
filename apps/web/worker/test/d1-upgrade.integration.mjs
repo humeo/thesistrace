@@ -48,4 +48,17 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   assert.deepEqual(await query("SELECT workos_subject,plan_tier,manifest_key FROM researchers JOIN published_results ON id=researcher_id"),
     [{ workos_subject:"test-user", plan_tier:"free", manifest_key:"fixture/report.json" }]);
   assert.equal((await query("SELECT name FROM pragma_table_info('experiments') WHERE name='lease_id'")).length,1);
+  const events = "0005_chat_completion_events.sql";
+  await invoke("export","DB","--output","before-events.sql");
+  assert.match(await readFile(path.join(dir,"before-events.sql"),"utf8"),/fixture\/report\.json/);
+  await writeFile(path.join(migrations,events),(await readFile(new URL(events,source),"utf8"))+"\nDROP TABLE deliberately_missing;");
+  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("deliberately_missing"));
+  assert.equal((await query("SELECT name FROM pragma_table_info('experiments') WHERE name='notify_chat'")).length,0);
+  assert.equal((await query("SELECT name FROM sqlite_master WHERE name='notify_experiment_finished'")).length,0);
+  await install(events);
+  await apply();
+  await apply();
+  assert.equal((await query("SELECT name FROM d1_migrations")).length,5);
+  assert.deepEqual(await query("SELECT workos_subject,manifest_key FROM researchers JOIN published_results ON id=researcher_id"),
+    [{workos_subject:"test-user",manifest_key:"fixture/report.json"}]);
 });

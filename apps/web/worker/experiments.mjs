@@ -4,6 +4,7 @@ import { contentHash, experimentIntent } from "./experiment-intent.mjs";
 import { admitExperiment, experimentDetail, previousReceipt } from "./experiment-store.mjs";
 import { signalRequirements } from "./factor-expression.mjs";
 import { bootstrap } from "./reports.mjs";
+import { notifyExperiment } from "./completion-events.mjs";
 
 function requireScopes(actor, scopes) {
   for (const scope of scopes) {
@@ -110,7 +111,7 @@ export async function submitExperiment(env, actor, raw) {
   const frozen = { plan, run, resolved_signals: resolved, signals: { subject: subject.signal_ref }, compile_hash: compileHash,
     plan_ref: "plan_" + await contentHash(plan), source_scopes: [...scopes], data_manifest_key: version.manifest_key,
     evidence_policy: factorEvidence(task, run.evidence_level), total_sessions: total };
-  return admitExperiment(env.DB, owner, command, hash, frozen, authorize);
+  return admitExperiment(env.DB, owner, command, hash, frozen, authorize,actor.source === "chat");
 }
 
 export async function getExperiment(env, actor, query) {
@@ -119,4 +120,29 @@ export async function getExperiment(env, actor, query) {
   const owner = await env.DB.prepare("SELECT id FROM researchers WHERE workos_subject=?").bind(actor.subject).first("id");
   if (!owner) throw new ResearchError("NOT_FOUND", "Experiment was not found");
   return experimentDetail(env.DB, owner, query);
+}
+
+export async function cancelExperiment(env,actor,query) {
+  requireScopes(actor,["research:cancel"]);
+  validateInput("cancel_experiment",query);
+  const owner = await env.DB.prepare("SELECT id FROM researchers WHERE workos_subject=?").bind(actor.subject).first("id");
+  if (!owner) throw new ResearchError("NOT_FOUND","Experiment was not found");
+  const {id,request_id} = query;
+  const db = env.DB;
+  const [insert,,read] = await db.batch([
+    db.prepare(`INSERT INTO experiment_cancellations(researcher_id,request_id,experiment_id,state)
+      SELECT researcher_id,?,experiment_id,CASE WHEN state IN ('queued','running') THEN 'cancelling' ELSE state END
+      FROM experiments WHERE researcher_id=? AND experiment_id=? ON CONFLICT DO NOTHING`).bind(request_id,owner,id),
+    db.prepare(`UPDATE experiments SET state='cancelled',lease_expires=NULL,
+      quota_state=CASE WHEN quota_state='reserved' THEN 'released' ELSE quota_state END
+      WHERE researcher_id=? AND experiment_id=? AND state IN ('queued','running','cancelling')
+      AND EXISTS (SELECT 1 FROM experiment_cancellations WHERE researcher_id=? AND request_id=? AND experiment_id=?)`)
+      .bind(owner,id,owner,request_id,id),
+    db.prepare("SELECT experiment_id,state FROM experiment_cancellations WHERE researcher_id=? AND request_id=?").bind(owner,request_id),
+  ]);
+  const receipt = read.results[0];
+  if (!receipt) throw new ResearchError("NOT_FOUND","Experiment was not found");
+  if (receipt.experiment_id !== id) throw new ResearchError("IDEMPOTENCY_CONFLICT","This cancellation key belongs to another experiment","/request_id");
+  await notifyExperiment(env,id);
+  return {...receipt,request_id,replayed:!insert.meta.changes};
 }
