@@ -6,6 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ResearchError } from "./errors.mjs";
 import { cancelExperiment, cancelExperimentOutcome, getExperiment, submitExperiment, validatePlan } from "./experiments.mjs";
+import {submitBatch,getBatch,listBatches,cancelBatch} from "./research-batches.mjs";
 import { readResult } from "./reports.mjs";
 import {lookupCatalog} from "./catalog.mjs";
 import {listExperiments,listResearchFolders} from "./research-lists.mjs";
@@ -19,6 +20,10 @@ export function researchToolDescriptor(name) {
 export function researchServer(env,actor) {
   const server = new Server({ name: "thesistrace-research", version: "1.0.0" }, { capabilities: { tools: {} } });
   const commands = new Map([
+    ["submit_research_batch",{scopes:["research:execute"],execute:submitBatch}],
+    ["get_research_batch",{scopes:["research:read"],execute:getBatch}],
+    ["list_research_batches",{scopes:["research:read"],execute:listBatches}],
+    ["cancel_research_batch",{scopes:["research:cancel"],execute:cancelBatch}],
     ["lookup_catalog",{scopes:["research:read"],execute:lookupCatalog}],
     ["list_experiments",{scopes:["research:read"],execute:listExperiments}],
     ["list_research_folders",{scopes:["research:read"],execute:listResearchFolders}],

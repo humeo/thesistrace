@@ -8,6 +8,7 @@ from test_momentum_research import momentum_market
 from thesistrace.data.cloud_publication import stage_dataset
 from thesistrace.data.generation_store import MountedGenerationStore
 from thesistrace.data.r2_generation import R2GenerationStore
+from thesistrace.migrations.cloud_membership_0011 import certify as certify_membership
 from thesistrace.migrations.cloud_settlement_0010 import certify
 
 
@@ -46,3 +47,22 @@ def test_existing_certified_snapshot_acquires_settlement_evidence_without_republ
 
     with pytest.raises(ValueError, match="verification failed"):
         certify(versions, restored, corrupt, put)
+
+    retained = {
+        key: body for key, body in objects.items() if not key.startswith("data/membership/")
+    }
+    objects = retained.copy()
+    membership_receipt = certify_membership(versions, restored, objects.__getitem__, put)
+    directory = objects[f"data/membership/{generation}.json"]
+    assert sha256(directory).hexdigest() in membership_receipt
+    asset = "equity:000001.SZ"
+    shard = sha256(asset.encode()).hexdigest()[:2]
+    digest = json.loads(directory)["pages"][shard]
+    spans = json.loads(objects[f"data/membership/pages/{digest}.json"])[asset]["top300"]
+    assert spans and spans[0][0] <= spans[0][1]
+    assert certify_membership(versions, restored, objects.__getitem__, put) == membership_receipt
+    assert retained.items() <= objects.items()
+    with pytest.raises(ValueError, match="verification failed"):
+        certify_membership(
+            versions, restored, lambda key: b"{}" if "/pages/" in key else objects[key], put
+        )

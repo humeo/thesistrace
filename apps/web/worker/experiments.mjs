@@ -160,15 +160,20 @@ export async function submitExperiment(env, actor, raw) {
   const authorize = scopes => requireScopes(actor, scopes);
   const replay = await previousReceipt(env.DB, owner, command.request_id, hash, authorize);
   if (replay) return replay;
+  const frozen=await prepareExperiment(env,actor,owner,command);
+  return admitExperiment(env.DB,owner,command,hash,frozen,authorize,actor.source==="chat");
+}
+
+export async function prepareExperiment(env,actor,owner,command) {
   const scopes = new Set();
-  function useScope(scope) { authorize([scope]); scopes.add(scope); }
+  function useScope(scope) { requireScopes(actor,[scope]); scopes.add(scope); }
   await resolveOrigin(env.DB, owner, command.derived_from, useScope);
   const {frozen}=await compileHistorical(env,owner,command.plan,command.run,useScope);
   if (command.expected_compile_hash && command.expected_compile_hash !== frozen.compile_hash) {
     throw new ResearchError("COMPILE_HASH_MISMATCH", "Plan differs from preview", "/expected_compile_hash");
   }
   frozen.source_scopes=[...scopes];
-  return admitExperiment(env.DB, owner, command, hash, frozen, authorize,actor.source === "chat");
+  return frozen;
 }
 
 export async function getExperiment(env, actor, query) {

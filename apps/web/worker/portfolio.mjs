@@ -10,13 +10,18 @@ const path="/plan/task/strategy";
 const invalid=(message,field)=>{throw new ResearchError("INVALID_PLAN",message,field);};
 const absent=()=>new ResearchError("NOT_FOUND","Source account was not found","/run/initial_state/account_ref");
 
-async function settlementIndex(env,generation){
+export async function settlementIndex(env,generation){
   const directory=await env.REPORTS.get("data/settlement/"+generation+".json");
   if(!directory)throw new ResearchError("TEMPORARILY_UNAVAILABLE","Settlement index is unavailable");
   const index=await directory.json();
   if(index.generation_sha256!==generation)
     throw new ResearchError("TEMPORARILY_UNAVAILABLE","Settlement index differs from its generation");
   return index;
+}
+
+export function decisionDue(schedule,sessions,day,start,firstStartsMonth){
+  if(schedule.rule==="first_session_of_month")return day===0?firstStartsMonth:sessions[day-1].slice(0,7)!==sessions[day].slice(0,7);
+  return schedule.rule==="every_session" || (day-start)%schedule.every_sessions===0;
 }
 
 async function checkOpeningTime(env,manifest,strategy,period){
@@ -28,9 +33,7 @@ async function checkOpeningTime(env,manifest,strategy,period){
   const start=sessions.indexOf(period.decision_from);
   if(decision<start || sessions[decision]>period.decision_to)return;
   const index=await settlementIndex(env,manifest.generation_sha256);
-  const due=schedule.rule==="first_session_of_month" ?
-    (decision===0?index.first_starts_month:sessions[decision-1].slice(0,7)!==sessions[decision].slice(0,7)) :
-    schedule.rule==="every_session" || (decision-start)%schedule.every_sessions===0;
+  const due=decisionDue(schedule,sessions,decision,start,index.first_starts_month);
   if(due && !index.opening_intervals["equity:"+policy.asset]?.some(([first,last])=>first<=end && end<=last))
     throw new SnapshotCoverageError("The dataset does not establish when this asset first traded",
       "/run/period/observe_through",null,"OPEN_TIME_UNVERIFIABLE");

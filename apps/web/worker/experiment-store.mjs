@@ -49,29 +49,43 @@ export async function ownerUsage(env, subject) {
 
 // The transaction decides which caller reserved a run. A lost response, concurrent
 // request, or exhausted quota must still leave the original receipt available.
-export async function admitExperiment(db, owner, command, hash, frozen, authorizeSources,notifyChat=false) {
-  const id = crypto.randomUUID();
-  const created = new Date();
+export function experimentInsert(db,{owner,command,hash,frozen,id,created,notifyChat=false,batchId=null}) {
   const quotaDay = dayFormat.format(created);
   const folder = command.folder_id ?? "folder_default";
   const kind = frozen.plan.task.kind;
   const name = command.name ?? (kind === "factor_evaluation" ? "因子评估" : "策略回测");
-  const write = db.prepare(`
+  return db.prepare(`
     INSERT INTO experiments (experiment_id, researcher_id, request_id, request_hash, data_ref, folder_id,
       kind, name, hypothesis, origin_json, plan_ref, frozen_json, total_sessions, quota_day, created_at,notify_chat)
     SELECT ?, u.id, ?, ?, ?, f.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
     FROM researchers u JOIN research_folders f ON f.researcher_id=u.id
-    WHERE u.id=? AND f.id=? AND
+    WHERE u.id=? AND f.id=? AND (? IS NULL OR EXISTS(SELECT 1 FROM research_batches WHERE batch_id=?)) AND
       (SELECT COUNT(*) FROM experiments WHERE researcher_id=u.id AND quota_day=?
         AND quota_state IN ('reserved','consumed')) <
       (CASE u.plan_tier WHEN 'free' THEN ? WHEN 'pro' THEN ? WHEN 'max' THEN ? END)
     ON CONFLICT(researcher_id, request_id) DO NOTHING`).bind(
     id, command.request_id, hash, frozen.run.data_ref, kind, name, command.hypothesis ?? null,
     command.derived_from ? JSON.stringify(command.derived_from) : null, frozen.plan_ref,
-    JSON.stringify(frozen), frozen.total_sessions, quotaDay, created.toISOString(),Number(notifyChat), owner, folder,
+    JSON.stringify(frozen), frozen.total_sessions, quotaDay, created.toISOString(),Number(notifyChat), owner, folder, batchId,batchId,
     quotaDay, quotaPolicy.plans.free.daily_run_limit, quotaPolicy.plans.pro.daily_run_limit,
     quotaPolicy.plans.max.daily_run_limit,
   );
+}
+
+export function batchReservation(db,{batchId,owner,command,hash,scopes,scope,created,notifyChat}){
+  return db.prepare(`INSERT INTO research_batches(batch_id,researcher_id,request_id,request_hash,batch_kind,scope_json,source_scopes,created_at,notify_chat)
+    SELECT ?,id,?,?,?,?,?,?,? FROM researchers WHERE id=? AND
+      (SELECT count(*) FROM experiments WHERE researcher_id=? AND quota_day=? AND quota_state IN ('reserved','consumed'))+?
+      <= CASE plan_tier WHEN 'free' THEN ? WHEN 'pro' THEN ? WHEN 'max' THEN ? END
+    ON CONFLICT(researcher_id,request_id) DO NOTHING`)
+    .bind(batchId,command.request_id,hash,command.batch_kind,JSON.stringify(scope),JSON.stringify(scopes),
+      created.toISOString(),Number(notifyChat),owner,owner,dayFormat.format(created),command.items.length,
+      quotaPolicy.plans.free.daily_run_limit,quotaPolicy.plans.pro.daily_run_limit,quotaPolicy.plans.max.daily_run_limit);
+}
+
+export async function admitExperiment(db, owner, command, hash, frozen, authorizeSources,notifyChat=false) {
+  const id=crypto.randomUUID(),folder=command.folder_id??"folder_default";
+  const write=experimentInsert(db,{id,owner,command,hash,frozen,created:new Date(),notifyChat});
   const [, record, folders] = await db.batch([write,
     db.prepare("SELECT * FROM experiments WHERE researcher_id=? AND request_id=?").bind(owner, command.request_id),
     db.prepare("SELECT id FROM research_folders WHERE researcher_id=? AND id=?").bind(owner, folder),

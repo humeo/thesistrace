@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import { applyAuthHeaders, createBrowserAuth, createDelegateVerifier, mountLogin, protectedResource } from "./identity.mjs";
 import { ResearchError } from "./errors.mjs";
 import { cancelExperiment, getExperiment, submitExperiment, validatePlan } from "./experiments.mjs";
+import {submitBatch,getBatch,listBatches,cancelBatch} from "./research-batches.mjs";
 import { ownerUsage } from "./experiment-store.mjs";
 import {dataOverview,lookupCatalog} from "./catalog.mjs";
 import {mountDataOperations} from "./operator-data.mjs";
@@ -107,6 +108,14 @@ function listQuery(c) {
   if(Object.hasOwn(query,"limit"))query.limit=Number(query.limit);
   return query;
 }
+app.post("/api/research-batches",async c=>c.json(await submitBatch(c.env,c.get("actor"),await c.req.json().catch(()=>null)),202));
+app.get("/api/research-batches",async c=>c.json(await listBatches(c.env,c.get("actor"),listQuery(c))));
+app.get("/api/research-batches/:id",async c=>c.json(await getBatch(c.env,c.get("actor"),{...c.req.query(),id:c.req.param("id")})));
+app.post("/api/research-batches/:id/cancel",async c=>{
+  const data=await c.req.json().catch(()=>null);
+  if(!data || typeof data!=="object" || Object.hasOwn(data,"id"))throw new ResearchError("INVALID_INPUT","Expected cancellation request");
+  return c.json(await cancelBatch(c.env,c.get("actor"),{...data,id:c.req.param("id")}));
+});
 app.get("/api/experiments",async c=>c.json(await listExperiments(c.env,c.get("actor"),listQuery(c))));
 app.get("/api/research-folders",async c=>c.json(await listResearchFolders(c.env,c.get("actor"),listQuery(c))));
 app.get("/api/results/:ref", async c => c.json(await readResult(c.env, c.get("actor"), validatedResult({

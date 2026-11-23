@@ -1422,6 +1422,33 @@ class MountedGenerationStore:
                     "basis_carried_from": prior,
                 }
 
+    def universe_membership_intervals(self, generation):
+        """Index the decision sessions on which a fixed security belongs to a named universe."""
+        root = self._read_family_generation_root(generation)
+        sessions = root["research_sessions"]
+        ordinals = {day: i for i, day in enumerate(sessions)}
+        table = self._family_table_reference(
+            root, "equity.liquidity_universe", "liquidity_universes"
+        )
+        by_asset = {}
+        for start in range(0, len(sessions), GENERATION_SESSION_PARTITION_COUNT):
+            days = set(sessions[start:start + GENERATION_SESSION_PARTITION_COUNT])
+            rows = self._open_table_sessions(
+                *table, selected_sessions=days,
+                columns={"session", "universe", "status", "instrument_ids"},
+            )
+            for row in sorted(rows, key=lambda r: str(r["session"])):
+                if row["status"] != "available":
+                    continue
+                i = ordinals[str(row["session"])]
+                for asset in row["instrument_ids"]:
+                    spans = by_asset.setdefault(asset, {}).setdefault(row["universe"], [])
+                    if spans and spans[-1][1] == i - 1:
+                        spans[-1][1] = i
+                    else:
+                        spans.append([i, i])
+        return by_asset
+
     def first_trade_coverage(self, generation):
         """Index observed opening times by instrument and contiguous research-session interval."""
         root = self._read_family_generation_root(generation)

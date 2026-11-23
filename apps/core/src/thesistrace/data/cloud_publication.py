@@ -44,6 +44,7 @@ def stage_dataset(
     admission = admission_manifest(data_ref, generations.open_admission(generation))
     admission["benchmark_sha256"] = benchmark_hash
     stage_settlement_coverage(generations, generation, put, check)
+    stage_membership_coverage(generations, generation, put, check)
 
     pages = stage_inventory(
         generations,
@@ -76,6 +77,24 @@ def write_json(key, document, put, check):
     check()
     put(key, content, digest)
     return digest
+
+
+def stage_membership_coverage(store, generation, put, check):
+    """Share immutable membership pages between snapshots and read one page per fixed asset."""
+    pages = {}
+    for asset, spans in store.universe_membership_intervals(generation).items():
+        prefix = hashlib.sha256(asset.encode()).hexdigest()[:2]
+        pages.setdefault(prefix, {})[asset] = spans
+    directory = {}
+    for prefix, page in sorted(pages.items()):
+        raw = canonical_json_bytes(page)
+        digest = hashlib.sha256(raw).hexdigest()
+        check()
+        put(f"data/membership/pages/{digest}.json", raw, digest)
+        directory[prefix] = digest
+    return write_json(f"data/membership/{generation}.json", {
+        "generation_sha256": generation, "pages": directory,
+    }, put, check)
 
 
 def stage_settlement_coverage(store, generation, put, check):
