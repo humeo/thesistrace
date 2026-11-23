@@ -5756,7 +5756,7 @@
         "copy": "D1",
         "sourced_from": "Market1",
         "available_through": "2025-09-18",
-        "baseline_session": "2025-09-17",
+        "baseline_session": "2025-09-16",
         "all_transferred_assets_have_verified_closes": true
       },
       "DMember": {"copy": "D1", "universe": "UMoving", "market_prices_and_tradeability": "同 D1，股票池退出不妨碍已冻结订单正常撮合。"},
@@ -10923,7 +10923,7 @@
               },
               "run": {
                 "data_ref": "DRecall",
-                "period": {"decision_from": "2025-09-18", "decision_to": "2025-09-18"},
+                "period": {"decision_from": "2025-09-17", "decision_to": "2025-09-17"},
                 "initial_state": {"kind": "snapshot", "account_ref": "FAccount16"}
               }
             },
@@ -10931,7 +10931,7 @@
             "rest_status": 403,
             "actor": "research_runner",
             "created_experiments": 0,
-            "when": "9 月 18 日收盘后 DRecall 已就绪。使用内联策略，首次请求欠缺账户来源读取权，另一个已授权身份可提交。"
+            "when": "9 月 18 日收盘后，用 DRecall 回测 17 日。FAccount16 结算于 16 日收盘。内联策略在缺少来源读取权时被拒，另一具备该权限的身份可提交。"
           },
           {
             "operation": "submit",
@@ -10957,13 +10957,13 @@
               },
               "run": {
                 "data_ref": "DRecall",
-                "period": {"decision_from": "2025-09-18", "decision_to": "2025-09-18"},
+                "period": {"decision_from": "2025-09-17", "decision_to": "2025-09-17"},
                 "initial_state": {"kind": "snapshot", "account_ref": "FAccount16"}
               }
             },
             "expect": {"experiment_id": "EAllowedReuse", "state": "queued"},
             "actor": "tracking_runner",
-            "when": "9 月 18 日收盘后 DRecall 已就绪。使用内联策略，首次请求欠缺账户来源读取权，另一个已授权身份可提交。"
+            "when": "9 月 18 日收盘后，用 DRecall 回测 17 日。FAccount16 结算于 16 日收盘。内联策略在缺少来源读取权时被拒，另一具备该权限的身份可提交。"
           },
           {
             "operation": "manifest",

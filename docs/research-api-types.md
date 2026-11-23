@@ -386,7 +386,7 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 | 预检与实际覆盖 `preflight_coverage_scope` | 对 U40 预检，查同输入已发布结果 | 预检给 `max_assets=40`。日表给 30、12 个实际得分，`factor_missing_counts` 说明具体缺口 |
 | 固定证券的批次受理 `fixed_asset_batch_scope` | 单跑与批跑 A01，再提交含池外 A31 的一批 | 合法成员现金、持仓和成交相等。非法项指明 `item_key` 与路径，整批零受理。调度日检查成员，次日执行沿用单跑语义 |
 | 删除后重放登记 `deleted_request_replay` | 登记、停止、本人 REST 删除，从另一端重发原登记键 | 原 ID、`replayed=true`、零新增项目。旧引用 404，改本金同键 409，原删除键再次 204 |
-| 按来源授权 `result_source_permissions` | 用两类单独的读取授权访问同一研究者的两类结果，并在续页前撤权 | 正确来源能读清单、表和证据。错误来源 403，其他研究者或未知引用 404。复用跟踪账户还需跟踪读取权 |
+| 按来源授权 `result_source_permissions` | 用两类单独的读取授权访问同一研究者的两类结果，并在续页前撤权 | 正确来源能读清单、表和证据。错误来源 403，其他研究者或未知引用 404。复用跟踪账户还需跟踪读取权。B 的回测首日紧接账户的结算交易日，请求可稍后提交 |
 | [日频先卖后买](research-refactor-design.md#acceptance-sell-before-buy) `stage_sell_before_buy` | 同一收盘目标分别用次日开盘、收盘，再对照禁止卖出的开盘 | `terminal_holdings` 核对 100 股 A01、200 股 A01、200 股原持仓 A02。`portfolio_daily_account` 的现金依次为 999.10、198.74、0.00 元 |
 | [所选指标与排行](research-refactor-design.md#acceptance-selected-factor-metrics) `selected_metrics_and_ranking` | 分别只选五组收益和只选 Rank IC，再不带日期查询四个实验 | 清单列出所选指标、日表区分覆盖列与样本不足、分组表按选择发布。榜单恰有两行，分别为同一因子上半年 0.08 和全年 0.06 |
 | [排行默认值](research-refactor-design.md#acceptance-backend-defaults) `default_experiment_ranking` | 只传五日 Rank IC、空请求、显式排序与选列、跨端续页 | 省略排序时分别按成绩或创建时间排序。默认榜单带成绩及区间，显式投影忠实返回 |
