@@ -82,7 +82,7 @@ export function mountOrganization(app){
     return async c=>{
       const id=c.req.param("id");
       let raw;
-      if(status===204)raw={id,request_id:c.req.header("Idempotency-Key")};
+      if(status===204)raw={id,request_id:c.req.header("Idempotency-Key")??null};
       else{
         raw=await c.req.json().catch(()=>null);
         if(!raw || typeof raw!=="object" || Array.isArray(raw) || Object.hasOwn(raw,"id"))
