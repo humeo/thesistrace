@@ -4,6 +4,18 @@
 
 源库若仍为 PostgreSQL 0011，先取得同一时间点的数据库、对象桶、行情和指数目录备份，在隔离环境恢复。依次对副本执行仓库中 0012 至 0018 的版本迁移，每一步先备份、核对迁移结果和数据，再继续下一步。到达 0018 后，以下步骤中的源是这份已升级的副本。迁移期间保留最初的 0011 备份，以便独立恢复和核对。
 
+在副本上通过 `uv run --project apps/core python -m thesistrace.migrations.<模块>` 执行各版命令。按下表顺序，先运行检查，核对输出后再以 `--apply --database-backup <该步之前的已验证备份文件>` 应用。
+
+| 目标 PostgreSQL 版本 | 模块 | 额外输入 |
+|---|---|---|
+| 0012 | `published_generations_0012` | 检查和应用均需 `--data-mount <副本行情目录>` |
+| 0013 | `factor_metrics_0013` | — |
+| 0014 | `experiment_pages_0014` | — |
+| 0015 | `research_management_0015` | — |
+| 0016 | `forward_registration_0016` | — |
+| 0017 | `source_grants_0017` | — |
+| 0018 | `research_versions_0018` | 应用时还需 `--object-backup <已验证的对象存储备份文件>` |
+
 1. 在取源备份前暂停源端的写入、计算、行情更新与清理。给迁移命令配置源 Core 的 PostgreSQL、对象桶和两个挂载目录。使用与源服务器同一主版本的 PostgreSQL 客户端。将备份写到两个挂载目录之外的私有目录，记下命令返回的 SHA-256。
 
    ```sh
