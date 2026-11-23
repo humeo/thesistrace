@@ -5,7 +5,7 @@ import { toolContract,validateInput } from "./contract.mjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ResearchError } from "./errors.mjs";
-import { cancelExperiment, getExperiment, submitExperiment, validatePlan } from "./experiments.mjs";
+import { cancelExperiment, cancelExperimentOutcome, getExperiment, submitExperiment, validatePlan } from "./experiments.mjs";
 import { readResult } from "./reports.mjs";
 import {lookupCatalog} from "./catalog.mjs";
 import {listExperiments,listResearchFolders} from "./research-lists.mjs";
@@ -25,7 +25,7 @@ export function researchServer(env,actor) {
     ["get_experiment", { scopes: ["research:read"], execute: getExperiment }],
     ["validate_plan", { scopes: ["research:read"], execute: validatePlan }],
     ["run_experiment", { scopes: ["research:execute"], execute: submitExperiment }],
-    ["cancel_experiment", { scopes: ["research:cancel"], execute: cancelExperiment }],
+    ["cancel_experiment", { scopes: ["research:cancel"], execute: cancelExperiment, chatOutcome:cancelExperimentOutcome }],
     ["read_evidence",{scopes:["research:read","tracking:read"],
       execute:(env,actor,args)=>readResult(env,actor,validateInput("read_evidence",args))}],
     ["read_result", { scopes: ["research:read", "tracking:read"],
@@ -37,16 +37,20 @@ export function researchServer(env,actor) {
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     const command = commands.get(params.name);
     if (!command) throw new McpError(ErrorCode.InvalidParams, "Unknown tool");
-    let result, isError = false;
+    let result, metadata, isError = false;
     try {
       if (!allowed(command)) throw new ResearchError("FORBIDDEN", "Delegated permission does not cover this operation");
-      result = await command.execute(env, actor, params.arguments ?? {});
+      if(actor.owner && actor.source==="chat" && command.chatOutcome){
+        const outcome=await command.chatOutcome(env,actor,params.arguments??{});
+        result=outcome.receipt;
+        metadata={current:outcome.current};
+      }else result=await command.execute(env, actor, params.arguments ?? {});
     } catch (error) {
       if (!(error instanceof ResearchError)) throw error;
       isError = true;
       result = error.body;
     }
-    return { isError, structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
+    return { isError, ...(metadata && {_meta:metadata}), structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) }] };
   });
   return server;
 }

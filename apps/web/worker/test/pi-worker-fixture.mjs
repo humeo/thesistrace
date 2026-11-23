@@ -11,6 +11,12 @@ export class TestWorkspace extends PersonalWorkspace {
   }
   async callResearch(actor,name,args) {
     const result = await super.callResearch(actor,name,args);
+    if(name==="cancel_experiment" && !result.isError && this.revokeAfterCancel){
+      const key="fixture-session:"+this.revokeAfterCancel;
+      const session=await this.state.storage.get(key);
+      await this.state.storage.put(key,{...session,status:"revoked"});
+      this.revokeAfterCancel=null;
+    }
     if (name==="run_experiment" && this.receiptGate) await this.receiptGate.promise;
     return result;
   }
@@ -25,6 +31,10 @@ export class TestWorkspace extends PersonalWorkspace {
     if(path==="/fixture/continue-decision"){
       this.decision.resolve();
       this.decision=undefined;
+      return new Response(null,{status:204});
+    }
+    if(path==="/fixture/revoke-after-cancel"){
+      this.revokeAfterCancel=(await request.json()).sessionId;
       return new Response(null,{status:204});
     }
     if(path==="/fixture/revoke-session"){

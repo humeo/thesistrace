@@ -120,7 +120,9 @@ test("Pi reads the published five-day metric, latest request and current grant b
   const target=await read("run_experiment",{...factorArgs,request_id:crypto.randomUUID()});
   const chat=chats+"/"+(await api(chats,{title:"取消已受理实验"})).id;
   await script([{tool:"cancel_experiment",args:{id:target.experiment_id}},{text:"已提交取消请求。"}]);
-  await send(chat,"取消实验 "+target.experiment_id,viewer);
+  const cancelSession=crypto.randomUUID(),canceller=await restFor(subject,{sid:cancelSession});
+  await control("revoke-after-cancel",{sessionId:cancelSession});
+  await send(chat,"取消实验 "+target.experiment_id,canceller);
   const cancelled=await after(chat,h=>h.messages.some(m=>m.kind==="experiment" && m.state==="cancelled"));
   assert.equal(cancelled.messages.find(m=>m.kind==="experiment").experiment_id,target.experiment_id);
   assert.equal((await read("get_experiment",{id:target.experiment_id})).state,"cancelled");

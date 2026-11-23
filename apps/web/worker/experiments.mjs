@@ -179,14 +179,14 @@ export async function getExperiment(env, actor, query) {
   return experimentDetail(env.DB, owner, query);
 }
 
-export async function cancelExperiment(env,actor,query) {
+export async function cancelExperimentOutcome(env,actor,query) {
   requireScopes(actor,["research:cancel"]);
   validateInput("cancel_experiment",query);
   const owner = await env.DB.prepare("SELECT id FROM researchers WHERE workos_subject=?").bind(actor.subject).first("id");
   if (!owner) throw new ResearchError("NOT_FOUND","Experiment was not found");
   const {id,request_id} = query;
   const db = env.DB;
-  const [insert,,read] = await db.batch([
+  const [insert,,read,current] = await db.batch([
     db.prepare(`INSERT INTO experiment_cancellations(researcher_id,request_id,experiment_id,state)
       SELECT researcher_id,?,experiment_id,CASE WHEN state IN ('queued','running') THEN 'cancelling' ELSE state END
       FROM experiments WHERE researcher_id=? AND experiment_id=? AND deleted_at IS NULL ON CONFLICT DO NOTHING`).bind(request_id,owner,id),
@@ -196,10 +196,15 @@ export async function cancelExperiment(env,actor,query) {
       AND EXISTS (SELECT 1 FROM experiment_cancellations WHERE researcher_id=? AND request_id=? AND experiment_id=?)`)
       .bind(owner,id,owner,request_id,id),
     db.prepare("SELECT experiment_id,state FROM experiment_cancellations WHERE researcher_id=? AND request_id=?").bind(owner,request_id),
+    db.prepare("SELECT experiment_id,state,result_ref FROM experiments WHERE researcher_id=? AND experiment_id=?").bind(owner,id),
   ]);
   const receipt = read.results[0];
   if (!receipt) throw new ResearchError("NOT_FOUND","Experiment was not found");
   if (receipt.experiment_id !== id) throw new ResearchError("IDEMPOTENCY_CONFLICT","This cancellation key belongs to another experiment","/request_id");
   await notifyExperiment(env,id);
-  return {...receipt,request_id,replayed:!insert.meta.changes};
+  return {receipt:{...receipt,request_id,replayed:!insert.meta.changes},current:current.results[0]};
+}
+
+export async function cancelExperiment(env,actor,query){
+  return (await cancelExperimentOutcome(env,actor,query)).receipt;
 }
