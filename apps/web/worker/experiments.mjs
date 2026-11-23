@@ -1,3 +1,5 @@
+import {visibleOwner,requireVerifiedReport} from "./recovery-visibility.mjs";
+import {restoredReceipt} from "./recovery-records.mjs";
 import {forwardInputs} from "./forward-inputs.mjs";
 import { validDraftFields, validateInput } from "./contract.mjs";
 import { ResearchError } from "./errors.mjs";
@@ -29,19 +31,21 @@ async function resolveOrigin(db, owner, origin, useScope) {
   useScope(experiment ? "research:read" : "tracking:read");
   if(experiment && origin.result_ref){
     const selected=await db.prepare(`SELECT 1 FROM published_results r
-        WHERE r.researcher_id=? AND r.owner_kind='experiment' AND r.owner_id=? AND r.result_ref=?
+        WHERE r.researcher_id=? AND r.owner_kind='experiment' AND r.owner_id=? AND r.result_ref=? AND ${visibleOwner}
         AND NOT EXISTS (SELECT 1 FROM experiments e WHERE e.researcher_id=r.researcher_id
           AND e.experiment_id=r.owner_id AND e.deleted_at IS NOT NULL)`)
       .bind(owner,origin.experiment_id,origin.result_ref).first();
     if(!selected)throw new ResearchError("NOT_FOUND","Selected source report was not found","/derived_from/result_ref");
+    await requireVerifiedReport(db,origin.result_ref);
     return;
   }
   const row = experiment
-    ? await db.prepare("SELECT 1 FROM experiments WHERE researcher_id=? AND experiment_id=? AND deleted_at IS NULL UNION ALL SELECT 1 FROM published_results r WHERE researcher_id=? AND owner_kind='experiment' AND owner_id=? AND NOT EXISTS (SELECT 1 FROM experiments e WHERE e.experiment_id=r.owner_id AND e.researcher_id=r.researcher_id) LIMIT 1")
+    ? await db.prepare("SELECT 1 FROM experiments WHERE researcher_id=? AND experiment_id=? AND deleted_at IS NULL UNION ALL SELECT 1 FROM published_results r WHERE researcher_id=? AND owner_kind='experiment' AND owner_id=? AND "+visibleOwner+" AND NOT EXISTS (SELECT 1 FROM experiments e WHERE e.experiment_id=r.owner_id AND e.researcher_id=r.researcher_id) LIMIT 1")
       .bind(owner, origin.experiment_id, owner, origin.experiment_id).first()
-    : await db.prepare("SELECT 1 FROM published_results r WHERE r.researcher_id=? AND owner_kind='forward_test' AND result_ref=? AND NOT EXISTS (SELECT 1 FROM forward_tests f WHERE f.id=r.owner_id AND f.deleted_at IS NOT NULL)")
+    : await db.prepare("SELECT 1 FROM published_results r WHERE r.researcher_id=? AND owner_kind='forward_test' AND result_ref=? AND "+visibleOwner+" AND NOT EXISTS (SELECT 1 FROM forward_tests f WHERE f.id=r.owner_id AND f.deleted_at IS NOT NULL)")
       .bind(owner, origin.result_ref).first();
   if (!row) throw new ResearchError("NOT_FOUND", "Source was not found", "/derived_from");
+  if(origin.result_ref)await requireVerifiedReport(db,origin.result_ref);
 }
 
 async function referenceValue(db,owner,ref,lookup,useScope,field){
@@ -167,6 +171,8 @@ export async function submitExperiment(env, actor, raw) {
   const { command, hash } = await experimentIntent(raw);
   const { researcher_id: owner } = await bootstrap(env, actor.subject);
   const authorize = scopes => requireScopes(actor, scopes);
+  const restored=await restoredReceipt(env.DB,actor,owner,"run_experiment",command.request_id,hash);
+  if(restored)return restored;
   const replay = await previousReceipt(env.DB, owner, command.request_id, hash, authorize);
   if (replay) return replay;
   const frozen=await prepareExperiment(env,actor,owner,command);
@@ -200,6 +206,11 @@ export async function cancelExperimentOutcome(env,actor,query) {
   if (!owner) throw new ResearchError("NOT_FOUND","Experiment was not found");
   const {id,request_id} = query;
   const db = env.DB;
+  const old=await restoredReceipt(db,actor,owner,"cancel_experiment",request_id,await contentHash(id));
+  if(old){
+    const current=await db.prepare("SELECT experiment_id,state,result_ref FROM experiments WHERE researcher_id=? AND experiment_id=? AND deleted_at IS NULL").bind(owner,id).first();
+    return {receipt:old,current};
+  }
   const [insert,,read,current] = await db.batch([
     db.prepare(`INSERT INTO experiment_cancellations(researcher_id,request_id,experiment_id,state)
       SELECT researcher_id,?,experiment_id,CASE WHEN state IN ('queued','running') THEN 'cancelling' ELSE state END

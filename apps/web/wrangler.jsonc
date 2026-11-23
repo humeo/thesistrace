@@ -12,7 +12,8 @@
     "run_worker_first": ["/api/*", "/auth/*", "/internal/compute/*", "/mcp", "/.well-known/*"]
   },
   "d1_databases": [{ "binding": "DB", "database_name": "thesistrace-workspace", "migrations_dir": "./migrations" }],
-  "r2_buckets": [{ "binding": "REPORTS", "bucket_name": "thesistrace-research" }],
+  "r2_buckets": [{ "binding": "REPORTS", "bucket_name": "thesistrace-research" },
+    { "binding": "RECOVERY", "bucket_name": "thesistrace-recovery" }],
   "durable_objects": { "bindings": [{ "name": "WORKSPACES", "class_name": "PersonalWorkspace" }] },
   "migrations": [{ "tag": "v1-personal-workspace", "new_sqlite_classes": ["PersonalWorkspace"] }],
   "vars": {

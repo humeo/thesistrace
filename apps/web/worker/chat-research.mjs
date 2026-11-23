@@ -1,3 +1,4 @@
+import {requireOpen,chatWriteIdentity,finishChatWrite,previousEvent,saveOnce} from "./recovery-records.mjs";
 import {checkpointWhen} from "./pi-documents.mjs";
 import { defineDoc, defineDocFamily } from "@earendil-works/pi-durable";
 import { researchToolDescriptor } from "./research-mcp.mjs";
@@ -32,6 +33,7 @@ export function chatResearch(workspace) {
     async execute(args,api,context) {
       let input,actor;
       try{
+        await requireOpen(workspace.env);
         input=await originatingInput(workspace,api,context);
         actor=await activeSessionActor(workspace,input.session_id);
       }catch(error){
@@ -39,15 +41,22 @@ export function chatResearch(workspace) {
         return {output:[{type:"text",text:JSON.stringify(error.body)}],isError:true};
       }
       const write = submits.has(name) || cancels.has(name);
-      const requestId = write || trackingWrites.has(name) ? await api.memo("request_id",crypto.randomUUID(),context) : undefined;
+      let identity;
+      try{if(write || trackingWrites.has(name))identity=await chatWriteIdentity(workspace,api,input,name,args,context);}
+      catch(error){
+        if(!(error instanceof ResearchError))throw error;
+        return {output:[{type:"text",text:JSON.stringify(error.body)}],isError:true};
+      }
+      const requestId=identity?.requestId;
       const {message_id,project_id,session_id,live}=input;
       if (write) {
         await api.commit(async tx=>{
           await tx.doc(originDoc,requestId,{conversation_id:api.conversationId,project_id,message_id,session_id});
         },context);
       }
-      const result = await workspace.callResearch(actor,name,
+      const result = identity?.response??await workspace.callResearch(actor,name,
         requestId ? {...args,request_id:requestId} : args);
+      if(identity)await finishChatWrite(workspace.env,identity,result);
       if (!result.isError && write) {
         const receipt=result.structuredContent;
         const cancelling=cancels.has(name);
@@ -77,6 +86,9 @@ export function chatResearch(workspace) {
 }
 
 export async function receiveCompletion(workspace,event,context) {
+  await requireOpen(workspace.env);
+  const acknowledged=await previousEvent(workspace.env,event);
+  if(acknowledged.receipt)return acknowledged.receipt;
   const origin = await workspace.harness.snapshot(originDoc,event.request_id,context);
   const batch=event.event_type==="batch.finished";
   const target=batch?"batch_id":"experiment_id";
@@ -109,5 +121,6 @@ export async function receiveCompletion(workspace,event,context) {
     for(const member of (members??[record]))await workspace.conversations.recordExperiment(tx,origin.project_id,member);
   },context);
   workspace.state.waitUntil(conversation.waitForIdle(context));
-  return {event_id:event.event_id,submission_id:submission.id};
+  const receipt={event_id:event.event_id,submission_id:submission.id};
+  return (await saveOnce(workspace.env.RECOVERY,acknowledged.key,{type:"event",owner:event.researcher_id,event,receipt})).receipt;
 }

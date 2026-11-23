@@ -1,3 +1,4 @@
+import {visibleOwner,requireVerifiedReport} from "./recovery-visibility.mjs";
 import { ResearchError } from "./errors.mjs";
 import {collectionPage} from "./collection-page.mjs";
 import {tableQuery} from "./report-query.mjs";
@@ -9,7 +10,7 @@ export async function reportReferences(env,actor,cursor) {
   const after=page.position?.after;
   const statement=`SELECT r.owner_id AS experiment_id,COALESCE(e.name,r.name) AS name,r.result_ref,r.published_sort_time FROM published_results r
     JOIN researchers u ON u.id=r.researcher_id LEFT JOIN experiments e ON e.researcher_id=r.researcher_id AND e.experiment_id=r.owner_id
-    WHERE u.workos_subject=? AND r.owner_kind='experiment' AND e.deleted_at IS NULL AND r.rowid<=?
+    WHERE u.workos_subject=? AND r.owner_kind='experiment' AND e.deleted_at IS NULL AND ${visibleOwner} AND r.rowid<=?
     ${after?"AND (r.published_sort_time<? OR (r.published_sort_time=? AND r.result_ref>?))":""}
     ORDER BY r.published_sort_time DESC,r.result_ref ASC LIMIT 21`;
   const {results}=await env.DB.prepare(statement).bind(actor.subject,Number(version),...(after?[after[0],after[0],after[1]]:[])).all();
@@ -58,11 +59,13 @@ export async function readResult(env, actor, query) {
     (evidence?"JOIN report_evidence ev ON ev.result_ref=r.result_ref ":"")+
     "WHERE u.workos_subject=? AND "+(evidence?"ev.evidence_ref":"r.result_ref")+"=? AND (r.owner_kind<>'experiment' OR NOT EXISTS "+
     "(SELECT 1 FROM experiments e WHERE e.experiment_id=r.owner_id AND e.researcher_id=r.researcher_id AND e.deleted_at IS NOT NULL)) "+
-    "AND NOT EXISTS (SELECT 1 FROM forward_tests f WHERE r.owner_kind='forward_test' AND f.id=r.owner_id AND f.deleted_at IS NOT NULL)"
+    "AND NOT EXISTS (SELECT 1 FROM forward_tests f WHERE r.owner_kind='forward_test' AND f.id=r.owner_id AND f.deleted_at IS NOT NULL) "+
+    "AND "+visibleOwner
   ).bind(actor.subject,evidence?query.evidence_ref:query.result_ref).first();
   if (!record) throw new ResearchError("NOT_FOUND", "Published report was not found");
   const scope = record.owner_kind === "experiment" ? "research:read" : "tracking:read";
   if (!actor.owner && !actor.scopes.has(scope)) throw new ResearchError("FORBIDDEN", "Operation requires " + scope);
+  await requireVerifiedReport(env.DB,record.result_ref);
   const { manifest, table_files,files } = await readObject(env.REPORTS, record.manifest_key);
   const ownerKey = record.owner_kind === "experiment" ? "experiment_id" : "forward_test_id";
   if (manifest.result_ref !== record.result_ref || manifest.owner.kind !== record.owner_kind ||

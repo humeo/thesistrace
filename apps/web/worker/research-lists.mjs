@@ -101,7 +101,8 @@ export async function listExperiments(env,actor,input) {
       CASE WHEN json_extract(h.fields,'$.state')='succeeded' THEN COALESCE(e.metrics_json,'[]') ELSE '[]' END AS metrics
     FROM research_list_revisions h LEFT JOIN experiments e ON e.experiment_id=h.id AND e.researcher_id=h.researcher_id
     LEFT JOIN published_results r ON r.result_ref=json_extract(h.fields,'$.result_ref') AND r.researcher_id=h.researcher_id
-    WHERE ${inRevision}),
+    WHERE ${inRevision} AND NOT EXISTS (SELECT 1 FROM recovery_compute_holds q WHERE q.resource_id=h.id)
+      AND NOT EXISTS (SELECT 1 FROM recovery_deleted_resources d WHERE d.researcher_id=h.researcher_id AND d.kind='experiment' AND d.id=h.id)),
     observations AS (SELECT *,${observation.sql} AS observed FROM versions${limits.sql}),
     ordered AS (SELECT *,${sort} AS sort_value FROM observations ${metric?"WHERE observed IS NOT NULL":""})
     SELECT experiment_id,state,${projection.join(",")},sort_value FROM ordered ${condition}

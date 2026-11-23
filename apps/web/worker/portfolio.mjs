@@ -1,3 +1,4 @@
+import {visibleOwner,requireVerifiedReport} from "./recovery-visibility.mjs";
 import {ResearchError} from "./errors.mjs";
 import {validateStrategyPrograms} from "./strategy-program.mjs";
 export {validateStrategyPrograms} from "./strategy-program.mjs";
@@ -42,11 +43,12 @@ async function checkOpeningTime(env,manifest,strategy,period){
 async function sourceAccount(env,owner,accountRef,useScope){
   if(!accountRef.startsWith("account."))throw absent();
   const ref=accountRef.slice("account.".length);
-  const published=await env.DB.prepare(`SELECT r.* FROM published_results r WHERE r.researcher_id=? AND r.result_ref=?
+  const published=await env.DB.prepare(`SELECT r.* FROM published_results r WHERE r.researcher_id=? AND r.result_ref=? AND ${visibleOwner}
     AND NOT EXISTS (SELECT 1 FROM experiments e WHERE r.owner_kind='experiment' AND e.experiment_id=r.owner_id AND e.deleted_at IS NOT NULL)
     AND NOT EXISTS (SELECT 1 FROM forward_tests f WHERE r.owner_kind='forward_test' AND f.id=r.owner_id AND f.deleted_at IS NOT NULL)`).bind(owner,ref).first();
   if(!published)throw absent();
   useScope(published.owner_kind==="experiment"?"research:read":"tracking:read");
+  await requireVerifiedReport(env.DB,ref);
   const file=await env.REPORTS.get(published.manifest_key);
   if(!file)throw new ResearchError("TEMPORARILY_UNAVAILABLE","Source account manifest is unavailable");
   const {manifest,account_file}=await file.json();

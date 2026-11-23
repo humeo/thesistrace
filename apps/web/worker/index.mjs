@@ -1,3 +1,5 @@
+import {recoveryTick} from "./storage-restore.mjs";
+import {requireOpen} from "./recovery-records.mjs";
 import {finishStopping} from "./forward-compute.mjs";
 import {deleteForward,startForward,refreshForward,getForward,listForward,stopForward} from "./forward-tests.mjs";
 import { httpMcp, validatedResult } from "./research-mcp.mjs";
@@ -27,6 +29,7 @@ function browserAuth(env) {
 }
 app.use("*", async (c, next) => {
   c.header("Cache-Control", "no-store");
+  if(c.req.path.startsWith("/api/") || c.req.path.startsWith("/internal/") || c.req.path==="/mcp")await requireOpen(c.env);
   await next();
 });
 mountLogin(app, browserAuth);
@@ -163,7 +166,8 @@ app.onError((err, c) => {
   return c.json({ error: { code: "TEMPORARILY_UNAVAILABLE", message: "Workspace service unavailable", retryable: true } }, 503);
 });
 export default {fetch:app.fetch,scheduled:(_controller,env,context)=>{
-  context.waitUntil(deliverDue(env));
-  context.waitUntil(purgeExpiredSamples(env));
-  context.waitUntil(finishStopping(env.DB));
+  context.waitUntil((async()=>{
+    if(await recoveryTick(env))return;
+    await Promise.all([deliverDue(env),purgeExpiredSamples(env),finishStopping(env.DB)]);
+  })());
 }};

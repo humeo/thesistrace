@@ -31,7 +31,7 @@ export async function originatingInput(workspace,api,context){
   const {entry}=await submission.status(context);
   const metadata=await api.commit(async tx=>{
     const input=await tx.entry(entry);
-    return {message_id:input.id,session_id:input.data?.session_id,project_id:input.data?.project_id};
+    return {message_id:input.id,input_id:input.data?.event_id??input.data?.request_id,session_id:input.data?.session_id,project_id:input.data?.project_id};
   },context);
   return {...metadata,live};
 }

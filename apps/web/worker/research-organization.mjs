@@ -1,3 +1,4 @@
+import {restoredReceipt,witnessDeletion} from "./recovery-records.mjs";
 import {validateOwnerCommand} from "./contract.mjs";
 import {ResearchError} from "./errors.mjs";
 import {contentHash} from "./experiment-intent.mjs";
@@ -52,22 +53,27 @@ async function organize(env,actor,op,input){
   const {researcher_id:owner}=await bootstrap(env,actor.subject);
   const hash=await contentHash(input);
   const db=env.DB;
-  const {write,read,exists,folder,conflict}=statements(db,owner,op,input);
-  // The affected resource, the original receipt, and the failure diagnosis share one transaction.
-  const record=db.prepare(`INSERT INTO organization_receipts
-    SELECT ?,?,?,?,receipt FROM (${read.sql}) WHERE changes()=1`);
-  const identity=[owner,op,input.request_id];
-  const lookup=db.prepare("SELECT request_hash,receipt_json FROM organization_receipts WHERE researcher_id=? AND operation=? AND request_id=?")
-    .bind(...identity);
-  const results=await db.batch([write,record.bind(...identity,hash,...read.args),lookup,...(exists?[exists]:[]),...(folder?[folder]:[])]);
-  const saved=results[2].results[0];
-  if(saved){
-    if(saved.request_hash!==hash)throw new ResearchError("IDEMPOTENCY_CONFLICT","This key belongs to another command","/request_id");
-    return {...JSON.parse(saved.receipt_json),replayed:!results[0].meta.changes};
-  }
-  if(exists && !results[3].results.length)throw new ResearchError("NOT_FOUND","Research record was not found");
-  if(folder && !results.at(-1).results.length)throw new ResearchError("NOT_FOUND","Research folder was not found","/folder_id");
-  throw new ResearchError("STATE_CONFLICT",conflict??"Research record could not be organized");
+  const recovered=await restoredReceipt(db,actor,owner,op,input.request_id,hash);
+  if(recovered)return recovered;
+  const perform=async()=>{
+    const {write,read,exists,folder,conflict}=statements(db,owner,op,input);
+    // The affected resource, the original receipt, and the failure diagnosis share one transaction.
+    const record=db.prepare(`INSERT INTO organization_receipts
+      SELECT ?,?,?,?,receipt FROM (${read.sql}) WHERE changes()=1`);
+    const identity=[owner,op,input.request_id];
+    const lookup=db.prepare("SELECT request_hash,receipt_json FROM organization_receipts WHERE researcher_id=? AND operation=? AND request_id=?")
+      .bind(...identity);
+    const results=await db.batch([write,record.bind(...identity,hash,...read.args),lookup,...(exists?[exists]:[]),...(folder?[folder]:[])]);
+    const saved=results[2].results[0];
+    if(saved){
+      if(saved.request_hash!==hash)throw new ResearchError("IDEMPOTENCY_CONFLICT","This key belongs to another command","/request_id");
+      return {...JSON.parse(saved.receipt_json),replayed:!results[0].meta.changes};
+    }
+    if(exists && !results[3].results.length)throw new ResearchError("NOT_FOUND","Research record was not found");
+    if(folder && !results.at(-1).results.length)throw new ResearchError("NOT_FOUND","Research folder was not found","/folder_id");
+    throw new ResearchError("STATE_CONFLICT",conflict??"Research record could not be organized");
+  };
+  return op==="experiment_delete"?witnessDeletion(env,owner,"experiment",input.id,perform):perform();
 }
 
 export function mountOrganization(app){

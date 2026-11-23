@@ -35,12 +35,12 @@ function leaseReceipt(row) {
 async function claim(c) {
   const row = await c.env.DB.prepare(`UPDATE experiments SET state='running', quota_state='consumed',
     lease_node=?,lease_id=?,lease_expires=unixepoch()+?
-    WHERE experiment_id=(SELECT experiment_id FROM experiments WHERE state='queued' OR
-      (state='running' AND lease_expires<=unixepoch()) ORDER BY created_at,experiment_id LIMIT 1)
+    WHERE experiment_id=(SELECT experiment_id FROM experiments WHERE deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM recovery_compute_holds h WHERE h.resource_id=experiments.experiment_id) AND (state='queued' OR
+      (state='running' AND lease_expires<=unixepoch())) ORDER BY created_at,experiment_id LIMIT 1)
     RETURNING experiment_id,lease_id,lease_expires,frozen_json`).bind(c.get("node"),crypto.randomUUID(),leaseSeconds).first();
   return row ? c.json(leaseReceipt(row)) : claimForward(c);
 }
-const currentLease = "experiment_id=? AND lease_id=? AND lease_node=? AND state='running' AND lease_expires>unixepoch()";
+const currentLease = "experiment_id=? AND lease_id=? AND lease_node=? AND state='running' AND deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM recovery_compute_holds h WHERE h.resource_id=experiments.experiment_id) AND lease_expires>unixepoch()";
 function leaseArgs(c) { return [c.req.param("experiment"), c.req.param("lease"), c.get("node")]; }
 
 async function publish(c) {

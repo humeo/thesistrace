@@ -195,3 +195,11 @@ python -m thesistrace.migrations.cloud_settlement_0010 --versions versions.json 
 升级前备份 D1，并导出该备份对应的全部 `data_ref,manifest_key`。在有私有 R2 读写权限的计算节点运行 `python -m thesistrace.migrations.cloud_membership_0011 --versions versions.json --output-sql membership-0010.sql`。该命令从每份原有快照的股票池数据生成按证券分片的入池区间，回读并核实每个对象后输出收据。把收据应用到对应 D1 后运行 Wrangler 的 0011 迁移。Wrangler 在同一事务中核对所有快照、增加批次存储并迁移原有完成事件，保留已确认、待投递及投递中的状态。
 
 通过 Chat 提交的批次在原对话给出一个批次编号。成员实验沿用单实验的计算和发布流程，成员报告一经发布就能读取。全部成员终结时，D1 在最后一次有效状态变更中登记唯一的 `batch.finished`。Pi 从原对话调用 `get_research_batch` 查看各项，批次卡从同一个业务入口读取进度、成员失败原因与各自的报告链接。
+
+### 工作区存储恢复
+
+Gateway 单独绑定私有 R2 桶 `RECOVERY`。为恢复操作员配置有该桶权限的 S3 profile，计算节点的 R2 凭据只授权行情与报告桶。每次成功删除、Chat 写工具的原意图与回执、已接纳的完成事件在恢复桶留有独立记录。D1 和报告桶依然是日常研究的读写入口。
+
+在目标环境运行 `uv run --project apps/core python -m thesistrace.migrations.workspace_restore begin --profile <维护配置> --bucket <恢复桶>`。记下返回的 ID。后续命令沿用同一模块、profile 和桶。先用 `status` 核对处于 `draining`，确认业务入口返回 503，等待在途 Gateway 请求结束。运行 `capture --id <ID>`，Gateway 定时任务分批保存所有者、请求指纹及原收据、报告清单摘要、证据期限、执行状态和完成事件。只有看到 `paused` 才对选定的 D1、用户 Durable Object 或报告 R2 数据执行原生备份和还原。恢复桶在这次还原范围之外。
+
+在同一 ID 上执行 `verify --id <ID>`。Gateway 核对主库、私有文件、删除事实和工具收据，保存 `cycles/<ID>/verified.json`。`status` 返回受隔离报告数和待核对调用数。缺少文件的报告继续返回 503。当前所有者可从 `GET /api/workspace/recovery/requests/{request_id}` 核对 Chat 写入是否受理。无法证实的旧调用保持 `awaiting_reconciliation`。维修人员核对结果后执行 `open --id <ID>`。读取旧链接与续页时仍检查当前登录或委托授权。恢复演练使用隔离环境。

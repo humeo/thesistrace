@@ -1,3 +1,4 @@
+import {restoredReceipt} from "./recovery-records.mjs";
 import {invalidField,toolContract,validateInput} from "./contract.mjs";
 import {catalogVersion} from "./data-versions.mjs";
 import {ResearchError} from "./errors.mjs";
@@ -113,7 +114,7 @@ export async function submitBatch(env,actor,raw){
   }
   const hash=await contentHash([batch_kind,scope.universe_ref,children.map((child,i)=>[items[i].item_key,child.hash])]);
   const {researcher_id:owner}=await bootstrap(env,actor.subject);
-  const replay=await previous(env.DB,actor,owner,request_id,hash);
+  const replay=await restoredReceipt(env.DB,actor,owner,"submit_research_batch",request_id,hash)??await previous(env.DB,actor,owner,request_id,hash);
   if(replay)return replay;
   const {manifest}=await catalogVersion(env,scope.data_ref);
   if(!manifest.universes.includes(scope.universe_ref))throw invalid("Unknown batch universe","/scope/universe_ref");
@@ -194,6 +195,8 @@ export async function cancelBatch(env,actor,raw){
   requireScopes(actor,["research:cancel"]);
   const {id,request_id}=validateInput("cancel_research_batch",raw);
   const db=env.DB,owner=await ownerFor(db,actor.subject);
+  const old=await restoredReceipt(db,actor,owner,"cancel_research_batch",request_id,await contentHash(id));
+  if(old)return old;
   const [accepted,,,stored]=await db.batch([
     db.prepare(`INSERT INTO batch_cancellations SELECT researcher_id,?,batch_id,
       CASE WHEN queued+running+cancelling>0 THEN 'cancelling' ELSE state END

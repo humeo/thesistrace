@@ -1,3 +1,4 @@
+import {requireVerifiedState} from "./recovery-visibility.mjs";
 import { ResearchError } from "./errors.mjs";
 import quotaPolicy from "../../auth/src/quota-policy.config.json" with { type: "json" };
 
@@ -104,6 +105,7 @@ export async function admitExperiment(db, owner, command, hash, frozen, authoriz
 export async function experimentDetail(db, owner, { id, include_plan }) {
   const row = await db.prepare("SELECT * FROM experiments WHERE researcher_id=? AND experiment_id=? AND deleted_at IS NULL").bind(owner, id).first();
   if (!row) throw new ResearchError("NOT_FOUND", "Experiment was not found");
+  await requireVerifiedState(db,id);
   const frozen = JSON.parse(row.frozen_json);
   return {
     experiment_id: id, state: row.state, kind: row.kind, folder_id: row.folder_id, name: row.name,

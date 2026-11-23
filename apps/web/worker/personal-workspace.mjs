@@ -1,3 +1,4 @@
+import {requireOpen} from "./recovery-records.mjs";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
@@ -30,6 +31,15 @@ async function body(c,schema) {
 
 export function mountWorkspace(app) {
   app.get(prefix+"/report-references",async c=>c.json(await reportReferences(c.env,c.get("actor"),c.req.query("cursor"))));
+  app.get(prefix+"/recovery/requests/:id",async c=>{
+    const actor=c.get("actor");if(!actor.owner || !actor.sessionId)throw new ResearchError("FORBIDDEN","Only the research owner can inspect a chat receipt");
+    const requestId=c.req.param("id");
+    const row=await c.env.DB.prepare(`SELECT c.operation,c.response FROM restored_chat_inputs c JOIN researchers u ON u.id=c.researcher_id
+      WHERE u.workos_subject=? AND c.request_id=?`).bind(actor.subject,requestId).first();
+    if(!row)throw new ResearchError("NOT_FOUND","Recovered tool call was not found");
+    return c.json({request_id:requestId,operation:row.operation,status:row.response?"confirmed":"awaiting_reconciliation",
+      receipt:row.response?JSON.parse(row.response).structuredContent:null});
+  });
   app.all(prefix + "/*",async c => {
     if (!/^\/api\/workspace\/projects(?:\/|$)/.test(c.req.path)) return c.body(null,404);
     const actor = c.get("actor");
@@ -109,7 +119,7 @@ export class PersonalWorkspace {
       this.harness = await Harness.open(storage,{models,registry,onWake},context);
       this.conversations = new Conversations(this.harness,model);
       await this.schedule(this.harness.wake());
-      this.harness.resume();
+      await this.resumeIfOpen();
     });
   }
   agent(env) {
@@ -138,10 +148,17 @@ export class PersonalWorkspace {
     if(Number.isFinite(at))await this.state.storage.setAlarm(at);
     else await this.state.storage.deleteAlarm();
   }
+  async resumeIfOpen(){
+    try{await requireOpen(this.env);}catch(error){
+      if(!(error instanceof ResearchError))throw error;
+      await this.arm();return false;
+    }
+    this.harness.resume();return true;
+  }
   async alarm() {
     await this.ready;
     await this.arm();
-    this.harness.resume();
+    if(!await this.resumeIfOpen())return;
     await this.schedule(this.harness.wake());
   }
   async fetch(request) {

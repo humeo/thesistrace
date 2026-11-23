@@ -8,7 +8,7 @@ import {verifyOutput,missingFile} from "./attempt-output.mjs";
 const leaseSeconds=120;
 const conflict=()=>new ResearchError("STATE_CONFLICT","This node does not hold the current tracking lease");
 const stamp="strftime('%Y-%m-%dT%H:%M:%fZ','now')";
-const active="f.state='active' AND f.deleted_at IS NULL AND f.result_ref IS a.predecessor_ref";
+const active="f.state='active' AND f.deleted_at IS NULL AND f.result_ref IS a.predecessor_ref AND NOT EXISTS(SELECT 1 FROM recovery_compute_holds h WHERE h.resource_id=f.id)";
 const live="a.id=? AND a.lease_id=? AND a.lease_node=? AND a.lease_expires>unixepoch() AND a.state='running' AND "+active;
 const joined=" FROM forward_advances a JOIN forward_tests f ON f.id=a.track_id ";
 const leaseArgs=c=>[c.req.param("advance"),c.req.param("lease"),c.get("node")];

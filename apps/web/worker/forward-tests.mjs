@@ -1,3 +1,5 @@
+import {requireVerifiedState} from "./recovery-visibility.mjs";
+import {restoredReceipt,witnessDeletion} from "./recovery-records.mjs";
 import {trackingBasisGap} from "./portfolio.mjs";
 import {validateInput,validateOwnerCommand} from "./contract.mjs";
 import {contentHash} from "./experiment-intent.mjs";
@@ -19,6 +21,8 @@ const changedBy="EXISTS(SELECT 1 FROM forward_commands WHERE nonce=?)";
 const pageResult=(items,next_cursor)=>({items,next_cursor});
 
 async function previous(db,actor,owner,op,command,hash){
+  const old=await restoredReceipt(db,actor,owner,"forward."+op,command.request_id,hash);
+  if(old)return old;
   const row=await db.prepare(`SELECT c.request_hash,c.receipt,f.source_scopes FROM forward_commands c JOIN forward_tests f ON c.track_id=f.id
     WHERE c.researcher_id=? AND c.operation=? AND c.request_id=?`).bind(owner,op,command.request_id).first();
   if(!row)return null;
@@ -86,6 +90,7 @@ export async function refreshForward(env,actor,raw){
   const command=validateInput("refresh_forward_test",raw);
   const db=env.DB;
   return modify(env,actor,"refresh",command,async(row,nonce)=>{
+    await requireVerifiedState(db,row.id);
     if(["stopping","stopped"].includes(row.state))throw conflict("Tracking has stopped");
     const existing=await db.prepare("SELECT * FROM forward_advances WHERE track_id=? AND state IN ('queued','running','blocked')").bind(row.id).first();
     const quotaRows=await db.prepare(`SELECT q.forward_test_id,q.selected,plan_tier,`+quotaLimit+` AS limit_count FROM tracking_quota_members q
@@ -163,10 +168,11 @@ export async function stopForward(env,actor,raw){
 export async function deleteForward(env,actor,raw){
   if(!actor.owner)throw new ResearchError("FORBIDDEN","Only the owner may delete tracking");
   validateOwnerCommand("track_delete",raw);
-  return modify(env,actor,"delete",raw,async(row,nonce)=>{
+  const owner=await ownerId(env.DB,actor);
+  return witnessDeletion(env,owner,"forward_test",raw.id,()=>modify(env,actor,"delete",raw,async(row,nonce)=>{
     if(row.state!=="stopped")throw conflict("Stop tracking before deletion");
     return {body:{},writes:[env.DB.prepare("UPDATE forward_tests SET deleted_at=? WHERE id=? AND "+changedBy).bind(new Date().toISOString(),row.id,nonce)]};
-  });
+  }));
 }
 
 export async function getForward(env,actor,raw){
@@ -175,6 +181,7 @@ export async function getForward(env,actor,raw){
   const db=env.DB,owner=await ownerId(db,actor);
   const track=await db.prepare("SELECT * FROM forward_tests WHERE researcher_id=? AND id=? AND deleted_at IS NULL").bind(owner,id).first();
   if(!track)throw missing();
+  await requireVerifiedState(db,id);
   if(view==="publications"){
     const page=await collectionPage(env,actor.subject,"forward.publications",{id},cursor,3600);
     const version=page.position?.version??String(await db.prepare("SELECT COALESCE(MAX(seq),0) n FROM forward_publications WHERE track_id=?").bind(id).first("n"));
@@ -195,7 +202,7 @@ export async function listForward(env,actor,raw){
   const {filters={},select=["kind","registered_at","first_session","decision_through","result_ref"],limit=20,cursor}=validateInput("list_forward_tests",raw);
   const query={...filters,ids:filters.ids?.toSorted(),states:filters.states?.toSorted(),select:select.toSorted()};
   const {page,owner,version,after}=await listSnapshot(env,actor,"forward",query,cursor);
-  const parts=["f.deleted_at IS NULL","h.researcher_id=?","h.resource='forward'","h.seq<=?","(h.next_seq IS NULL OR h.next_seq>?)","json_extract(h.fields,'$.deleted')=0"];
+  const parts=["f.deleted_at IS NULL","NOT EXISTS(SELECT 1 FROM recovery_compute_holds h WHERE h.resource_id=f.id)","h.researcher_id=?","h.resource='forward'","h.seq<=?","(h.next_seq IS NULL OR h.next_seq>?)","json_extract(h.fields,'$.deleted')=0"];
   const args=[owner,Number(version),Number(version)];
   for(const [column,values] of [["f.id",query.ids],["json_extract(h.fields,'$.state')",query.states]]){
     if(values){parts.push(column+" IN (SELECT value FROM json_each(?))");args.push(JSON.stringify(values));}
