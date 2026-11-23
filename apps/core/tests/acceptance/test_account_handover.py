@@ -7,6 +7,7 @@ from core_runtime import create_initialized_test_app, drop_product_schemas, isol
 from fastapi.testclient import TestClient
 from research_agent_mcp_runtime import (
     assert_worker_succeeded,
+    omit_market_session,
     publish_current_data,
     run_research_worker_once,
 )
@@ -26,6 +27,10 @@ def decide(data, account, state):
         return target_weights({})
     return None
 """
+
+
+def _execution_evidence(manifest):
+    return next(t["evidence_ref"] for t in manifest["tables"] if t["name"] == "execution_events")
 
 
 @pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
@@ -72,7 +77,7 @@ async def _handover(rest, settings, days, tmp_path):
     origin = rest.get("/api/results/" + source_ref).json()
     assert origin["account_snapshot"]["as_of"] == days[23] + "T15:00:00+08:00"
     assert origin["account_snapshot"]["cash"] == "0.00"
-    events = rest.get("/api/evidence/execution_events." + source_ref).json()["rows"]
+    events = rest.get("/api/evidence/" + _execution_evidence(origin)).json()["rows"]
     assert any(row["values"]["event_kind"] == "pending_at_cutoff" for row in events)
     assert (
         rest.get(f"/api/results/{source_ref}/tables/terminal_holdings").json()["rows"][0]["values"][
@@ -162,9 +167,7 @@ async def _handover(rest, settings, days, tmp_path):
         values = {r["values"]["metric_id"]: r["values"]["value"] for r in summary["rows"]}
         assert values["total_return"] == pytest.approx(1 / 11)
         assert values["benchmark_return"] == 0.1 and values["total_fees"] == 0
-        evidence = next(
-            t["evidence_ref"] for t in manifest["tables"] if t["name"] == "execution_events"
-        )
+        evidence = _execution_evidence(manifest)
         fills = await call(
             "read_evidence", {"evidence_ref": evidence, "where": {"event_kind": "filled"}}
         )
@@ -277,7 +280,7 @@ async def _check_hold_interval(run_and_read, rest, mcp, source, target, days):
         {"session": days[24], "cash": "0.00", "net_asset_value": "1200.00", "fees": "0.00"},
         {"session": days[25], "cash": "0.00", "net_asset_value": "960.00", "fees": "0.00"},
     ]
-    events = rest.get("/api/evidence/execution_events." + ref).json()
+    events = rest.get("/api/evidence/" + _execution_evidence(report)).json()
     assert events["availability"] == "available" and events["rows"] == []
     shares = rest.get(
         f"/api/results/{ref}/tables/terminal_holdings", params={"select": ["shares"]}
@@ -486,8 +489,6 @@ async def _assert_rejected_run(rest, mcp, target, field="initial_state/account_r
 
 @pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
 def test_handover_uses_the_settled_close_and_the_exchange_calendar(tmp_path):
-    from test_forward_refresh import publish_tracking_data
-
     settings = isolated_core_settings(tmp_path / "data")
     settings.data_mount.mkdir(parents=True)
     drop_product_schemas(settings)
@@ -502,8 +503,8 @@ def test_handover_uses_the_settled_close_and_the_exchange_calendar(tmp_path):
         with TestClient(create_initialized_test_app(settings)) as rest:
             cat = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
 
-            def settle(key, cutoff):
-                run = monthly_cash(cat, days)
+            def settle(key, catalog, cutoff):
+                run = monthly_cash(catalog, days)
                 run["request_id"] = key
                 run["run"]["period"].update(decision_to=days[20], observe_through=cutoff)
                 receipt = rest.post("/api/experiments", json=run)
@@ -514,11 +515,15 @@ def test_handover_uses_the_settled_close_and_the_exchange_calendar(tmp_path):
                 assert report["account_snapshot"]["as_of"] == cutoff
                 return report["account_snapshot"]["account_ref"]
 
-            monday = settle("monday-close", days[20] + "T15:00:00+08:00")
-            at_open = settle("tuesday-open", days[21] + "T09:30:00+08:00")
-            tuesday = settle("tuesday-close", days[21] + "T15:00:00+08:00")
-            publish_tracking_data(settings, gap=True, previous=cat["data_ref"])
+            monday = settle("monday-close", cat, days[20] + "T15:00:00+08:00")
+            at_open = settle("tuesday-open", cat, days[21] + "T09:30:00+08:00")
+            tuesday = settle("tuesday-close", cat, days[21] + "T15:00:00+08:00")
+            sparse = momentum_market()
+            omit_market_session(sparse, days[22])
+            _suspend_first_stock(sparse, days[23])
+            publish_current_data(settings, market=sparse, previous=cat["data_ref"])
             revised = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
+            suspended_close = settle("thursday-suspension", revised, days[23] + "T15:00:00+08:00")
 
             async def check_calendar():
                 async with _mcp_client(settings, tmp_path / "calendar.log") as mcp:
@@ -526,6 +531,7 @@ def test_handover_uses_the_settled_close_and_the_exchange_calendar(tmp_path):
                         (cat, at_open, 22, 22, "initial_state/account_ref"),
                         (revised, tuesday, 23, 23, "initial_state/account_ref"),
                         (revised, monday, 21, 23, "period"),
+                        (revised, suspended_close, 24, 24, "initial_state/account_ref"),
                     ]:
                         command = monthly_cash(catalog, days)
                         command["request_id"] = "calendar-" + str(start)
@@ -680,7 +686,7 @@ async def _risk_programs(rest, settings, days, tmp_path):
             fills = await mcp.call_tool(
                 "read_evidence",
                 {
-                    "evidence_ref": "execution_events." + ref,
+                    "evidence_ref": _execution_evidence(result.structured_content),
                     "where": {"event_kind": "filled"},
                     "select": ["session", "asset", "filled_shares"],
                 },

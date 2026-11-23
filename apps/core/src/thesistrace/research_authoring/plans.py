@@ -8,7 +8,6 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal, localcontext
-from functools import cache
 from hashlib import sha256
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -26,6 +25,7 @@ from thesistrace.data.admission import (
     DatasetWarmupUnavailable,
 )
 from thesistrace.data.dependencies import resolve_data_dependencies
+from thesistrace.data.exchange_calendar import exchange_sessions, previous_exchange_session
 from thesistrace.data.generation_store import GenerationStoreError, SettlementBasisUnavailable
 from thesistrace.data.head_store import DatasetHeadError
 from thesistrace.data.lifecycle import DataLifecycleError
@@ -565,18 +565,6 @@ class ResearchPlans:
         )
 
 
-@cache
-def exchange_sessions() -> tuple[date, ...]:
-    """The published Shanghai calendar can outlast the last observed market price."""
-    from exchange_calendars import get_calendar
-    from exchange_calendars.exchange_calendar_xshg import XSHGExchangeCalendar
-
-    calendar = get_calendar(
-        "XSHG", start=XSHGExchangeCalendar.bound_min(), end=XSHGExchangeCalendar.bound_max()
-    )
-    return tuple(calendar.sessions.date)
-
-
 def _maturity(calendar, index):
     if index < len(calendar):
         return calendar[index]
@@ -595,13 +583,10 @@ def _handover(account, holdings, snapshot, run, source_ref, snapshots):
     period = run["period"]
     path = "/context/run/initial_state/account_ref"
     first = date.fromisoformat(period["decision_from"])
-    exchange = exchange_sessions()
-    start = bisect_left(exchange, first)
-    if not 0 < start < len(exchange) or exchange[start] != first:
+    base = previous_exchange_session(first)
+    if base is None:
         raise PlanProblem("INVALID_PLAN", path, f"Cannot verify the trading session before {first}")
-    base = exchange[start - 1]
-    sessions = snapshot.research_sessions
-    if base not in sessions:
+    if base not in snapshot.research_sessions:
         raise PlanProblem("INVALID_PLAN", path, f"The snapshot lacks the previous session {base}")
     close = datetime.combine(base, time(15), _MARKET)
     settled = datetime.fromisoformat(account["as_of"]).astimezone(_MARKET)
@@ -611,9 +596,10 @@ def _handover(account, holdings, snapshot, run, source_ref, snapshots):
         )
 
     through = datetime.fromisoformat(period["observe_through"]).date()
-    stop = bisect_right(exchange, through)
-    observed = sessions[bisect_left(sessions, first) : bisect_right(sessions, through)]
-    if exchange[stop - 1] != through or tuple(observed) != exchange[start:stop]:
+    exchange = exchange_sessions()
+    start, stop = bisect_left(exchange, first), bisect_right(exchange, through)
+    observations = snapshot.research_period(first, through)
+    if exchange[stop - 1] != through or observations != exchange[start:stop]:
         raise PlanProblem(
             "INVALID_PLAN", "/context/run/period",
             "The account run needs all exchange sessions through its observation cutoff",

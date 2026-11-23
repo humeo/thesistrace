@@ -80,6 +80,14 @@ def canonical_market(sessions: tuple[str, ...], asset_count: int) -> dict:
     }
 
 
+def omit_market_session(market, session):
+    market["research_calendar"].remove(session)
+    for table in ("prices", "trading_states", "price_limits", "base_pool"):
+        market[table] = [row for row in market[table] if row["session"] != session]
+    for universe, rows in market["liquidity_universes"].items():
+        market["liquidity_universes"][universe] = [row for row in rows if row["session"] != session]
+
+
 def publish_current_data(
     settings: CoreSettings, *, daily_fields: bool = False, indicator_fields: bool = False,
     previous: str | None = None, indicator_pending: bool = False, market: dict | None = None,

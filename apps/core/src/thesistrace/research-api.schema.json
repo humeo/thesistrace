@@ -5570,6 +5570,11 @@
       "AHEarly": {"copy": "AH", "as_of": "2025-09-03T15:00:00+08:00"},
       "AHBeforeClose": {"copy": "AH", "as_of": "2025-09-04T09:30:00+08:00"},
       "AHLate": {"as_of": "2025-09-05T09:30:00+08:00"},
+      "DHSuspensionGap": {
+        "copy": "DH", "missing_session": "2025-09-03", "full_session_suspension": {"A01": "2025-09-04"},
+        "last_verified_close": {"A01": {"2025-09-02": "10.00"}},
+        "source_account": {"account_ref": "AHSparse", "as_of": "2025-09-04T15:00:00+08:00", "cash": "0.00", "shares": 100}
+      },
       "DHMissingFriday": {"copy": "DH", "missing_session": "2025-09-05"},
       "DHMissingMonday": {"copy": "DH", "missing_session": "2025-09-08"},
       "DHMissing": {"copy": "DH", "missing_baseline_close": "2025-09-04", "verified_alternate_valuation": false},
@@ -7435,6 +7440,31 @@
               ],
               "next_cursor": null
             }
+          },
+          {
+            "operation": "validate",
+            "arguments": {
+              "plan": {"plan_ref": "PD"},
+              "context": {
+                "mode": "historical",
+                "run": {
+                  "data_ref": "DHSuspensionGap", "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-05"},
+                  "initial_state": {"kind": "snapshot", "account_ref": "AHSparse"}
+                }
+              }
+            },
+            "expect": {"valid": false, "issues": [{"code": "INVALID_PLAN", "path": "/context/run/initial_state/account_ref"}]}
+          },
+          {
+            "operation": "submit",
+            "arguments": {
+              "request_id": "missing-session-before-suspension", "plan": {"plan_ref": "PD"},
+              "run": {
+                "data_ref": "DHSuspensionGap", "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-05"},
+                "initial_state": {"kind": "snapshot", "account_ref": "AHSparse"}
+              }
+            },
+            "expect_error": {"code": "INVALID_PLAN", "path": "/run/initial_state/account_ref"}, "created_experiments": 0, "rest_status": 422
           }
         ]
       },

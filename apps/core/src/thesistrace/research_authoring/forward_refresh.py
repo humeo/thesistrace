@@ -10,9 +10,9 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from thesistrace.daily_track.quota import TrackingSelectionError, admit_tracking_action
+from thesistrace.data.exchange_calendar import exchange_sessions
 from thesistrace.data.fields import alpha_field_catalog
 from thesistrace.research_access import ResearchScope
-from thesistrace.research_authoring.plans import exchange_sessions
 from thesistrace.research_contract import validate_tool_input
 from thesistrace.research_errors import (
     BusinessError,

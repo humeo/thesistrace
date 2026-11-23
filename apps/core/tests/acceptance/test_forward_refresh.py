@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from research_agent_mcp_runtime import (
     assert_worker_succeeded,
     field_catalog,
+    omit_market_session,
     publish_current_data,
     run_research_worker_once,
 )
@@ -132,14 +133,7 @@ def publish_tracking_data(settings, *, gap=False, previous=None, session_count=4
     market = momentum_market(session_count=session_count)
     market["field_catalog"] = field_catalog(market["research_calendar"][0])
     if gap:
-        missing = "2025-09-03"
-        market["research_calendar"].remove(missing)
-        for table in ("prices", "trading_states", "price_limits", "base_pool"):
-            market[table] = [row for row in market[table] if row["session"] != missing]
-        for universe, rows in market["liquidity_universes"].items():
-            market["liquidity_universes"][universe] = [
-                row for row in rows if row["session"] != missing
-            ]
+        omit_market_session(market, "2025-09-03")
     return publish_current_data(
         settings,
         market=market,

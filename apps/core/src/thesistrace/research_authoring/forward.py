@@ -8,6 +8,7 @@ from uuid import uuid4
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
+from thesistrace.data.exchange_calendar import exchange_sessions
 from thesistrace.research_access import ResearchScope
 from thesistrace.research_authoring.experiments import evidence_policy
 from thesistrace.research_authoring.forward_refresh import MARKET, ForwardInput, refresh_forward
@@ -15,7 +16,6 @@ from thesistrace.research_authoring.plans import (
     CompleteValidation,
     PlanRequest,
     definition_ref,
-    exchange_sessions,
 )
 from thesistrace.research_errors import ResearchOperationError, ResourceId
 from thesistrace.research_management import owner_write, recorded_write

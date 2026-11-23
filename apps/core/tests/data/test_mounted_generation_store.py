@@ -28,6 +28,7 @@ from thesistrace.data.generation_store import (
     GenerationStoreError,
     MountedFamilyGenerationDescriptor,
     MountedGenerationStore,
+    SettlementBasisUnavailable,
 )
 from thesistrace.data.source import (
     CanonicalBootstrapStream,
@@ -395,6 +396,38 @@ def test_baseline_closes_cross_a_partition_only_for_suspended_holdings(tmp_path)
         suspended_asset: Decimal("10.5") + len(sessions) - 3,
         quoted_asset: Decimal("11.5") + len(sessions) - 1,
     }
+
+
+def test_suspension_cannot_bridge_an_unpublished_exchange_session(tmp_path):
+    tuesday, thursday = "2025-09-02", "2025-09-04"
+    market = _canonical(sessions=[tuesday, thursday])
+    suspended, quoted = "equity:A.SH", "equity:B.SZ"
+    for table in ("prices", "price_limits"):
+        market[table] = [
+            row for row in market[table]
+            if (row["session"], row["instrument_id"]) != (thursday, suspended)
+        ]
+    for row in market["trading_states"]:
+        if (row["session"], row["instrument_id"]) == (thursday, suspended):
+            row["state"] = "full_session_suspension"
+    store = MountedGenerationStore(tmp_path)
+
+    def freeze(label):
+        return store.materialize(
+            market, prepared_at=datetime(2026, 8, 9, tzinfo=UTC),
+            source_name="deterministic-test", source_lineage={"snapshot": label},
+        ).manifest_sha256
+
+    old = freeze("missing-wednesday")
+    assert store.position_closes(old, thursday, {suspended, quoted}) == {quoted: Decimal("12.5")}
+    for row in market["prices"]:
+        if row["instrument_id"] == suspended:
+            row["adjustment_factor"] = "2.000000"
+            for field in ("open", "high", "low", "close"):
+                row[field + "_adj"] = f"{2 * Decimal(row[field + '_raw']):.8f}"
+    revised = freeze("changed-quote-basis")
+    with pytest.raises(SettlementBasisUnavailable):
+        store.position_scale_changes(old, revised, thursday, {suspended})
 
 
 def test_generation_preserves_price_with_unavailable_execution_state(
@@ -2360,8 +2393,10 @@ def _open_all(store: MountedGenerationStore, manifest_sha256: str) -> dict[str, 
 
 def _canonical(
     session_count: int = GENERATION_SESSION_PARTITION_COUNT + 1,
+    *, sessions: list[str] | None = None,
 ) -> dict[str, object]:
-    sessions = _research_sessions(session_count)
+    if sessions is None:
+        sessions = _research_sessions(session_count)
     instruments = (
         {
             "instrument_id": "equity:A.SH",

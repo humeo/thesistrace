@@ -21,6 +21,7 @@ from thesistrace.data.daily_basic_evidence import (
     DailyBasicCheckpoint,
     daily_basic_evidence_path,
 )
+from thesistrace.data.exchange_calendar import previous_exchange_session
 from thesistrace.data.fields import field_definitions
 from thesistrace.data.financial_disclosures import DISCOVERY_COVERAGE_KINDS
 from thesistrace.data.generation_family import (
@@ -1351,7 +1352,8 @@ class MountedGenerationStore:
                 )
             }
             suspended = None
-            for day in reversed(days):
+            for index in range(end - 1, start - 1, -1):
+                day = calendar[index]
                 for asset in tuple(remaining):
                     close = quotes.get((day, asset))
                     if close is not None and close > 0:
@@ -1370,8 +1372,8 @@ class MountedGenerationStore:
                         if row["state"] == "full_session_suspension"
                     }
                 remaining = {asset for asset in remaining if (day, asset) in suspended}
-                if not remaining:
-                    break
+                if not remaining or not _has_previous_exchange_session(calendar, index):
+                    return marks
             end = start
             start = (end - 1) - (end - 1) % GENERATION_SESSION_PARTITION_COUNT
         return marks
@@ -1436,7 +1438,10 @@ class MountedGenerationStore:
                     raise SettlementBasisUnavailable(
                         f"Unverified suspension for {min(missing)} on {day}"
                     )
-            if min(indices) == 0 or calendars[0][indices[0] - 1] != calendars[1][indices[1] - 1]:
+            if not all(
+                _has_previous_exchange_session(days, i)
+                for days, i in zip(calendars, indices, strict=True)
+            ):
                 raise SettlementBasisUnavailable(f"No common prior settlement for {min(remaining)}")
             indices = [index - 1 for index in indices]
         return changes
@@ -3554,6 +3559,12 @@ class MountedGenerationStore:
     def _raw_industry_path(self, sha256: str) -> Path:
         _require_sha256(sha256)
         return self._root / "industry" / "raw" / "sha256" / sha256[:2] / f"{sha256}.json"
+
+
+def _has_previous_exchange_session(sessions: Sequence[str], index: int) -> bool:
+    return index > 0 and date.fromisoformat(sessions[index - 1]) == previous_exchange_session(
+        date.fromisoformat(sessions[index])
+    )
 
 
 def _inventory_sha256(root: Path, directory: str, suffix: str) -> tuple[str, ...]:

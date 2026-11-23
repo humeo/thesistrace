@@ -9,11 +9,11 @@ from test_core_research_agent_mcp_runs import _mcp_client
 from test_momentum_research import momentum_market
 from test_policy_backtest import monthly_cash
 
+from thesistrace.data.exchange_calendar import exchange_sessions
 from thesistrace.entrypoints.runtime import core_environment_is_configured
 from thesistrace.entrypoints.schema import initialize_core
 from thesistrace.research_authoring.catalog import DATA_SOURCE
 from thesistrace.research_authoring.forward import first_open_session
-from thesistrace.research_authoring.plans import exchange_sessions
 
 
 @pytest.mark.parametrize(
