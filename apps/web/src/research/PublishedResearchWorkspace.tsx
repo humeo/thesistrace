@@ -1,5 +1,5 @@
 import React from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery,useQuery } from "@tanstack/react-query";
 
 import { Button } from "../components/ui/button";
 import { Alert, AlertDescription } from "../components/ui/alert";
@@ -36,21 +36,33 @@ type Manifest = {
   published_at: string;
   tables: { name: string; kind: string }[];
 };
-type Page = { columns: { name: string }[]; rows: { values: Record<string, unknown> }[] };
+type Page = { columns: { name: string }[]; rows: { values: Record<string, unknown> }[];next_cursor:string|null };
 
 function ResultTable({ resultRef, table }: { resultRef: string; table: string }) {
-  const page = useQuery({
-    queryKey: ["result", resultRef, table],
-    queryFn: ({ signal }) => request<Page>("/api/results/" + encodeURIComponent(resultRef) + "/tables/" + encodeURIComponent(table), signal),
+  const {t}=useTranslation("projects");
+  const params=new URLSearchParams(window.location.search);
+  const where=new URLSearchParams();
+  const horizon=Number(params.get("horizon"));
+  if(table==="factor_summary" && params.get("metric")==="mean_daily_rank_ic" && Number.isSafeInteger(horizon) && horizon>0){
+    where.set("where",JSON.stringify({metric_id:"mean_daily_rank_ic",horizon_sessions:horizon}));
+  }
+  const page = useInfiniteQuery({
+    queryKey: ["result",resultRef,table,where.toString()],initialPageParam:null as string|null,
+    queryFn: ({signal,pageParam})=>{
+      const query=new URLSearchParams(where);
+      if(pageParam)query.set("cursor",pageParam);
+      return request<Page>("/api/results/"+encodeURIComponent(resultRef)+"/tables/"+encodeURIComponent(table)+"?"+query,signal);
+    },getNextPageParam:p=>p.next_cursor,
   });
   if (page.isPending) return <p role="status">正在读取结果…</p>;
   if (page.isError) return <Failed error={page.error} retry={() => void page.refetch()} />;
-  return <Table scrollLabel={table}>
-    <TableHeader><TableRow>{page.data.columns.map(col => <TableHead key={col.name}>{col.name}</TableHead>)}</TableRow></TableHeader>
-    <TableBody>{page.data.rows.map((row, index) => <TableRow key={index}>
-      {page.data.columns.map(col => <TableCell key={col.name}>{row.values[col.name] == null ? "—" : String(row.values[col.name])}</TableCell>)}
+  const columns=page.data.pages[0].columns;
+  return <><Table scrollLabel={table}>
+    <TableHeader><TableRow>{columns.map(col => <TableHead key={col.name}>{col.name}</TableHead>)}</TableRow></TableHeader>
+    <TableBody>{page.data.pages.flatMap(p=>p.rows).map((row, index) => <TableRow key={index}>
+      {columns.map(col => <TableCell key={col.name}>{row.values[col.name] == null ? "—" : String(row.values[col.name])}</TableCell>)}
     </TableRow>)}</TableBody>
-  </Table>;
+  </Table>{page.hasNextPage && <Button variant="outline" disabled={page.isFetchingNextPage} onClick={()=>void page.fetchNextPage()}>{t("moreRecords")}</Button>}</>;
 }
 
 function Report({ resultRef }: { resultRef: string }) {

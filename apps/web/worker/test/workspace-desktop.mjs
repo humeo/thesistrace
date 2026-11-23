@@ -48,11 +48,25 @@ export async function checkRankingDesktop(t,session){
   await dialog.getByRole("button",{name:/Save|保存/}).click();
   await expect(dialog).toHaveCount(0);
   await winner.getByRole("button",{name:/Organize|整理/}).click();
+  assert.equal((await session("/api/experiments/factor-001",{method:"PATCH",body:JSON.stringify({
+    request_id:"second-device-note",hypothesis:"中期溢价，已复核",
+  })})).status,200);
   await dialog.getByRole("combobox",{name:/Folder|文件夹/}).click();
   await page.getByRole("option",{name:"桌面研究"}).click();
   await dialog.getByRole("button",{name:/Save|保存/}).click();
   await expect(dialog).toHaveCount(0);
   await expect(winner.getByRole("cell",{name:"桌面研究",exact:true})).toBeVisible();
+  assert.equal((await (await session("/api/experiments/factor-001")).json()).hypothesis,"中期溢价，已复核");
+  const picker=page.getByRole("button",{name:/^(Folder|文件夹)$/});
+  await picker.click();
+  const actions=page.getByRole("menuitem",{name:/桌面研究.*(actions|操作)|桌面研究.*菜单/i});
+  await actions.click();
+  await page.getByRole("menuitem",{name:/Rename Folder|重命名文件夹|重命名|改名/i}).click();
+  await dialog.getByRole("textbox").fill("桌面归档");
+  await dialog.getByRole("button",{name:/Save|保存/}).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(picker).toHaveText(/All folders|全部文件夹/);
+  await expect(winner.getByRole("cell",{name:"桌面归档",exact:true})).toBeVisible();
 }
 
 export async function checkPublishedDataDesktop(t,session,version,coverage) {

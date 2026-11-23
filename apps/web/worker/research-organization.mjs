@@ -46,6 +46,9 @@ function statements(db,owner,op,input) {
 async function organize(env,actor,op,input){
   if(!actor.owner)throw new ResearchError("FORBIDDEN","Only the owner can organize research records");
   validateOwnerCommand(op,input);
+  if(typeof input.name==="string")input={...input,name:input.name.trim()};
+  if(input.name?.includes("\0") || input.hypothesis?.includes("\0"))
+    throw new ResearchError("INVALID_INPUT","Text cannot contain a null character");
   const {researcher_id:owner}=await bootstrap(env,actor.subject);
   const hash=await contentHash(input);
   const db=env.DB;

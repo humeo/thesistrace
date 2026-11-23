@@ -11,7 +11,8 @@ test("only the owner organizes folders and experiments and can replay original r
   const mcp=await clientFor(subject,"research:read");
   const write=(client,path,method,body)=>client("/api/"+path,{method,body:JSON.stringify(body)});
   const remove=(path,key)=>rest("/api/"+path,{method:"DELETE",headers:{"Idempotency-Key":key}});
-  const folder=await write(rest,"research-folders","POST",{name:"季度研究",request_id:"make-folder"});
+  const folder=await write(rest,"research-folders","POST",{name:" 季度研究 ",request_id:"make-folder"});
+  assert.equal((await write(rest,"research-folders","POST",{name:" 默认 ",request_id:"reserved"})).status,409);
   assert.equal(folder.status,201,await folder.clone().text());
   const created=await folder.json();
   assert.equal(created.kind,"regular");
@@ -43,4 +44,7 @@ test("only the owner organizes folders and experiments and can replay original r
   assert.deepEqual(await (await write(rest,"research-folders","POST",{name:"季度研究",request_id:"make-folder"})).json(),{...created,replayed:true});
   assert.equal((await remove("research-folders/folder_default","bad-system")).status,409);
   assert.ok(!(await mcp.listTools()).tools.some(t=>["organize","folder_create","experiment_delete"].includes(t.name)));
+  const empty={items:[{folder_id:"folder_default",name:"默认",kind:"default"}],next_cursor:null};
+  assert.deepEqual(await (await rest("/api/research-folders")).json(),empty);
+  assert.deepEqual((await mcp.callTool({name:"list_research_folders",arguments:{}})).structuredContent,empty);
 });

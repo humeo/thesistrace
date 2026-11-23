@@ -10,6 +10,8 @@ CREATE TABLE organization_receipts (
 ) WITHOUT ROWID;
 
 CREATE UNIQUE INDEX unique_folder_name ON research_folders(researcher_id, name COLLATE NOCASE);
+CREATE INDEX experiment_publications_by_date ON published_results(researcher_id,owner_id,published_at DESC,result_ref DESC)
+    WHERE owner_kind='experiment';
 
 -- Only mutable list fields are versioned. Plans, scalar values and files remain in their original stores.
 CREATE TABLE research_list_revisions (
@@ -37,7 +39,9 @@ CREATE VIEW current_experiment_list_fields AS
     UNION ALL
     SELECT researcher_id,owner_id,json_object('name',name,'state','succeeded','result_ref',result_ref,'folder_id','folder_default')
     FROM published_results r WHERE owner_kind='experiment' AND NOT EXISTS (
-        SELECT 1 FROM experiments e WHERE e.researcher_id=r.researcher_id AND e.experiment_id=r.owner_id);
+        SELECT 1 FROM experiments e WHERE e.researcher_id=r.researcher_id AND e.experiment_id=r.owner_id)
+    AND r.result_ref=(SELECT p.result_ref FROM published_results p WHERE p.owner_kind='experiment'
+        AND p.owner_id=r.owner_id AND p.researcher_id=r.researcher_id ORDER BY p.published_at DESC,p.result_ref DESC LIMIT 1);
 
 INSERT INTO research_list_revisions(researcher_id,resource,id,fields)
     SELECT researcher_id,'experiment',id,fields FROM current_experiment_list_fields;
@@ -58,6 +62,8 @@ BEGIN
 END;
 CREATE TRIGGER add_retained_report_list_row AFTER INSERT ON published_results
 WHEN NEW.owner_kind='experiment' AND NOT EXISTS(SELECT 1 FROM experiments WHERE researcher_id=NEW.researcher_id AND experiment_id=NEW.owner_id)
+    AND NEW.result_ref=(SELECT result_ref FROM published_results WHERE owner_kind='experiment' AND researcher_id=NEW.researcher_id
+        AND owner_id=NEW.owner_id ORDER BY published_at DESC,result_ref DESC LIMIT 1)
 BEGIN
     INSERT INTO research_list_revisions(researcher_id,resource,id,fields) VALUES(NEW.researcher_id,'experiment',NEW.owner_id,
       json_object('name',NEW.name,'state','succeeded','result_ref',NEW.result_ref,'folder_id','folder_default'));

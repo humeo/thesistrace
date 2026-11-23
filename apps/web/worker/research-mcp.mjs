@@ -1,9 +1,7 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
-import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { z } from "zod";
-import { toolContract } from "./contract.mjs";
+import { toolContract,validateInput } from "./contract.mjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ResearchError } from "./errors.mjs";
@@ -12,21 +10,10 @@ import { readResult } from "./reports.mjs";
 import {lookupCatalog} from "./catalog.mjs";
 import {listExperiments,listResearchFolders} from "./research-lists.mjs";
 
-const id = z.string().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._~-]*$/);
-const resultFields = { result_ref: id, table: id.optional(), select: z.array(id).min(1).max(128).optional(),
-  limit: z.number().int().min(1).max(100).optional() };
-const resultInput = z.object(resultFields).strict();
-export function validatedResult(args) {
-  const parsed = resultInput.safeParse(args);
-  if (!parsed.success) throw new ResearchError("INVALID_INPUT", "Invalid report query", "/" + parsed.error.issues[0].path.join("/"));
-  if (!args.table && Object.keys(args).length > 1) throw new ResearchError("INVALID_INPUT", "Specify a table to read rows", "/table");
-  return parsed.data;
-}
+export const validatedResult=args=>validateInput("read_result",args);
 
 export function researchToolDescriptor(name) {
-  return name === "read_result"
-    ? {name,description:"读取已发布报告清单或结果表。",inputSchema:toJsonSchemaCompat(resultInput)}
-    : toolContract(name).descriptor;
+  return toolContract(name).descriptor;
 }
 
 export function researchServer(env,actor) {

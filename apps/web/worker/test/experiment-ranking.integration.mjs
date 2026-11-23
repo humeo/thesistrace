@@ -37,9 +37,10 @@ test("both transports rank individual experiments, project actual report periods
     const manifest={...example,result_ref:ref,owner:{kind:"experiment",experiment_id:id},plan_ref:template.plan_ref,
       data_ref:template.data_ref,coverage:{...example.coverage,window},tables:[summary]};
     const file=ref+"/summary";
-    await env.REPORTS.put(file,JSON.stringify({table:"factor_summary",result_ref:ref,
-      rows:[{values:{metric_id:key.id,metric_version:key.version,horizon_sessions:5,value,period_from:window.from,
-        period_to:window.to,unit:"ratio",valid_sessions:value===null?0:1,reason:metric.reason}}],next_cursor:null}));
+    const values={metric_id:key.id,metric_version:key.version,horizon_sessions:5,value,period_from:window.from,
+      period_to:window.to,unit:"ratio",valid_sessions:value===null?0:1,reason:metric.reason};
+    const summaryRows=i===1?Array.from({length:25},(_,n)=>({values:{...values,horizon_sessions:n+1,value:n===4?value:0}})):[{values}];
+    await env.REPORTS.put(file,JSON.stringify({table:"factor_summary",result_ref:ref,rows:summaryRows,next_cursor:null}));
     await env.REPORTS.put(ref+"/manifest",JSON.stringify({manifest,table_files:{factor_summary:file}}));
     await db.batch([
       db.prepare(`INSERT INTO experiments(experiment_id,researcher_id,request_id,request_hash,data_ref,folder_id,kind,name,hypothesis,
@@ -68,7 +69,8 @@ test("both transports rank individual experiments, project actual report periods
   assert.deepEqual(first.items.map(row=>row.experiment_id),Array.from({length:10},(_,i)=>named(i+1)));
   assert.deepEqual(first.items.slice(0,3).map(r=>r.metrics[0].value),[.08,.06,0]);
   for(const row of first.items){
-    const table=await rest("/api/results/"+row.result_ref+"/tables/factor_summary?select=value&select=period_from&select=period_to");
+    const table=await rest("/api/results/"+row.result_ref+"/tables/factor_summary?"+params({select:["value","period_from","period_to"],
+      where:{metric_id:key.id,horizon_sessions:5}}));
     assert.equal(table.status,200);
     const {values}=(await table.json()).rows[0];
     assert.deepEqual(values,{value:row.metrics[0].value,period_from:row.metrics[0].key.period.from,period_to:row.metrics[0].key.period.to});

@@ -8,8 +8,8 @@ async function snapshot(env,actor,resource,query,cursor) {
   const page=await collectionPage(env,actor.subject,resource,query,cursor,lifetime);
   const owner=await env.DB.prepare("SELECT id FROM researchers WHERE workos_subject=?").bind(actor.subject).first("id");
   const version=page.position?.version ?? String(owner ? await env.DB.prepare(
-    "SELECT COALESCE(MAX(seq),0) AS seq FROM research_list_revisions WHERE researcher_id=? AND resource=?"
-  ).bind(owner,resource).first("seq"):0);
+    "SELECT COALESCE(MAX(seq),0) AS seq FROM research_list_revisions WHERE researcher_id=?"
+  ).bind(owner).first("seq"):0);
   if(!cursor && owner)await env.DB.prepare("DELETE FROM research_list_revisions WHERE seq IN "+
     "(SELECT seq FROM research_list_revisions WHERE retired_at<unixepoch()-? ORDER BY retired_at LIMIT 128)").bind(lifetime).run();
   return {page,owner,version,after:page.position?.after};
@@ -25,11 +25,16 @@ export async function listResearchFolders(env,actor,input) {
   const {page,owner,version,after}=await snapshot(env,actor,"folder",{},input.cursor);
   const limit=input.limit??20;
   const sql=`WITH folders AS (
-    SELECT h.id AS folder_id,json_extract(h.fields,'$.name') AS name,json_extract(h.fields,'$.kind') AS kind,
+    SELECT h.id AS folder_id,CASE WHEN json_extract(h.fields,'$.kind')='default' THEN '默认' ELSE json_extract(h.fields,'$.name') END AS name,
+      json_extract(h.fields,'$.kind') AS kind,
       CASE json_extract(h.fields,'$.kind') WHEN 'default' THEN 0 WHEN 'batch_system' THEN 2 ELSE 1 END AS priority
-    FROM research_list_revisions h WHERE ${inRevision})
+    FROM research_list_revisions h WHERE ${inRevision} AND (json_extract(h.fields,'$.kind')<>'batch_system' OR EXISTS (
+      SELECT 1 FROM research_list_revisions e WHERE e.researcher_id=h.researcher_id AND e.resource='experiment'
+      AND e.seq<=? AND (e.next_seq IS NULL OR e.next_seq>?) AND COALESCE(json_extract(e.fields,'$.deleted'),0)=0
+      AND json_extract(e.fields,'$.folder_id')=h.id)))
     SELECT * FROM folders ${after?"WHERE (priority,folder_id)>(?,?)":""} ORDER BY priority,folder_id LIMIT ?`;
-  const {results}=await env.DB.prepare(sql).bind(owner,"folder",Number(version),Number(version),...(after??[]),limit+1).all();
+  const rev=Number(version);
+  const {results}=await env.DB.prepare(sql).bind(owner,"folder",rev,rev,rev,rev,...(after??[]),limit+1).all();
   return page.render(results.map(({priority,...item})=>({key:[priority,item.folder_id],item})),limit,version,asPage);
 }
 

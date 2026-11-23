@@ -1,4 +1,20 @@
 import { ResearchError } from "./errors.mjs";
+import {collectionPage} from "./collection-page.mjs";
+import {tableQuery} from "./report-query.mjs";
+
+export async function reportReferences(env,actor,cursor) {
+  const page=await collectionPage(env,actor.subject,"workspace-report-versions",{},cursor,3600);
+  const version=page.position?.version??String(await env.DB.prepare("SELECT COALESCE(MAX(rowid),0) AS seq FROM published_results").first("seq"));
+  const after=page.position?.after;
+  const statement=`SELECT r.owner_id AS experiment_id,COALESCE(e.name,r.name) AS name,r.result_ref,r.published_at FROM published_results r
+    JOIN researchers u ON u.id=r.researcher_id LEFT JOIN experiments e ON e.researcher_id=r.researcher_id AND e.experiment_id=r.owner_id
+    WHERE u.workos_subject=? AND r.owner_kind='experiment' AND e.deleted_at IS NULL AND r.rowid<=?
+    ${after?"AND (r.published_at<? OR (r.published_at=? AND r.result_ref>?))":""}
+    ORDER BY r.published_at DESC,r.result_ref ASC LIMIT 21`;
+  const {results}=await env.DB.prepare(statement).bind(actor.subject,Number(version),...(after?[after[0],after[0],after[1]]:[])).all();
+  return page.render(results.map(({published_at,...item})=>({key:[published_at,item.result_ref],item})),20,version,
+    (items,next_cursor)=>({items,next_cursor}));
+}
 
 export async function bootstrap(env, subject) {
   const db = env.DB;
@@ -42,27 +58,18 @@ export async function readResult(env, actor, query) {
   if (!query.table) return manifest;
   const table = manifest.tables.find(t => t.name === query.table && t.kind === "result");
   if (!table) throw new ResearchError("INVALID_INPUT", "Unknown result table", "/table");
-  const selected = query.select ?? table.default_select;
-  const columns = selected.map((name, index) => {
-    const col = table.columns.find(c => c.name === name);
-    if (!col) throw new ResearchError("INVALID_INPUT", "Unknown column", "/select/" + index);
-    return col;
-  });
+  const selection=tableQuery(table,query);
+  const paging=await collectionPage(env,actor.subject,"result-table",
+    {ref:record.result_ref,table:table.name,select:selection.selected,where:query.where??{}},query.cursor);
   const page = await readObject(env.REPORTS, table_files[table.name]);
   if (page.result_ref !== record.result_ref || page.table !== table.name) {
     throw new ResearchError("TEMPORARILY_UNAVAILABLE", "Result table identity does not match its index");
   }
-  if (page.next_cursor || page.rows.length > (query.limit ?? 20)) {
-    throw new ResearchError("TEMPORARILY_UNAVAILABLE", "A paginated result index is required for this table");
+  const pairs=[],limit=query.limit??20;
+  for(let i=(paging.position?.after[0]??-1)+1;i<page.rows.length && pairs.length<=limit;i++){
+    const row=page.rows[i];
+    if(selection.matches(row.values))pairs.push({key:[i],item:selection.project(row)});
   }
-  const rows = page.rows.map(row => {
-    const values = {};
-    for (const name of selected) {
-      if (!Object.hasOwn(row.values, name)) throw new ResearchError("TEMPORARILY_UNAVAILABLE", "A published column is missing");
-      values[name] = row.values[name];
-    }
-    return { ...row, values };
-  });
-  return { view: "rows", result_ref: record.result_ref, table: table.name, columns,
-    coverage: manifest.coverage, rows, next_cursor: null };
+  return paging.render(pairs,limit,record.result_ref,(rows,next_cursor)=>({view:"rows",result_ref:record.result_ref,
+    table:table.name,columns:selection.columns,coverage:manifest.coverage,rows,next_cursor}));
 }

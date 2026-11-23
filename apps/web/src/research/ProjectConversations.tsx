@@ -63,8 +63,10 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
     },
     onSuccess:async () => {submitted.current = null;setDraft("");await Promise.all([refresh(),cache.invalidateQueries({queryKey:["project",projectKey]})]);},
   });
-  const records = useQuery({queryKey:["experiments"],queryFn:({signal}) =>
-    request<{items:{experiment_id:string;name:string;result_ref:string|null}[]}>("/api/experiments",signal)});
+  const records=useInfiniteQuery({queryKey:["report-references"],initialPageParam:null as string|null,
+    queryFn:({signal,pageParam})=>request<{items:(Reference & {name:string})[];next_cursor:string|null}>(
+      "/api/workspace/report-references"+(pageParam?"?"+new URLSearchParams({cursor:pageParam}):""),signal),
+    getNextPageParam:page=>page.next_cursor});
   const attach = useMutation({
     mutationFn:() => request(url + "/reports",undefined,"POST",{result_ref:ref}),
     onSuccess:async () => {setRef("");await Promise.all([refresh(),cache.invalidateQueries({queryKey:["project",projectKey]})]);},
@@ -93,9 +95,10 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
     <div className="flex items-center gap-2">
       <Select value={ref} onValueChange={value => setRef(value ?? "")}>
         <SelectTrigger aria-label={t("chooseReport")}><SelectValue placeholder={t("chooseReport")} /></SelectTrigger>
-        <SelectContent>{records.data?.items.filter(item=>item.result_ref).map(item =>
-          <SelectItem key={item.result_ref} value={item.result_ref!}>{item.name || item.experiment_id} · {item.result_ref}</SelectItem>)}</SelectContent>
+        <SelectContent>{records.data?.pages.flatMap(p=>p.items).map(item =>
+          <SelectItem key={item.result_ref} value={item.result_ref}>{item.name || item.experiment_id} · {item.result_ref}</SelectItem>)}</SelectContent>
       </Select>
+      {records.hasNextPage && <Button variant="ghost" disabled={records.isFetchingNextPage} onClick={()=>void records.fetchNextPage()}>{t("moreRecords")}</Button>}
       <Button size="sm" variant="outline" disabled={!ref || attach.isPending} onClick={()=>attach.mutate()}>{t("reference")}</Button>
     </div>
     {attach.isError && <Notice />}

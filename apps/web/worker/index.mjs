@@ -99,7 +99,7 @@ app.post("/api/experiments/:id/cancel",async c=>{
 });
 function listQuery(c) {
   const query=c.req.query();
-  for(const key of ["filters","order_by","metric"])if(Object.hasOwn(query,key)){
+  for(const key of ["filters","order_by","metric","where"])if(Object.hasOwn(query,key)){
     try{query[key]=JSON.parse(query[key]);}catch{throw new ResearchError("INVALID_INPUT","Expected a JSON query parameter","/"+key);}
   }
   if(Object.hasOwn(query,"select"))query.select=c.req.queries("select");
@@ -112,9 +112,7 @@ app.get("/api/results/:ref", async c => c.json(await readResult(c.env, c.get("ac
   ...c.req.query(), result_ref: c.req.param("ref"),
 }))));
 app.get("/api/results/:ref/tables/:table", async c => {
-  const query = c.req.query();
-  if (query.select) query.select = c.req.queries("select");
-  if (query.limit !== undefined) query.limit = Number(query.limit);
+  const query = listQuery(c);
   return c.json(await readResult(c.env, c.get("actor"), validatedResult({
     ...query, result_ref: c.req.param("ref"), table: c.req.param("table"),
   })));

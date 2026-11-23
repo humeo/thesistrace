@@ -1,6 +1,9 @@
 import {useRef,useState} from "react";
 import {useInfiniteQuery,useMutation,useQueryClient} from "@tanstack/react-query";
 import {Button} from "../components/ui/button";
+import {DotsThree} from "@phosphor-icons/react";
+import {DropdownMenu,DropdownMenuContent,DropdownMenuGroup,DropdownMenuItem,DropdownMenuSub,DropdownMenuSubContent,
+  DropdownMenuSubTrigger,DropdownMenuTrigger} from "../components/ui/dropdown-menu";
 import {Dialog,DialogContent,DialogTitle} from "../components/ui/dialog";
 import {Input} from "../components/ui/input";
 import {Textarea} from "../components/ui/textarea";
@@ -16,7 +19,7 @@ type Row={experiment_id:string;state:ExperimentState;name:string;hypothesis:stri
   result_ref:string|null;period?:{decision_from:string;decision_to:string};
   metrics?:{value:number;key:{period:{from:string;to:string}}}[]};
 type Page<T>={items:T[];next_cursor:string|null};
-type Editor={type:"record";row:Row}|{type:"newFolder"}|{type:"folder";folder:Folder};
+type Editor={type:"record";row:Row}|{type:"newFolder"}|{type:"folder";folder:Folder;remove?:boolean};
 type Options=Array<{value:string;label:string}>;
 
 function Choice({label,value,options,onChange}:{label:string;value:string;options:Options;onChange:(value:string)=>void}){
@@ -27,25 +30,26 @@ function Choice({label,value,options,onChange}:{label:string;value:string;option
 }
 
 function Organize({editor,folders,close,onSaved,loadMore}:{editor:Editor;folders:Options;close:()=>void;
-  onSaved:()=>Promise<void>;loadMore?:()=>void}) {
+  onSaved:(deleted:boolean)=>Promise<void>;loadMore?:()=>void}) {
   const {t}=useTranslation("projects");
   const row=editor.type==="record"?editor.row:null;
   const folder=editor.type==="folder"?editor.folder:null;
   const [name,setName]=useState(row?.name??folder?.name??"");
   const [note,setNote]=useState(row?.hypothesis??"");
   const [folderId,setFolderId]=useState(row?.folder_id??"folder_default");
-  const [confirm,setConfirm]=useState(false);
+  const [confirm,setConfirm]=useState(editor.type==="folder" && !!editor.remove);
+  const fields=row?{...(name.trim()!==row.name && {name:name.trim()}),...(note!==(row.hypothesis??"") && {hypothesis:note||null}),
+    ...(folderId!==row.folder_id && {folder_id:folderId})}:{name:name.trim()};
   const attempt=useRef({intent:"",key:""});
   const write=useMutation({mutationFn:async(remove:boolean)=>{
     const url=row?"/api/experiments/"+encodeURIComponent(row.experiment_id):"/api/research-folders"+(folder?"/"+encodeURIComponent(folder.folder_id):"");
     const method=remove?"DELETE":editor.type==="newFolder"?"POST":"PATCH";
-    const fields=row?{name:name.trim(),hypothesis:note.trim()||null,folder_id:folderId}:{name:name.trim()};
     const intent=JSON.stringify([url,method,remove?null:fields]);
     if(attempt.current.intent!==intent)attempt.current={intent,key:crypto.randomUUID()};
     const key=attempt.current.key;
     return remove?request(url,undefined,method,undefined,{"Idempotency-Key":key}):
       request(url,undefined,method,{...fields,request_id:key});
-  },onSuccess:async()=>{await onSaved();close();}});
+  },onSuccess:async(_receipt,deleted)=>{await onSaved(deleted);close();}});
   const canDelete=folder || (row && ["succeeded","failed","cancelled"].includes(row.state));
   return <Dialog open onOpenChange={open=>{if(!open&&!write.isPending)close();}}><DialogContent>
     <DialogTitle>{t(row?"organize":folder?"foldEdit":"foldNew")}</DialogTitle>
@@ -58,7 +62,7 @@ function Organize({editor,folders,close,onSaved,loadMore}:{editor:Editor;folders
       <div className="flex justify-between gap-3">
         {canDelete && <Button type="button" variant={confirm?"destructive":"ghost"} disabled={write.isPending}
           onClick={()=>confirm?write.mutate(true):setConfirm(true)}>{t(confirm?"confirmDelete":row?"deleteRecord":"deleteFolder")}</Button>}
-        <Button type="submit" disabled={write.isPending||!name.trim()}>{t("save")}</Button>
+        <Button type="submit" disabled={write.isPending||!name.trim()||!Object.keys(fields).length}>{t("save")}</Button>
       </div>
     </form>
   </DialogContent></Dialog>;
@@ -66,6 +70,7 @@ function Organize({editor,folders,close,onSaved,loadMore}:{editor:Editor;folders
 
 export default function ResearchRecords() {
   const {t}=useTranslation("projects");
+  const {t:folderText}=useTranslation("research");
   const client=useQueryClient();
   const [editor,setEditor]=useState<Editor|null>(null);
   const [folder,setFolder]=useState("");
@@ -103,10 +108,28 @@ export default function ResearchRecords() {
           const v=ev.target.value;if(Number.isSafeInteger(Number(v))&&Number(v)>0)setHorizon(v);
         }}/></label>}
     </form>
-    <div className="flex flex-wrap gap-2"><Choice label={t("folder")} value={folder} options={[{value:"",label:t("allFolders")},...options]} onChange={setFolder}/>
+    <div className="flex flex-wrap gap-2"><DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant="outline" aria-label={t("folder")}/>}>
+        {selected?folderDisplayName({id:selected.folder_id,name:selected.name}):t("allFolders")}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        <DropdownMenuItem onClick={()=>setFolder("")}>{t("allFolders")}</DropdownMenuItem>
+        {folders.map(f=>{
+          const label=folderDisplayName({id:f.folder_id,name:f.name});
+          return <DropdownMenuGroup key={f.folder_id} className="flex items-center">
+            <DropdownMenuItem className="flex-1" onClick={()=>setFolder(f.folder_id)}>{label}</DropdownMenuItem>
+            {f.kind==="regular" && <DropdownMenuSub><DropdownMenuSubTrigger openOnHover={false}
+              className="size-8 shrink-0 justify-center p-0 [&>svg:last-child]:hidden" aria-label={folderText("folderRowActions",{name:label})}>
+              <DotsThree aria-hidden="true"/></DropdownMenuSubTrigger><DropdownMenuSubContent>
+              <DropdownMenuItem onClick={()=>setEditor({type:"folder",folder:f})}>{folderText("renameFolder")}</DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" onClick={()=>setEditor({type:"folder",folder:f,remove:true})}>{t("deleteFolder")}</DropdownMenuItem>
+            </DropdownMenuSubContent></DropdownMenuSub>}
+          </DropdownMenuGroup>;
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
       {loadFolders && <Button variant="ghost" onClick={loadFolders}>{t("moreFolders")}</Button>}
       <Button variant="ghost" onClick={()=>setEditor({type:"newFolder"})}>{t("foldNew")}</Button>
-      {selected?.kind==="regular" && <Button variant="ghost" onClick={()=>setEditor({type:"folder",folder:selected})}>{t("foldEdit")}</Button>}
     </div>
     {folderQuery.isError && <p role="alert">{t("error")} <Button variant="ghost" onClick={()=>void folderQuery.refetch()}>{t("retry")}</Button></p>}
     {records.isPending?<p role="status">{t("loading")}</p>:records.isError?<p role="alert">{t("recordError")}
@@ -117,7 +140,9 @@ export default function ResearchRecords() {
       <TableBody>{rows.map(row=>{
         const score=row.metrics?.[0];
         const period=score?.key.period??(row.period&&{from:row.period.decision_from,to:row.period.decision_to});
-        return <TableRow key={row.experiment_id}><TableCell><a href={"/research?"+new URLSearchParams(row.result_ref?{report:row.result_ref}:{experiment:row.experiment_id})}>
+        const link=row.result_ref?new URLSearchParams({report:row.result_ref}):new URLSearchParams({experiment:row.experiment_id});
+        if(score){link.set("metric","mean_daily_rank_ic");link.set("horizon",horizon);}
+        return <TableRow key={row.experiment_id}><TableCell><a href={"/research?"+link}>
           {row.name}</a><div className="text-xs text-muted-foreground">{row.experiment_id}</div></TableCell>
           <TableCell>{period?period.from+" – "+period.to:"—"}</TableCell>{sort==="metric" && <TableCell>{score?.value}</TableCell>}
           <TableCell>{options.find(f=>f.value===row.folder_id)?.label??row.folder_id}</TableCell>
@@ -125,8 +150,8 @@ export default function ResearchRecords() {
         </TableRow>;
       })}</TableBody></Table>:<p>{t("recordEmpty")}</p>}
     {records.hasNextPage && <Button variant="outline" disabled={records.isFetchingNextPage} onClick={()=>void records.fetchNextPage()}>{t("moreRecords")}</Button>}
-    {editor && <Organize editor={editor} folders={options} close={()=>setEditor(null)} loadMore={loadFolders} onSaved={async()=>{
-      await refresh();if(editor.type==="folder")setFolder("");
+    {editor && <Organize editor={editor} folders={options} close={()=>setEditor(null)} loadMore={loadFolders} onSaved={async deleted=>{
+      await refresh();if(deleted && editor.type==="folder" && editor.folder.folder_id===folder)setFolder("");
     }}/>}
   </section>;
 }

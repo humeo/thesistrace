@@ -9,7 +9,7 @@ import { Conversations } from "./conversations.mjs";
 import { chatResearch, receiveCompletion } from "./chat-research.mjs";
 import { callChatTool } from "./research-mcp.mjs";
 import { ResearchError } from "./errors.mjs";
-import { bootstrap, readResult } from "./reports.mjs";
+import { bootstrap, readResult, reportReferences } from "./reports.mjs";
 
 const title = z.object({title:z.string().trim().min(1).max(160)}).strict();
 const input = z.object({request_id:z.string().uuid(),text:z.string().trim().min(1).max(32000)}).strict();
@@ -24,6 +24,7 @@ async function body(c,schema) {
 }
 
 export function mountWorkspace(app) {
+  app.get(prefix+"/report-references",async c=>c.json(await reportReferences(c.env,c.get("actor"),c.req.query("cursor"))));
   app.all(prefix + "/*",async c => {
     if (!/^\/api\/workspace\/projects(?:\/|$)/.test(c.req.path)) return c.body(null,404);
     const actor = c.get("actor");
