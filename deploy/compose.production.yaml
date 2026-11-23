@@ -5,6 +5,12 @@ x-compute: &compute
   pull_policy: never
   restart: unless-stopped
   init: true
+  healthcheck:
+    test: ["CMD", "python", "-c", "import os,time; p='/tmp/gateway-heartbeat'; raise SystemExit(0 if os.path.isfile(p) and 0 <= time.time()-os.stat(p).st_mtime < 95 else 1)"]
+    interval: 15s
+    timeout: 5s
+    start_period: 30s
+    retries: 2
   logging:
     driver: json-file
     options:
@@ -13,6 +19,7 @@ x-compute: &compute
 
 x-storage: &storage
   THESISTRACE_INTERNAL_API_ORIGIN: ${THESISTRACE_INTERNAL_API_ORIGIN:?required}
+  THESISTRACE_COMPUTE_HEARTBEAT: /tmp/gateway-heartbeat
   THESISTRACE_DATA_MOUNT: /var/lib/thesistrace/cache
   THESISTRACE_S3_ENDPOINT_URL: ${THESISTRACE_S3_ENDPOINT_URL:?required}
   THESISTRACE_S3_BUCKET: ${THESISTRACE_S3_BUCKET:?required}

@@ -39,7 +39,7 @@ test("a historical account trades with its certified original cost and keeps its
   const admitted=await (await rest(track+"/refresh",{method:"POST",body:JSON.stringify({request_id:"advance"})})).json();
   assert.equal(admitted.outcome,"queued",JSON.stringify(admitted));
   const node=randomBytes(32).toString("hex");
-  await env.DB.prepare("INSERT INTO compute_nodes VALUES(?,?)").bind("archived",createHash("sha256").update(node).digest("hex")).run();
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'research')").bind("archived",createHash("sha256").update(node).digest("hex")).run();
   const cache=await mkdtemp(path.join(tmpdir(),"archived-strategy-"));
   t.after(()=>rm(cache,{recursive:true,force:true}));
   const worker=await researchPoll(await nodeBridge(t,env),process.env,cache,node)();

@@ -46,7 +46,7 @@ test("a missing shard, a cancelled lease and an invalid generation preserve the 
   const operator=await restFor(subject,{org_id:"org_operations",permissions:["data:manage"]});
   const token=crypto.randomUUID();
   const hash=body=>createHash("sha256").update(body).digest("hex");
-  await env.DB.prepare("INSERT INTO compute_nodes VALUES(?,?)").bind("updater",hash(token)).run();
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'dataset')").bind("updater",hash(token)).run();
   const api="/api/operator/data/refreshes/";
   const post=(suffix,body)=>operator(api+suffix,{method:"POST",body:JSON.stringify(body)});
   const machine=(path,body)=>gateway.fetch(new Request(origin+"/internal/compute/datasets/"+path,{method:"POST",
@@ -113,4 +113,20 @@ test("a missing shard, a cancelled lease and an invalid generation preserve the 
   assert.equal((await node("publish")).status,503);
   assert.equal(await head(),"D1");
   assert.equal(await env.DB.prepare("SELECT COUNT(*) FROM data_versions").first("COUNT(*)"),1);
+});
+
+test("compute credentials authorize only their registered role",async t=>{
+  const {env,origin}=await workspaceClient(t);
+  const secret=crypto.randomUUID();
+  const hash=createHash("sha256").update(secret).digest("hex");
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256) VALUES(?,?)").bind("node",hash).run();
+  const claim=path=>gateway.fetch(new Request(origin+"/internal/compute/"+path,
+    {method:"POST",headers:{Authorization:"Bearer "+secret}}),env);
+  assert.equal((await claim("claim")).status,403);
+  assert.equal((await claim("datasets/claim")).status,403);
+  for (const [role,allowed,denied] of [["dataset","datasets/claim","claim"],["research","claim","datasets/claim"]]) {
+    await env.DB.prepare("UPDATE compute_nodes SET role=? WHERE node_id='node'").bind(role).run();
+    assert.equal((await claim(allowed)).status,204);
+    assert.equal((await claim(denied)).status,403);
+  }
 });

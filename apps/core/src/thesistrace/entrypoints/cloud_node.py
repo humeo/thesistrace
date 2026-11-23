@@ -56,11 +56,23 @@ def node_storage():
 
 @contextmanager
 def node_clients():
+    heartbeat_file = os.environ.get("THESISTRACE_COMPUTE_HEARTBEAT")
+    hooks = {}
+    if heartbeat_file:
+        heartbeat = Path(heartbeat_file)
+        heartbeat.unlink(missing_ok=True)
+
+        def record_poll(response: httpx.Response) -> None:
+            if response.is_success and response.request.url.path.endswith(("/claim", "/renew")):
+                heartbeat.touch()
+
+        hooks["response"] = [record_poll]
     with (
         httpx.Client(
             base_url=os.environ["THESISTRACE_INTERNAL_API_ORIGIN"],
             headers={"Authorization": "Bearer " + os.environ["THESISTRACE_COMPUTE_TOKEN"]},
             timeout=30,
+            event_hooks=hooks,
         ) as gateway,
         node_storage() as (s3, bucket, cache),
     ):

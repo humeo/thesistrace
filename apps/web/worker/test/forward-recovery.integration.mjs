@@ -10,7 +10,7 @@ test("a cold replacement publishes the frozen Tuesday account once, including af
   const {env,subject,restFor,clientFor}=await workspaceClient(t);
   const market=await prepareComputeMarket(t,env,{benchmark:true,revision:"reprice"});
   const nodeB=randomBytes(32).toString("hex");
-  await env.DB.prepare("INSERT INTO compute_nodes VALUES(?,?)").bind("replacement",createHash("sha256").update(nodeB).digest("hex")).run();
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'research')").bind("replacement",createHash("sha256").update(nodeB).digest("hex")).run();
   const [fri,mon,tue,wed]=market.manifest.research_sessions.slice(19,23);
   t.mock.timers.enable({apis:["Date"],now:new Date(fri+"T14:00:00+08:00")});
   let rest,client;

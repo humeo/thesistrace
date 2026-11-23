@@ -15,7 +15,7 @@ test("only the current compute lease publishes one readable version and one Pi c
   const {env,rest,clientFor,subject,runtime,account}=await personalWorkspaceClient(t);
   const market=await prepareComputeMarket(t,env,{benchmark:true});
   const other=randomBytes(32).toString("hex");
-  await env.DB.prepare("INSERT INTO compute_nodes VALUES(?,?)").bind("node-b",createHash("sha256").update(other).digest("hex")).run();
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'research')").bind("node-b",createHash("sha256").update(other).digest("hex")).run();
   const tokens=[market.token,other];
   const client=await clientFor(subject,"research:read research:cancel");
   const call=async(name,args,error=false)=>{

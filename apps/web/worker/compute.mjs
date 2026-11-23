@@ -21,9 +21,11 @@ async function machineIdentity(c, next) {
   const token = /^Bearer ([A-Za-z0-9._~-]{32,256})$/.exec(c.req.header("Authorization") ?? "")?.[1];
   if (!token) return c.body(null, 401);
   const hash = await sha256(new TextEncoder().encode(token));
-  const node = await c.env.DB.prepare("SELECT node_id FROM compute_nodes WHERE token_sha256=?").bind(hash).first("node_id");
+  const node = await c.env.DB.prepare("SELECT node_id,role FROM compute_nodes WHERE token_sha256=?").bind(hash).first();
   if (!node) return c.body(null, 401);
-  c.set("node", node);
+  const role = c.req.path.startsWith("/internal/compute/datasets/") ? "dataset" : "research";
+  if (node.role !== role) return c.body(null, 403);
+  c.set("node", node.node_id);
   return next();
 }
 

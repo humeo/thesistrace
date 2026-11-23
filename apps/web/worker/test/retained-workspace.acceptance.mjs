@@ -106,7 +106,7 @@ test("original research and tracking accounts survive interrupted import and one
   const cache=await mkdtemp(join(tmpdir(),"retained-compute-"));
   t.after(()=>rm(cache,{recursive:true,force:true}));
   const token=randomBytes(32).toString("hex");
-  await env.DB.prepare("INSERT INTO compute_nodes VALUES (?,?)").bind("migration-node",createHash("sha256").update(token).digest("hex")).run();
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'research')").bind("migration-node",createHash("sha256").update(token).digest("hex")).run();
   const polled=await researchPoll(await nodeBridge(t,env),process.env,cache,token)();
   const advanced=await (await clockRest("/api/forward-tests/"+f.forward_test_id)).json();
   assert.equal(advanced.decision_through,"2025-09-04",JSON.stringify(advanced.last_advance)+polled.stderr);

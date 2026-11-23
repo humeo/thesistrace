@@ -24,7 +24,7 @@ test("a new experiment selects current data while a replay and a leased job keep
   const first=await viaRest(input);
   assert.equal(await idFor(first),"D1");
   const nodeToken=crypto.randomUUID();
-  await env.DB.prepare("INSERT INTO compute_nodes VALUES (?,?)").bind("test-node",createHash("sha256").update(nodeToken).digest("hex")).run();
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'research')").bind("test-node",createHash("sha256").update(nodeToken).digest("hex")).run();
   const claim=async ()=>(await app.fetch(new Request("https://product.example/internal/compute/claim",{
     method:"POST",headers:{Authorization:"Bearer "+nodeToken}}),env)).json();
   const original=await claim();

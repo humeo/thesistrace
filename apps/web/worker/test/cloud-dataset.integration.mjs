@@ -23,7 +23,10 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
   env.WORKOS_OPERATOR_ORGANIZATION_ID="org_operations";
   const operator=await restFor(subject,{org_id:"org_operations",permissions:["data:manage"]});
   const token=crypto.randomUUID();
-  await env.DB.prepare("INSERT INTO compute_nodes VALUES(?,?)").bind("collector",createHash("sha256").update(token).digest("hex")).run();
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'dataset')").bind("collector",createHash("sha256").update(token).digest("hex")).run();
+  const researchToken=crypto.randomUUID();
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'research')")
+    .bind("research",createHash("sha256").update(researchToken).digest("hex")).run();
   const dir=await mkdtemp(path.join(tmpdir(),"dataset-node-"));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const origin=await nodeBridge(t,env);
@@ -33,10 +36,10 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
     assert.equal(response.status,200,await response.clone().text());
     return response.json();
   };
-  function python(cache,args) {
+  function python(cache,args,nodeToken=token) {
     const machine={
       AWS_EC2_METADATA_DISABLED:"true",THESISTRACE_INTERNAL_API_ORIGIN:origin,
-      THESISTRACE_COMPUTE_TOKEN:token,THESISTRACE_DATA_MOUNT:path.join(dir,cache),
+      THESISTRACE_COMPUTE_TOKEN:nodeToken,THESISTRACE_DATA_MOUNT:path.join(dir,cache),
       THESISTRACE_S3_ENDPOINT_URL:origin,THESISTRACE_S3_BUCKET:"test-bucket",THESISTRACE_S3_REGION:"auto",
       THESISTRACE_S3_ACCESS_KEY_ID:"fixture",THESISTRACE_S3_SECRET_ACCESS_KEY:"not-an-external-key"};
     const image=process.env.THESISTRACE_TEST_COMPUTE_IMAGE;
@@ -56,7 +59,7 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
       "--capability-report",path.join(fixtures,"tushare-financial-capability.json")]);
     return JSON.parse(stdout);
   }
-  const compute=cache=>python(cache,["thesistrace.entrypoints.worker","--role","research","--once"]);
+  const compute=cache=>python(cache,["thesistrace.entrypoints.worker","--role","research","--once"],researchToken);
   const bootstrap=JSON.parse(await readFile(path.join(fixtures,"tushare-financial-product-replay.json")));
   const updatePath=path.join(fixtures,"tushare-financial-dataset-refresh-replay.json");
   const update=JSON.parse(await readFile(updatePath));
@@ -118,7 +121,7 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
   const report=await read(original.result_ref);
   assert.equal(report.data_ref,v1);
   const stranded=await submit({...experiment,request_id:"interrupted-research"});
-  const claim=await gateway.fetch(new Request("https://product.example/internal/compute/claim",{method:"POST",headers:{Authorization:"Bearer "+token}}),env);
+  const claim=await gateway.fetch(new Request("https://product.example/internal/compute/claim",{method:"POST",headers:{Authorization:"Bearer "+researchToken}}),env);
   assert.equal((await claim.json()).experiment_id,stranded.experiment_id);
   const next={idempotency_key:"interrupted",as_of:"2026-08-11T10:00:00Z"};
   assert.equal((await post("dataset",next)).status,202);

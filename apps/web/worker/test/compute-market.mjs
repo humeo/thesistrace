@@ -14,7 +14,7 @@ export async function prepareComputeMarket(t,env,{benchmark=false,rotation=false
   t.after(() => rm(tmp,{force:true,recursive:true}));
   const vars = { ...process.env, PYTHONPATH: [path.join(root,"apps/core/src"),path.join(root,"apps/core/tests/acceptance")].join(path.delimiter) };
   const token = randomBytes(32).toString("hex");
-  await env.DB.prepare("INSERT INTO compute_nodes VALUES (?,?)").bind("test-node",createHash("sha256").update(token).digest("hex")).run();
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'research')").bind("test-node",createHash("sha256").update(token).digest("hex")).run();
   await run("uv",[...python,"apps/core/tests/acceptance/prepare_cloud_momentum.py",tmp,"market-fixture",
     ...(benchmark?["benchmark"]:[]),...(rotation?["rotation"]:[]),...(revision?[revision]:[]),...(basisGap?["basis-gap"]:[])], { cwd:root, env:vars });
   const input = JSON.parse(await readFile(path.join(tmp,"request.json"),"utf8"));
