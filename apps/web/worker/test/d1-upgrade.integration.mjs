@@ -128,6 +128,7 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
     {evidence_ref:"scores.result",object_key:"result/samples",expires_at:"2025-09-09T01:30:00.000Z"}]);
   assert.equal((await query("SELECT count(*) AS count FROM published_results WHERE manifest_key LIKE 'certified/%'"))[0].count,5);
   assert.deepEqual(await query("SELECT json_extract(fields,'$.result_ref') ref FROM research_list_revisions WHERE id='retained' ORDER BY seq"),[
-    {ref:"v1"},{ref:"v2"},{ref:"v1"}]);
+    {ref:"v1"},{ref:"v2"}]);
+  assert.deepEqual(await query("SELECT result_ref FROM published_results WHERE owner_id='retained' AND published_sort_time<'2025-01-02T00:00:00.' ORDER BY published_sort_time DESC"),[{result_ref:"v1"}]);
   assert.equal((await query("SELECT name FROM d1_migrations")).length,9);
 });
