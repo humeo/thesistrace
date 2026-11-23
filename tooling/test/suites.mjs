@@ -9,6 +9,7 @@ export const suites = {
   'auth-integration': ['apps/auth/src/**/*.integration.test.ts'],
   'web-unit': ['apps/web/src/**/*.test.{ts,tsx}'],
   'gateway-worker': ['apps/web/worker/test/*.test.mjs'],
+  'gateway-integration': ['apps/web/worker/test/*.integration.mjs'],
   'web-ui-ownership': ['apps/web/scripts/ui-ownership.test.mjs'],
   'web-e2e': ['tests/e2e/**/*.spec.ts'],
   'web-browser': ['apps/web/browser/**/*.spec.ts'],

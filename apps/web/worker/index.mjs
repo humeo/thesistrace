@@ -9,6 +9,7 @@ import { ResearchError } from "./errors.mjs";
 import { toolContract } from "./contract.mjs";
 import { getExperiment, submitExperiment } from "./experiments.mjs";
 import { ownerUsage } from "./experiment-store.mjs";
+import { mountCompute } from "./compute.mjs";
 import { bootstrap, publishedExperiments, readResult } from "./reports.mjs";
 
 const id = z.string().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._~-]*$/);
@@ -34,6 +35,7 @@ app.use("*", async (c, next) => {
   await next();
 });
 mountLogin(app, browserAuth);
+mountCompute(app);
 app.get("/.well-known/oauth-protected-resource/mcp", c => c.json(protectedResource(c.env)));
 
 async function authenticate(c, next) {

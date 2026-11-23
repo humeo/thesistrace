@@ -239,6 +239,11 @@ def main(arguments: Sequence[str] | None = None) -> None:
             "actual_memory_bytes": actual.memory_bytes,
         }
     )
+    if configuration.role == WorkerRole.RESEARCH:
+        from thesistrace.entrypoints.cloud_factor_worker import run_factor_worker
+
+        run_factor_worker(once=parsed.once)
+        return
     from thesistrace.entrypoints.runtime import CoreSettings, open_worker_runtime
 
     settings = CoreSettings.from_environment()

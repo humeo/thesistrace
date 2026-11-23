@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { test } from "node:test";
+import app from "../index.mjs";
+import { workspaceClient } from "./workspace-client.mjs";
+
+const run = promisify(execFile);
+const root = fileURLToPath(new URL("../../../../", import.meta.url));
+const python = ["run", "--project", "apps/core", "python"];
+
+// Expose Miniflare's same private R2 bucket to the unmodified boto3 client
+// on loopback. Staging deployment separately qualifies Cloudflare's S3 authorization.
+async function objectRequest(bucket, req, res, key) {
+  if (req.method === "PUT") {
+    const body = [];
+    for await (const chunk of req) body.push(chunk);
+    assert.equal(req.headers["if-none-match"], "*");
+    const object = await bucket.put(key, Buffer.concat(body), {onlyIf:{etagDoesNotMatch:"*"}});
+    res.writeHead(object ? 200 : 412, object ? { ETag: object.httpEtag } : {}).end();
+    return;
+  }
+  const object = req.method === "HEAD" ? await bucket.head(key) : await bucket.get(key);
+  if (!object) { res.writeHead(404).end(); return; }
+  res.writeHead(200,{"Content-Length":object.size,ETag:object.httpEtag});
+  res.end(req.method === "HEAD" ? undefined : Buffer.from(await object.arrayBuffer()));
+}
+
+test("offline admission to direct R2 computation to published 5-session Rank IC", async t => {
+  const { env, rest, subject, clientFor } = await workspaceClient(t);
+  const tmp = await mkdtemp(path.join(tmpdir(), "thesistrace-cloud-factor-"));
+  t.after(() => rm(tmp,{force:true,recursive:true}));
+  const vars = { ...process.env, PYTHONPATH: [path.join(root,"apps/core/src"),path.join(root,"apps/core/tests/acceptance")].join(path.delimiter) };
+  await run("uv",[...python,"apps/core/tests/acceptance/prepare_cloud_momentum.py",tmp], { cwd:root, env:vars });
+  const input = JSON.parse(await readFile(path.join(tmp,"request.json"),"utf8"));
+  const manifest = JSON.parse(await readFile(path.join(tmp,"admission.json"),"utf8"));
+  const manifestKey = "data/versions/" + manifest.data_ref + ".json";
+  await env.REPORTS.put(manifestKey,JSON.stringify(manifest));
+  for (const entry of await readdir(path.join(tmp,"data"),{recursive:true,withFileTypes:true})) {
+    if (!entry.isFile()) continue;
+    const file = path.join(entry.parentPath,entry.name);
+    await env.REPORTS.put(path.relative(tmp,file).split(path.sep).join("/"),await readFile(file));
+  }
+  await env.DB.prepare("INSERT INTO data_versions VALUES (?,?,?,?)")
+    .bind(manifest.data_ref,manifest.catalog_ref,manifestKey,new Date().toISOString()).run();
+  const research = await clientFor(subject,"research:read research:execute");
+  const tools = await research.listTools();
+  assert.ok(tools.tools.some(t => t.name === "get_experiment"));
+  const call = async (name,args) => {
+    const response = await research.callTool({name,arguments:args});
+    assert.ok(!response.isError,JSON.stringify(response.structuredContent));
+    return response.structuredContent;
+  };
+  const receipt = await call("run_experiment",input);
+  const detail = () => rest("/api/experiments/" + receipt.experiment_id).then(r => r.json());
+  assert.equal((await detail()).result_ref,null);
+  const token = randomBytes(32).toString("hex");
+  await env.DB.prepare("INSERT INTO compute_nodes VALUES (?,?)").bind("test-node",createHash("sha256").update(token).digest("hex")).run();
+  const appRequest = (route,options) => app.fetch(new Request("https://product.example" + route,options),env);
+  assert.equal((await appRequest("/internal/compute/claim",{method:"POST"})).status,401);
+  let claimed;
+  const server = createServer(async (req,res) => {
+    try {
+      const url = new URL(req.url,"http://localhost");
+      if (url.pathname.startsWith("/test-bucket/")) {
+        return await objectRequest(env.REPORTS,req,res,decodeURIComponent(url.pathname.slice("/test-bucket/".length)));
+      }
+      const response = await appRequest(url.pathname,{method:req.method,headers:req.headers});
+      if (url.pathname.endsWith("/claim") && response.status === 200) claimed = await response.clone().json();
+      res.writeHead(response.status,Object.fromEntries(response.headers)).end(Buffer.from(await response.arrayBuffer()));
+    } catch (error) { res.writeHead(500).end(error.message); }
+  });
+  await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const workerEnv = { ...vars, AWS_EC2_METADATA_DISABLED:"true", THESISTRACE_INTERNAL_API_ORIGIN:origin,
+    THESISTRACE_COMPUTE_TOKEN:token, THESISTRACE_DATA_MOUNT:path.join(tmp,"node-cache"), THESISTRACE_S3_ENDPOINT_URL:origin,
+    THESISTRACE_S3_BUCKET:"test-bucket", THESISTRACE_S3_REGION:"auto", THESISTRACE_S3_ACCESS_KEY_ID:"fixture",
+    THESISTRACE_S3_SECRET_ACCESS_KEY:"not-an-external-key" };
+  const compute = await run("uv",[...python,"-c","from thesistrace.entrypoints.cloud_factor_worker import run_factor_worker; run_factor_worker(once=True)"],{cwd:root,env:workerEnv});
+  const published = await detail();
+  assert.equal(published.state,"succeeded",compute.stderr || JSON.stringify(published.error));
+  assert.equal(published.metrics[0].value.toFixed(6),"0.997330");
+  const ref = published.result_ref;
+  const report = await call("read_result",{result_ref:ref});
+  assert.equal(report.owner.experiment_id,receipt.experiment_id);
+  assert.equal(report.data_ref,input.run.data_ref);
+  const rows = await call("read_result",{result_ref:ref,table:"factor_summary"});
+  assert.equal(rows.rows[0].values.value,published.metrics[0].value);
+  const daily = await (await rest("/api/results/" + ref + "/tables/factor_daily_stats")).json();
+  assert.equal(daily.rows.length,7);
+  assert.equal(daily.rows[0].values.rank_ic,published.metrics[0].value);
+  assert.deepEqual(daily.rows.slice(1).map(r=>r.values.rank_ic),Array(6).fill(null));
+  assert.deepEqual(await call("get_experiment",{id:receipt.experiment_id}),published);
+  assert.deepEqual((await (await rest("/api/billing/usage")).json()).research,{actual:1,reserved:0,limit:10,remaining:9});
+  const repeated = await appRequest("/internal/compute/experiments/" + receipt.experiment_id + "/leases/" + claimed.lease_id + "/publish",
+    {method:"POST", headers:{Authorization:"Bearer " + token}});
+  assert.deepEqual(await repeated.json(),{result_ref:ref});
+});

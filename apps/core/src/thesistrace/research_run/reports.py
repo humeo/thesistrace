@@ -150,7 +150,7 @@ def _matches(row, filters, timestamp_fields):
     return True
 
 
-def _factor_day_rows(observations, table):
+def factor_day_rows(observations, table):
     for session, members in groupby(observations, key=lambda row: row["session"]):
         result = []
         days = list(members)
@@ -442,7 +442,7 @@ class ResearchResults:
                     *(days(h) for h in plan["task"]["label"]["holding_sessions"]),
                     key=lambda row: (row["session"], row["horizon"]),
                 )
-                return _factor_day_rows(observations, name)
+                return factor_day_rows(observations, name)
 
         def page(row_source, metadata):
             def read(after, limit):

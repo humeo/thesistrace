@@ -34,6 +34,12 @@ export function toolContract(name) {
   return tools.get(name);
 }
 
+export function validateResponse(name, value) {
+  const tool = toolContract(name);
+  tool.validateOutput ??= provider.getValidator(tool.descriptor.outputSchema);
+  return tool.validateOutput(value).valid;
+}
+
 export function validateInput(name, value) {
   const result = toolContract(name).validate(value);
   if (!result.valid) throw new ResearchError("INVALID_INPUT", "Input does not satisfy the " + name + " contract");
