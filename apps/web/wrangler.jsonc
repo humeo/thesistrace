@@ -1,0 +1,22 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "thesistrace-workspace",
+  "main": "worker/index.mjs",
+  "compatibility_date": "2026-11-19",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/auth/*", "/mcp", "/.well-known/*"]
+  },
+  "d1_databases": [{ "binding": "DB", "database_name": "thesistrace-workspace", "migrations_dir": "./migrations" }],
+  "r2_buckets": [{ "binding": "REPORTS", "bucket_name": "thesistrace-research" }],
+  "vars": {
+    "THESISTRACE_PUBLIC_ORIGIN": "https://thesistrace.com",
+    "WORKOS_CLIENT_ID": "client_01M840DWQM6FGY8DMJC0832YKR",
+    "WORKOS_CONNECT_ISSUER": "https://reflective-paradox-34-staging.authkit.app",
+    "WORKOS_CONNECT_CLIENT_ID": "client_01M8416N11FFW0909GHK6F6TV5",
+    "WORKOS_SESSION_ISSUER": "https://api.workos.com/user_management/client_01M840DWQM6FGY8DMJC0832YKR"
+  }
+}

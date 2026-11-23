@@ -36,12 +36,7 @@ const distRoot = fileURLToPath(new URL("../dist/", import.meta.url));
 const manifest = JSON.parse(readFileSync(join(distRoot, ".vite/manifest.json"), "utf8"));
 const routeBudgets = [
   { name: null, bytes: 1_100_000, gzip: 340_000 },
-  { name: "LandingPage", bytes: 1_160_000, gzip: 360_000 },
-  { name: "DataPage", bytes: 1_220_000, gzip: 380_000 },
-  { name: "ResearchWorkspacePage", bytes: 1_530_000, gzip: 475_000 },
-  { name: "ResearchRunsPage", bytes: 1_730_000, gzip: 540_000 },
-  { name: "DailyTracksPage", bytes: 1_680_000, gzip: 525_000 },
-  { name: "ChatPage", bytes: 3_040_000, gzip: 930_000 },
+  { name: "PublishedResearchWorkspace", bytes: 1_730_000, gzip: 540_000 },
 ];
 for (const budget of routeBudgets) {
   const files = new Set();

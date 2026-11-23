@@ -8,6 +8,7 @@ allowBuilds:
   '@scarf/scarf': false
   esbuild: true
   isolated-vm: true
+  workerd: true
 
 minimumReleaseAge: 1440
 

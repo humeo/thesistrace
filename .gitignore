@@ -10,6 +10,9 @@
 # Private runtime configuration; only templates are versioned.
 .env
 .env.*
+.dev.vars
+.dev.vars.*
+.wrangler/
 !.env.example
 *.env
 !*.env.example
