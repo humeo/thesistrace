@@ -103,6 +103,7 @@ The current Strategy contract in [ADR-0250](0250-admit-strategy-programs-with-ex
 - [ADR-0238 — Keep Agent content out of operational telemetry](0238-keep-agent-content-out-of-operational-telemetry.md)
 - [ADR-0242 — Own external MCP authorization and revocation in Auth](0242-own-external-mcp-authorization-in-auth.md)
 - [ADR-0262 — Orchestrate authenticated reads with Mastra Code Mode](0262-orchestrate-authenticated-reads-with-mastra-code-mode.md)
+- [ADR-0263 — 按研究者分配聊天工作区的 Durable Object](0263-scope-chat-workspace-durable-objects-to-researchers.md)
 
 ## Alpha language and authoring
 

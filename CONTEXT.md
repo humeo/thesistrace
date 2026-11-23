@@ -36,6 +36,14 @@ Research Ownership and private Research resources.
 _避免混用_: Researcher deletion, ResearchRun cancellation, DailyTrack Stop,
 expired Login Session
 
+## 个人研究工作区
+
+**个人研究工作区（Personal Research Workspace）**是研究者组织项目和开展对话的地方。每位研究者有一个工作区，换设备后仍可回到自己的项目和对话。
+
+**聊天项目（Chat Project）**是研究者为组织相关对话建立的分组。在项目中可以找到这些对话里创建或明确引用的研究记录。
+
+**研究对话（Research Conversation）**是研究者与研究助手之间可以接着进行的一段交流。同一段对话可以引用多次实验及其报告。
+
 ## Research and Alpha
 
 **Investment Hypothesis**:

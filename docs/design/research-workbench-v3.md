@@ -1,5 +1,7 @@
 # Research 工作区 v3：精简文案与按需说明
 
+以对话创建研究、从报告继续回测的产品规则见[个人研究工作区设计](personal-research-workspace.md)。
+
 日期：2026-09-28。状态：已实施到 Research 工作区。在 [v2 布局](research-workbench-v2.md) 上精简文案，保留已经认可的页面结构。
 
 Design Read：面向量化研究者的工作区保留式优化，使用克制、清晰的界面语言，沿用 Quantgrove 的 shadcn/Base UI 与 CodeMirror。
