@@ -241,7 +241,7 @@ export function selectResearchKind(
   draft: ResearchDraft,
   researchKind: ResearchInputs["researchKind"],
 ): ResearchDraft {
-  return { ...draft, researchKind };
+  return draft.researchKind === researchKind ? draft : { ...draft, researchKind, pendingAdmission: null };
 }
 
 export function selectStrategyMode(draft: ResearchDraft, mode: ResearchInputs["strategyMode"]): ResearchDraft {

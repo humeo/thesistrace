@@ -4,6 +4,7 @@ import type { AlphaCatalog } from "../alphaCatalog";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { useTranslation } from "../i18n";
+import { CopyButton } from "../mcp/CopyButton";
 import { fieldDisplay, matchesResearchField } from "../i18n/catalog";
 
 export function ResearchFieldBrowser({ catalog, onInsert, python = false }: {
@@ -12,6 +13,7 @@ export function ResearchFieldBrowser({ catalog, onInsert, python = false }: {
   onInsert: (identifier: string) => void;
 }) {
   const { t } = useTranslation("research");
+  const { t: dataText } = useTranslation("data");
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const visible = catalog.fields.filter((field) => matchesResearchField(field, query));
@@ -47,6 +49,9 @@ export function ResearchFieldBrowser({ catalog, onInsert, python = false }: {
           </div>
           <p className="m-0 text-muted-foreground">{fieldDisplay(selected.field_id).description}</p>
           {python ? <div className="grid gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <code>{selected.field_id}</code><CopyButton iconOnly text={selected.field_id} label={dataText("copyFieldId")} />
+            </div>
             <div className="grid gap-2">
               <code className="break-all text-xs">{expression(selected)}</code>
               <Button type="button" onClick={() => onInsert(expression(selected))}>{t("insertComputeField")}</Button>

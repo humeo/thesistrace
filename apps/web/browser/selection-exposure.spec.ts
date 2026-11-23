@@ -918,7 +918,8 @@ for (const width of [1280, 1440]) {
   });
 }
 
-test("Direct field browser inserts history at the selection and preserves undo", async ({ page }) => {
+test("Direct field browser copies the field ID, inserts history at the selection and preserves undo", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "https://exposure.test" });
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.route("https://exposure.test/**", route => route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }));
   await page.goto("https://exposure.test/");
@@ -933,6 +934,8 @@ test("Direct field browser inserts history at the selection and preserves undo",
   const catalog = page.getByRole("dialog", { name: "Field browser", exact: true });
   await expect(catalog.getByRole("searchbox", { name: "Search fields", exact: true })).toBeFocused();
   await expect(catalog.getByRole("region", { name: "Field details", exact: true })).toContainText('data.history("price.close.adjusted", 10)');
+  await catalog.getByRole("button", { name: "Copy Python field ID" }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("price.close.adjusted");
   await catalog.getByRole("button", { name: "Insert decide read", exact: true }).click();
   await expect(catalog).toHaveCount(0);
   await expect(source).toBeFocused();

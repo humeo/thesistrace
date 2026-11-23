@@ -90,9 +90,12 @@ export function formatResearchIssue(issue: ResearchRunAdmissionIssue, locale: In
         }
       }
     }
+    case "FIELD_UNAVAILABLE_IN_CURRENT_DATA":
+      return issue.field.endsWith("data_requirements") ? t("admission.programFieldUnavailable")
+        : t("admission.FIELD_UNAVAILABLE_IN_CURRENT_DATA");
     case "RUN_UNAVAILABLE": case "FOLDER_NOT_FOUND": case "RERUN_SOURCE_NOT_FOUND":
     case "DATA_NOT_READY": case "RESEARCH_PERIOD_OUTSIDE_COVERAGE": case "RESEARCH_PERIOD_HAS_NO_SESSIONS":
-    case "FIELD_UNAVAILABLE_IN_CURRENT_DATA": case "RESEARCH_SESSION_EXCEEDS_WORKER_CAPACITY":
+    case "RESEARCH_SESSION_EXCEEDS_WORKER_CAPACITY":
       return t(`admission.${issue.code}`);
     default:
       return ["formula", "exposure_expression"].includes(issue.field)

@@ -46,6 +46,7 @@ const executionFailures = {
   "SelectedDataInvalid": "failures.SelectedDataInvalid",
   "ResourceExhausted": "failures.ResourceExhausted",
   "InfrastructureUnavailable": "failures.InfrastructureUnavailable",
+  "StrategyRuntimeUnavailable": "failures.StrategyRuntimeUnavailable",
   "CheckpointIntegrityFailure": "failures.CheckpointIntegrityFailure",
   "ContractMismatch": "failures.ContractMismatch",
   "CalculationFailure": "failures.CalculationFailure",
@@ -71,8 +72,15 @@ export function formatExecutionFailure(reason: string): string {
     }
   }
   // Validate the existing bounded public program envelope before displaying it.
-  if (reason.length <= 512 && /^program [a-f0-9]{12}(?: on \d{4}-\d{2}-\d{2})?(?:, line [1-9]\d*)?: \S/.test(detail)) {
-    return i18n.t(`runs:${key}`, { detail });
+  const program = reason.length <= 512
+    ? /^program ([a-f0-9]{12})(?: on (\d{4}-\d{2}-\d{2}))?(?:, line ([1-9]\d*))?: (\S[\s\S]*)$/.exec(detail)
+    : null;
+  if (program) {
+    const [, id, session, line, cause] = program;
+    return i18n.t(`runs:${key}`, { detail: i18n.t("runs:programDetail", {
+      program: id, session: session ? i18n.t("runs:programSession", { session }) : "",
+      line: line ? i18n.t("runs:programLine", { line }) : "", cause,
+    }) });
   }
   return i18n.t("runs:executionFailure");
 }

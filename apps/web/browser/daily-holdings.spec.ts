@@ -10,7 +10,7 @@ test.beforeAll(async () => {
 });
 
 const unit = { unit_id: "unit_a", source_kind: "research_run", first_session: "2026-08-03", last_session: "2026-08-04", expires_at: "2026-08-11T00:00:00Z", status: "available" };
-const row = { session: "2026-08-03", instrument_id: "equity:600000.SH", execution_shares: 7000, adjusted_units: "3500", adjusted_mark: "20", market_value_cny: "70000", weight: 0.7 };
+const row = { session: "2026-08-03", instrument_id: "equity:600000.SH", execution_shares: 7000, adjusted_units: "3500123456789e-9", adjusted_mark: "22992e-3", market_value_cny: "7e+4", weight: 0.7 };
 
 test("holdings dates stay in the selected period and decimal strings display readable values", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -94,8 +94,15 @@ test("holdings require explicit detail reads and preserve applied filters when p
   await expect(page.getByRole("cell", { name: "7,000", exact: true })).toHaveCSS("text-align", "right");
   await page.getByLabel("From", { exact: true }).fill("2026-08-04");
   await page.getByRole("button", { name: "Next holdings page" }).click();
-  await expect(page.getByRole("button", { name: "Next holdings page" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Next holdings page" })).toBeDisabled();
   expect(reads.at(-1)).toMatchObject({ cursor: "page-2", start_session: "2026-08-03" });
+  await page.getByRole("button", { name: "Previous holdings page" }).click();
+  await expect(page.getByText("Page 1", { exact: true })).toBeVisible();
+  expect(reads.at(-1)).toMatchObject({ cursor: null, start_session: "2026-08-03" });
+  await expect(page.getByRole("cell", { name: "600000.SH", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "3,500.1235", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "22.9920", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "70,000.00", exact: true })).toBeVisible();
   const count = reads.length;
   await page.getByRole("button", { name: "Daily holdings", exact: false }).click();
   await page.getByRole("button", { name: "Daily holdings", exact: false }).click();

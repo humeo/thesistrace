@@ -72,3 +72,10 @@ test("current-data rerun rejections preserve the source-setting and checkpoint c
   expect(formatResearchIssue(boundary, "en")).toBe("Investigation date 2026-08-21 exceeds the selected published Checkpoint through 2026-08-20.");
   expect(formatResearchIssue(boundary, "zh-CN")).toBe("调查日期 2026-08-21 超过所选已发布检查点的结束日期 2026-08-20。");
 });
+
+
+test("Python field declaration errors explain canonical IDs", () => {
+  const failure = { ...issue("FIELD_UNAVAILABLE_IN_CURRENT_DATA", null), field: "modules.alpha.program.data_requirements" };
+  expect(formatResearchIssue(failure, "en")).toContain("Python field ID");
+  expect(formatResearchIssue(failure, "zh-CN")).toContain("正式 ID");
+});

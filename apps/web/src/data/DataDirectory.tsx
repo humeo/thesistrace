@@ -17,6 +17,7 @@ import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, Tabl
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { toast } from "../components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group";
+import { CopyButton } from "../mcp/CopyButton";
 import { useTranslation } from "../i18n";
 import { builtinDisplay, catalogLabel, compareResearchPurposes, fieldDisplay, matchesResearchField } from "../i18n/catalog";
 
@@ -141,6 +142,8 @@ function FieldDetail({ field, copyError, onCopy }: { field: AlphaCatalogField; c
     <div className="flex min-w-0 items-center justify-between gap-2 rounded-md bg-muted/50 px-3 py-2"><code className="min-w-0">{field.identifier}</code><Button variant="ghost" size="icon-sm" aria-label={t("copyFormula")} onClick={() => void onCopy(field.identifier)}><Copy aria-hidden="true" /></Button></div>
     <p className="m-0 text-muted-foreground">{display.description}</p>
     <dl className="data-detail-facts m-0 grid gap-x-3 gap-y-2 border-y border-border py-4 text-sm">
+      <dt>{t("pythonFieldId")}</dt>
+      <dd className="flex items-center gap-2"><code>{field.field_id}</code><CopyButton iconOnly text={field.field_id} label={t("copyFieldId")} /></dd>
       <dt>{t("unit")}</dt><dd>{catalogLabel("units", field.unit)}</dd>
       <dt>{t("period")}</dt><dd>{catalogLabel("reportPeriods", field.report_period_selection)}</dd>
       <dt>{t("availableAt")}</dt><dd>{catalogLabel("availability", field.availability)}</dd>

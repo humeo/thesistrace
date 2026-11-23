@@ -12,6 +12,7 @@ import { Input } from "../components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { CalendarDateField } from "../components/layout/CalendarDateField";
+import { PageNavigation } from "../components/layout/PageNavigation";
 import { retrievalCalendarBounds, validateRetrievalDates, type RetrievalDateError, type RetrievalDateRange } from "./retrievalDates";
 import { instrumentLabel } from "./StrategyEventDetails";
 import { InfoHelp } from "../components/product/InfoHelp";
@@ -34,6 +35,8 @@ export function DailyHoldings({ endpoint, rerun, embedded = false, dateRange }: 
   const id = useId();
   const [status, setStatus] = useState<StatusPage | null>(null);
   const [unitId, setUnitId] = useState("");
+  const [periodCursors, setPeriodCursors] = useState<(string | null)[]>([null]);
+  const [detailCursors, setDetailCursors] = useState<(string | null)[]>([null]);
   const [details, setDetails] = useState<Details | null>(null);
   const [draft, setDraft] = useState({ start_session: "", end_session: "", instrument_id: "" });
   const [fieldErrors, setFieldErrors] = useState<Record<string, FieldError>>({});
@@ -76,16 +79,18 @@ export function DailyHoldings({ endpoint, rerun, embedded = false, dateRange }: 
       if (!controller.signal.aborted) setBusy(false);
     }
   }
-  function loadPeriods(cursor: string | null = null) {
-    void load({ section: "daily_holdings_status", limit: 20, cursor }, value => {
+  function loadPeriods(cursors: (string | null)[] = [null]) {
+    void load({ section: "daily_holdings_status", limit: 20, cursor: cursors.at(-1) }, value => {
       const page = value as StatusPage;
       setStatus(page); setUnitId(page.units[0]?.unit_id ?? ""); setDetails(null);
+      setPeriodCursors(cursors); setDetailCursors([null]);
     });
   }
-  function loadDetails(cursor: string | null, selectedFilters: Filters) {
+  function loadDetails(cursors: (string | null)[], selectedFilters: Filters) {
     if (!unitId) return;
-    void load({ section: "daily_holdings", unit_id: unitId, ...selectedFilters, limit: 20, cursor }, value => {
+    void load({ section: "daily_holdings", unit_id: unitId, ...selectedFilters, limit: 20, cursor: cursors.at(-1) }, value => {
       setDetails(value as Details);
+      setDetailCursors(cursors); setFilters(selectedFilters);
     });
   }
   useEffect(() => { if (embedded) loadPeriods(); }, [embedded, endpoint]);
@@ -103,7 +108,7 @@ export function DailyHoldings({ endpoint, rerun, embedded = false, dateRange }: 
         <FieldLabel htmlFor={`${id}-period`}>{t("holdings.period")}</FieldLabel>
         <Select value={unitId} disabled={busy} onValueChange={value => {
           if (value === null) return;
-          setUnitId(value); setDetails(null);
+          setUnitId(value); setDetails(null); setDetailCursors([null]);
         }} items={status.units.map(unit => ({ value: unit.unit_id, label: `${unit.first_session} – ${unit.last_session} · ${unit.source_kind === "research_run" ? t("holdings.backtest") : t("holdings.tracking")}${unit.status === "expired" ? ` · ${t("holdings.expired")}` : ""}` }))}>
           <SelectTrigger id={`${id}-period`} className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent><SelectGroup>{status.units.map(unit => <SelectItem key={unit.unit_id} value={unit.unit_id}>
@@ -111,7 +116,6 @@ export function DailyHoldings({ endpoint, rerun, embedded = false, dateRange }: 
           </SelectItem>)}</SelectGroup></SelectContent>
         </Select>
       </Field>
-      {status.next_cursor && <Button variant="outline" className="self-start" disabled={busy} onClick={() => loadPeriods(status.next_cursor)}>{t("holdings.more")}</Button>}
       {selectedUnit && <p className="m-0 text-muted-foreground">{selectedUnit.status === "expired" ? t("holdings.expired") : t("holdings.until")}: <time>{formatTimestamp(selectedUnit.expires_at, { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" })}</time></p>}
       <form onSubmit={event => {
         event.preventDefault();
@@ -119,7 +123,7 @@ export function DailyHoldings({ endpoint, rerun, embedded = false, dateRange }: 
         setFieldErrors(errors);
         if (Object.keys(errors).length) return;
         const next = Object.fromEntries(Object.entries(draft).filter(([, value]) => value !== "")) as Filters;
-        setFilters(next); loadDetails(null, next);
+        loadDetails([null], next);
       }}>
         <FieldGroup className="grid items-end gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {(["start_session", "end_session"] as const).map(key => <CalendarDateField key={key}
@@ -137,6 +141,13 @@ export function DailyHoldings({ endpoint, rerun, embedded = false, dateRange }: 
         </FieldGroup>
       </form>
     </>}
+    {status && (periodCursors.length > 1 || status.next_cursor) && <PageNavigation
+      label={t("holdings.periodPages")} previousLabel={t("holdings.previousPeriods")} nextLabel={t("holdings.more")}
+      previousDisabled={busy || periodCursors.length === 1} nextDisabled={busy || !status.next_cursor}
+      onPrevious={() => loadPeriods(periodCursors.slice(0, -1))}
+      onNext={() => { if (status.next_cursor) loadPeriods([...periodCursors, status.next_cursor]); }}>
+      {t("holdings.page", { page: periodCursors.length })}
+    </PageNavigation>}
     {busy && <p role="status">{t("loading")}</p>}
     {error && <Alert variant="destructive"><AlertDescription>{t(`holdings.${error}`)}</AlertDescription></Alert>}
     {details?.status === "expired" && <Alert role="status"><AlertDescription>{t("holdings.expiredDetails")}</AlertDescription></Alert>}
@@ -169,7 +180,12 @@ export function DailyHoldings({ endpoint, rerun, embedded = false, dateRange }: 
           <TableCell>{formatPercent(row.weight)}</TableCell>
         </TableRow>)}</TableBody></Table>
       </div>}
-      {details.next_cursor && <Button variant="outline" className="self-start" disabled={busy} onClick={() => loadDetails(details.next_cursor, filters)}>{t("holdings.next")}</Button>}
+      <PageNavigation label={t("holdings.pages")} previousLabel={t("holdings.previous")} nextLabel={t("holdings.next")}
+        previousDisabled={busy || detailCursors.length === 1} nextDisabled={busy || !details.next_cursor}
+        onPrevious={() => loadDetails(detailCursors.slice(0, -1), filters)}
+        onNext={() => { if (details.next_cursor) loadDetails([...detailCursors, details.next_cursor], filters); }}>
+        {t("holdings.page", { page: detailCursors.length })}
+      </PageNavigation>
     </>}
   </div>;
   if (embedded) return <section aria-label={t("holdings.title")} className="min-w-0">{content}</section>;
