@@ -137,9 +137,10 @@ export async function validatePlan(env,actor,raw) {
     return (await compileHistorical(env,owner,plan,context.run,useScope)).preview;
   } catch(error) {
     const issue=error.body?.error;
-    if (!["INVALID_PLAN","OPEN_TIME_UNVERIFIABLE"].includes(issue?.code)) throw error;
-    return {valid:false,issues:[{code:issue.code,message:issue.message,
-      path:issue.path.startsWith("/run/") ? "/context"+issue.path : issue.path}]};
+    if (issue?.code!=="INVALID_PLAN") throw error;
+    return {valid:false,issues:(issue.issues??[issue]).map(({code,message,path})=>({
+      code,message,path:path.startsWith("/run/") ? "/context"+path : path
+    }))};
   }
 }
 

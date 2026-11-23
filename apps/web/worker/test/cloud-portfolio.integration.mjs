@@ -46,10 +46,12 @@ test("cash strategy is admitted offline through MCP and retrieved unchanged thro
   const diagnosed=(await actor.callTool({name:"validate_plan",arguments:{plan:invalid.plan,context:{mode:"historical",run:invalid.run}}})).structuredContent;
   assert.equal(diagnosed.valid,false);
   assert.equal(diagnosed.issues[0].path,"/plan/task/strategy/policy/program/source");
-  invalid.plan.task.strategy.policy.program.source="def decide(data: object):\n    return None";
-  const signature=(await actor.callTool({name:"validate_plan",arguments:{plan:invalid.plan,context:{mode:"historical",run:invalid.run}}})).structuredContent;
-  assert.equal(signature.valid,false);
-  assert.equal(signature.issues[0].path,"/plan/task/strategy/policy/program/source");
+  for(const source of ["def decide(data: object):\n    return None",'"""Strategy documentation"""\ndef helper():\n    pass',"decide=None"]){
+    invalid.plan.task.strategy.policy.program.source=source;
+    const signature=(await actor.callTool({name:"validate_plan",arguments:{plan:invalid.plan,context:{mode:"historical",run:invalid.run}}})).structuredContent;
+    assert.equal(signature.valid,false);
+    assert.equal(signature.issues[0].path,"/plan/task/strategy/policy/program/source");
+  }
 });
 
 test("cash settlement and consecutive strategy handover on the real research node",async t=>{
@@ -95,12 +97,15 @@ test("cash settlement and consecutive strategy handover on the real research nod
   const unobserved=structuredClone(partial);
   unobserved.request_id="no-first-trade";
   unobserved.plan.task.strategy.policy.asset="000002.SZ";
+  unobserved.plan.task.strategy.schedule={at:"after_close",rule:"every_session"};
   const missing=await call("validate_plan",{plan:unobserved.plan,context:{mode:"historical",run:unobserved.run}});
   assert.equal(missing.valid,false);
   assert.equal(missing.issues[0].code,"OPEN_TIME_UNVERIFIABLE");
   const rejectedOpen=await post(unobserved);
   assert.equal(rejectedOpen.status,422);
-  assert.equal((await rejectedOpen.json()).error.code,"OPEN_TIME_UNVERIFIABLE");
+  const refusal=(await rejectedOpen.json()).error;
+  assert.equal(refusal.code,"INVALID_PLAN");
+  assert.equal(refusal.issues[0].code,"OPEN_TIME_UNVERIFIABLE");
   const large=structuredClone(args);
   large.request_id="split-parent";large.plan.task.strategy.policy.amount="10001000.00";
   large.run.initial_state.amount="11000000.00";

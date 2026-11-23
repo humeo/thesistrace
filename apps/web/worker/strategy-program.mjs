@@ -35,6 +35,7 @@ function check(program,location,requiresDecision){
   tree.iterate({enter(node){if(node.type.isError)reject("Invalid Python syntax");}});
   const bound=new Map();
   let dynamic=false;
+  const literals=new Set(["String","Number","Boolean","ArrayExpression","DictionaryExpression","TupleExpression","SetExpression"]);
   for(let node=tree.topNode.firstChild;node;node=node.nextSibling){
     const def=node.name==="DecoratedStatement"?node.getChild("FunctionDefinition"):node;
     if(def?.name==="FunctionDefinition"){
@@ -43,23 +44,27 @@ function check(program,location,requiresDecision){
     }else if(node.name==="AssignStatement" && node.firstChild?.name==="VariableName"){
       const expression=node.lastChild;
       const params=expression.name==="VariableName"?bound.get(text(expression)):
-        expression.name==="LambdaExpression"?expression.getChild("ParamList"):null;
+        expression.name==="LambdaExpression"?expression.getChild("ParamList"):
+        expression.name==="None"?"absent":literals.has(expression.name)?"nonfunction":null;
       bound.set(text(node.firstChild),params??null);
     }else if(node.name==="ImportStatement"){
       for(let part=node.firstChild;part;part=part.nextSibling){
         if(part.name==="VariableName" && ["decide","compute"].includes(text(part)))bound.set(text(part),null);
         if(part.name==="*")dynamic=true;
       }
-    }else if(["IfStatement","TryStatement","ForStatement","WithStatement","MatchStatement","ExpressionStatement"].includes(node.name)){
+    }else if(["IfStatement","TryStatement","ForStatement","WithStatement","MatchStatement"].includes(node.name) ||
+      (node.name==="ExpressionStatement" && !literals.has(node.firstChild?.name) && node.firstChild?.name!=="None")){
       // Module initialization can bind an entry dynamically. The actual guest checks its value.
       dynamic=true;
     }
   }
-  if(!dynamic && !bound.has("decide") && (requiresDecision || !bound.has("compute")))
+  const available=name=>bound.has(name) && bound.get(name)!=="absent";
+  if(!dynamic && !available("decide") && (requiresDecision || !available("compute")))
     reject(requiresDecision?"Framework modules require decide":"Define compute or decide");
   for(const [name,arity] of [["compute",2],["decide",3]]){
     const params=bound.get(name);
-    if(params && !parametersAccept(params,arity))reject("Python entry point has the wrong signature: "+name);
+    if(params==="nonfunction")reject("Python entry point must be a function: "+name);
+    if(params && params!=="absent" && !parametersAccept(params,arity))reject("Python entry point has the wrong signature: "+name);
   }
 }
 

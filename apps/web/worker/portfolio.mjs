@@ -30,7 +30,7 @@ async function checkOpeningTime(env,manifest,strategy,period){
   const index=await settlementIndex(env,manifest.generation_sha256);
   const due=schedule.rule==="first_session_of_month" ?
     (decision===0?index.first_starts_month:sessions[decision-1].slice(0,7)!==sessions[decision].slice(0,7)) :
-    (decision-start)%schedule.every_sessions===0;
+    schedule.rule==="every_session" || (decision-start)%schedule.every_sessions===0;
   if(due && !index.opening_intervals["equity:"+policy.asset]?.some(([first,last])=>first<=end && end<=last))
     throw new SnapshotCoverageError("The dataset does not establish when this asset first traded",
       "/run/period/observe_through",null,"OPEN_TIME_UNVERIFIABLE");
