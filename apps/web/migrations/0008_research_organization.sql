@@ -18,6 +18,12 @@ ALTER TABLE published_results ADD COLUMN published_sort_time TEXT GENERATED ALWA
     ||'.'||CASE WHEN substr(published_at,20,1)='.' THEN rtrim(substr(published_at,21,length(published_at)-20-
       CASE WHEN substr(published_at,-6,1) IN ('+','-') THEN 6 ELSE 1 END),'0') ELSE '' END
 ) VIRTUAL;
+ALTER TABLE experiments ADD COLUMN created_sort_time TEXT GENERATED ALWAYS AS (
+    strftime('%Y-%m-%dT%H:%M:%S',CASE WHEN length(created_at)=10 THEN created_at ELSE
+      substr(created_at,1,19)||CASE WHEN substr(created_at,-6,1) IN ('+','-') THEN substr(created_at,-6) ELSE 'Z' END END)
+    ||'.'||CASE WHEN substr(created_at,20,1)='.' THEN rtrim(substr(created_at,21,length(created_at)-20-
+      CASE WHEN substr(created_at,-6,1) IN ('+','-') THEN 6 ELSE 1 END),'0') ELSE '' END
+) VIRTUAL;
 CREATE INDEX experiment_publications_by_date ON published_results(researcher_id,owner_id,published_sort_time DESC,result_ref DESC)
     WHERE owner_kind='experiment';
 

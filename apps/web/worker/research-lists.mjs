@@ -84,7 +84,7 @@ export async function listExperiments(env,actor,input) {
   const limit=input.limit??20;
   const {page,owner,version,after}=await snapshot(env,actor,"experiment",{filters,metric,select,order},input.cursor);
   const direction=order.direction==="desc"?"DESC":"ASC";
-  const sort=order.field==="metric"?"json_extract(observed,'$.value')":"created_at";
+  const sort=order.field==="metric"?"json_extract(observed,'$.value')":"creation_time";
   const condition=after?"WHERE (sort_value "+(direction==="DESC"?"<":">")+" ? OR (sort_value=? AND experiment_id>?))":"";
   const projection=select.map(key=>{
     if(key!=="metrics")return key;
@@ -95,6 +95,7 @@ export async function listExperiments(env,actor,input) {
     SELECT h.id AS experiment_id,json_extract(h.fields,'$.state') AS state,json_extract(h.fields,'$.name') AS name,
       json_extract(h.fields,'$.folder_id') AS folder_id,json_extract(h.fields,'$.hypothesis') AS hypothesis,
       json_extract(h.fields,'$.result_ref') AS result_ref,e.kind,COALESCE(e.created_at,r.published_at) AS created_at,
+      COALESCE(e.created_sort_time,r.published_sort_time) AS creation_time,
       e.data_ref,e.plan_ref,e.origin_json AS derived_from,json_extract(e.frozen_json,'$.run.period') AS period,
       json_extract(e.frozen_json,'$.resolved_signals') AS signals,
       CASE WHEN json_extract(h.fields,'$.state')='succeeded' THEN COALESCE(e.metrics_json,'[]') ELSE '[]' END AS metrics

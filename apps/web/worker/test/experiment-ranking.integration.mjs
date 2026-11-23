@@ -71,7 +71,7 @@ test("both transports rank individual experiments, project actual report periods
   for(const row of first.items){
     const table=await rest("/api/results/"+row.result_ref+"/tables/factor_summary?"+params({select:["value","period_from","period_to"],
       where:{metric_id:key.id,horizon_sessions:5}}));
-    assert.equal(table.status,200);
+    assert.equal(table.status,200,await table.clone().text());
     const {values}=(await table.json()).rows[0];
     assert.deepEqual(values,{value:row.metrics[0].value,period_from:row.metrics[0].key.period.from,period_to:row.metrics[0].key.period.to});
   }
@@ -105,4 +105,11 @@ test("both transports rank individual experiments, project actual report periods
   const remove=await rest("/api/experiments/"+named(1),{method:"DELETE",headers:{"Idempotency-Key":"delete-winning-run"}});
   assert.equal(remove.status,204);
   assert.equal((await rest("/api/results/R1")).status,404);
+  for(const [id,time] of [["early","2025-09-01T11:00:00.000001+08:00"],["late","2025-09-01T03:00:00.000002Z"]]){
+    await db.prepare("INSERT INTO published_results VALUES(?,?,'experiment',?,'保留历史',?,?)").bind(id,owner,id,time,"archive/"+id).run();
+  }
+  const chronology={filters:{q:"保留历史"},limit:1,select:["created_at","result_ref"]};
+  const latest=await list(chronology);
+  assert.equal(latest.items[0].experiment_id,"late");
+  assert.equal((await read({...chronology,cursor:latest.next_cursor})).items[0].created_at,"2025-09-01T11:00:00.000001+08:00");
 });
