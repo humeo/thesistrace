@@ -1,7 +1,7 @@
 import { validDraftFields, validateInput } from "./contract.mjs";
 import { ResearchError } from "./errors.mjs";
 import { contentHash, experimentIntent, normalizeResearch } from "./experiment-intent.mjs";
-import { admitExperiment, experimentDetail, previousReceipt } from "./experiment-store.mjs";
+import { cancelActiveExperiment, admitExperiment, experimentDetail, previousReceipt } from "./experiment-store.mjs";
 import { signalRequirements } from "./factor-expression.mjs";
 import { bootstrap } from "./reports.mjs";
 import { notifyExperiment } from "./completion-events.mjs";
@@ -195,8 +195,7 @@ export async function cancelExperimentOutcome(env,actor,query) {
     db.prepare(`INSERT INTO experiment_cancellations(researcher_id,request_id,experiment_id,state)
       SELECT researcher_id,?,experiment_id,CASE WHEN state IN ('queued','running') THEN 'cancelling' ELSE state END
       FROM experiments WHERE researcher_id=? AND experiment_id=? AND deleted_at IS NULL ON CONFLICT DO NOTHING`).bind(request_id,owner,id),
-    db.prepare(`UPDATE experiments SET state='cancelled',lease_expires=NULL,
-      quota_state=CASE WHEN quota_state='reserved' THEN 'released' ELSE quota_state END
+    db.prepare(`${cancelActiveExperiment}
       WHERE researcher_id=? AND experiment_id=? AND state IN ('queued','running','cancelling')
       AND EXISTS (SELECT 1 FROM experiment_cancellations WHERE researcher_id=? AND request_id=? AND experiment_id=?)`)
       .bind(owner,id,owner,request_id,id),

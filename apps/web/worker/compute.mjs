@@ -5,6 +5,14 @@ import {mountDatasetCompute} from "./dataset-publication.mjs";
 import {sha256} from "./sha256.mjs";
 import {verifyRowIndex} from "./report-parts.mjs";
 
+const failureMessages = new Map([
+  ["SNAPSHOT_INVALID","The published data snapshot could not be verified"],
+  ["FACTOR_DATA_INVALID","The factor inputs could not be evaluated"],
+  ["INSUFFICIENT_WARMUP","The available history is too short for this calculation"],
+  ["RESOURCE_EXHAUSTED","The calculation exceeded its resource limit"],
+  ["CALCULATION_ARITHMETIC","An arithmetic operation could not be completed"],
+  ["CALCULATION_FAILED","The research calculation failed"],
+]);
 const leaseSeconds = 120;
 const leaseConflict = () => new ResearchError("STATE_CONFLICT", "This node does not hold the current experiment lease");
 const missingFile = () => new ResearchError("TEMPORARILY_UNAVAILABLE", "Attempt files are incomplete or inconsistent");
@@ -113,8 +121,12 @@ export function mountCompute(app) {
   });
   app.post(base + "/publish", publish);
   app.post(base + "/fail", async c => {
+    const payload=await c.req.json().catch(()=>null);
+    const message=failureMessages.get(payload?.reason);
+    if(!message || Object.keys(payload).length!==1)throw new ResearchError("INVALID_INPUT","Expected a calculation failure reason");
+    const error={code:"EXECUTION_FAILED",message,retryable:false,issues:[{code:payload.reason,path:"",message}]};
     const result = await c.env.DB.prepare("UPDATE experiments SET state='failed',error_json=? WHERE " + currentLease)
-      .bind(JSON.stringify({code:"EXECUTION_FAILED",message:"Experiment execution failed",retryable:false}),...leaseArgs(c)).run();
+      .bind(JSON.stringify(error),...leaseArgs(c)).run();
     if (!result.meta.changes) throw leaseConflict();
     await notifyExperiment(c.env,c.req.param("experiment"));
     return c.body(null,204);

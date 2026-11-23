@@ -79,7 +79,7 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
   const items = history.data?.pages.slice().reverse().flatMap(page => page.messages) ?? [];
   const turnStart=items.map(item=>item.kind==="user" || ((item.kind==="experiment" || item.kind==="batch") && !!item.starts_turn)).lastIndexOf(true);
   const latestRefs=[...items.slice(Math.max(0,turnStart)),...(latest?.queued ?? [])]
-    .filter(item=>item.kind==="experiment").map(item=>item.experiment_id).reverse();
+    .flatMap(item=>item.kind==="batch"?[item.batch_id]:item.kind==="experiment"?[item.experiment_id]:[]).reverse();
   const details=new Set([...new Set(latestRefs)].slice(0,5));
   return <ChatUiProvider><div className="mx-auto flex min-h-[30rem] max-w-[808px] flex-col gap-5">
     {history.isError && <Notice retry={() => void history.refetch()} />}
@@ -88,7 +88,7 @@ function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projec
     <Bubble.List aria-live="polite" className="flex-1" items={items.map((item,index) => ({
       key:item.id, role:item.kind === "user" ? "user" : "ai",
       placement:item.kind === "user" ? "end" : "start", variant:item.kind === "user" ? "filled" : "borderless",
-      content:item.kind==="batch"? <ExperimentActivity item={item} details={linksOnly}/> : item.kind === "experiment" || item.kind==="report" ? <>
+      content:item.kind==="batch"? <ExperimentActivity item={item} details={index>=turnStart ? details : linksOnly}/> : item.kind === "experiment" || item.kind==="report" ? <>
         {item.kind==="experiment" ? <ExperimentActivity item={item} details={index>=turnStart ? details : linksOnly}/> :
           <a href={reportLink(item.result_ref)}>{t("openReport")} <code>{item.result_ref}</code></a>}
         {item.result_ref && item.research_kind==="factor_evaluation" &&

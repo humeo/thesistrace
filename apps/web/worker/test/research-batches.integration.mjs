@@ -33,6 +33,17 @@ test("batch admission is atomic and only the completed batch notifies its Pi con
   const rejected=await call("submit_research_batch",{...bad,request_id:"invalid"},true);
   assert.equal(rejected.error.issues[0].item_key,"factor-7");
   assert.match(rejected.error.path,/^\/items\/7\//);
+  for(const [kind,member,path] of [
+    ["factor_evaluation",{item_key:"wrong"},"/items/0/plan"],
+    ["independent_strategies",{item_key:"wrong",plan:{plan_ref:"any"},initial_state:{kind:"cash",currency:"CNY"}},"/items/0/initial_state/amount"],
+    ["independent_strategies",{item_key:"wrong",plan:{plan_ref:"any"},initial_state:{kind:"snapshot"}},"/items/0/initial_state/account_ref"],
+  ]){
+    const command={...batch,batch_kind:kind,items:[member],request_id:"invalid-shape"};
+    const result=await call("submit_research_batch",command,true);
+    assert.equal(result.error.issues[0].item_key,"wrong");
+    assert.equal(result.error.path,path);
+    assert.deepEqual(await (await rest(route,{method:"POST",body:JSON.stringify(command)})).json(),result);
+  }
   assert.equal((await call("submit_research_batch",{...batch,request_id:"free-limit"},true)).error.code,"QUOTA_EXCEEDED");
   assert.equal(await count(),0);
   await env.DB.prepare("UPDATE researchers SET plan_tier='pro' WHERE id=?").bind(account.researcher_id).run();
@@ -56,12 +67,14 @@ test("batch admission is atomic and only the completed batch notifies its Pi con
   assert.equal((await other(route+"/"+id)).status,404);
   assert.equal((await detail()).items.length,12);
   assert.equal(await count(),12);
-  const failOne=async()=>{
-    const request=path=>app.fetch(new Request("https://product.example/internal/compute/"+path,{method:"POST",headers:{Authorization:"Bearer "+market.token}}),env);
+  const projectMembers=async()=>(await api("/api/workspace/projects/"+project.id)).reports;
+  assert.equal((await projectMembers()).length,12);
+  const failOne=async(reason)=>{
+    const request=(path,value)=>app.fetch(new Request("https://product.example/internal/compute/"+path,{method:"POST",headers:{Authorization:"Bearer "+market.token},body:JSON.stringify(value)}),env);
     const job=await (await request("claim")).json();
-    assert.equal((await request("experiments/"+job.experiment_id+"/leases/"+job.lease_id+"/fail")).status,204);
+    assert.equal((await request("experiments/"+job.experiment_id+"/leases/"+job.lease_id+"/fail",{reason})).status,204);
   };
-  await failOne();await failOne();
+  await failOne("SNAPSHOT_INVALID");await failOne("INSUFFICIENT_WARMUP");
   for(let i=0;i<9;i++)await poll();
   const partial=await detail();
   assert.deepEqual(partial.counts,{queued:1,running:0,cancelling:0,cancelled:0,succeeded:9,failed:2});
@@ -87,6 +100,9 @@ test("batch admission is atomic and only the completed batch notifies its Pi con
   const final=await detail();
   assert.deepEqual(await api(route+"/"+id),final);
   assert.equal(final.progress.completed,12);
+  assert.deepEqual((await projectMembers()).sort((a,b)=>a.experiment_id.localeCompare(b.experiment_id)),
+    final.items.map(({experiment_id,result_ref})=>({experiment_id,result_ref})).sort((a,b)=>a.experiment_id.localeCompare(b.experiment_id)));
+  assert.deepEqual(final.items.filter(i=>i.error).map(i=>i.error.issues[0].code).sort(),["INSUFFICIENT_WARMUP","SNAPSHOT_INVALID"]);
   if(process.env.THESISTRACE_TEST_DESKTOP==="1"){
     const {checkBatchDesktop}=await import("./workspace-desktop.mjs");
     await checkBatchDesktop(t,rest,project.id,thread.split("/").at(-1),final);
@@ -109,6 +125,9 @@ test("batch admission is atomic and only the completed batch notifies its Pi con
   const sweep={batch_kind:"strategy_sweep",scope,items:[item,second],request_id:"sweep"};
   const sweepReceipt=await api(route,sweep);
   assert.deepEqual(await call("submit_research_batch",sweep),{...sweepReceipt,replayed:true});
+  const sameCutoff=structuredClone(sweep);
+  sameCutoff.scope.period.observe_through=sameCutoff.scope.period.decision_to+"T15:00:00+08:00";
+  assert.deepEqual(await call("submit_research_batch",sameCutoff),{...sweepReceipt,replayed:true});
   await poll();await poll();
   const swept=await call("get_research_batch",{id:sweepReceipt.batch_id});
   assert.equal(swept.state,"succeeded");
@@ -153,4 +172,14 @@ test("batch admission is atomic and only the completed batch notifies its Pi con
   const first=await call("list_research_batches",{limit:1});
   const more=await api(route+"?limit=1&cursor="+encodeURIComponent(first.next_cursor));
   assert.notEqual(more.items[0].batch_id,first.items[0].batch_id);
+  const small={...batch,items:batch.items.slice(0,1)};
+  const oldest=await api(route,{...small,request_id:"older-page"});
+  const newest=await api(route,{...small,request_id:"newer-page"});
+  const filtered=await call("list_research_batches",{filters:{states:["queued","running"]},limit:1});
+  assert.equal(filtered.items[0].batch_id,newest.batch_id);
+  await api(route+"/"+oldest.batch_id+"/cancel",{request_id:"changed-between-pages"});
+  const frozenPage=await api(route+"?"+new URLSearchParams({filters:JSON.stringify({states:["running","queued"]}),limit:"1",cursor:filtered.next_cursor}));
+  assert.equal(frozenPage.items[0].batch_id,oldest.batch_id);
+  assert.equal(frozenPage.items[0].state,"queued");
+  assert.equal((await api(route+"/"+oldest.batch_id)).state,"cancelled");
 });

@@ -1,13 +1,13 @@
-import {toolContract,validateInput} from "./contract.mjs";
+import {invalidField,toolContract,validateInput} from "./contract.mjs";
 import {catalogVersion} from "./data-versions.mjs";
 import {ResearchError} from "./errors.mjs";
 import {contentHash,experimentIntent} from "./experiment-intent.mjs";
-import {batchReservation,experimentInsert} from "./experiment-store.mjs";
+import {batchReservation,cancelActiveExperiment,experimentInsert} from "./experiment-store.mjs";
 import {prepareExperiment,requireScopes} from "./experiments.mjs";
 import {decisionDue,settlementIndex} from "./portfolio.mjs";
 import {bootstrap} from "./reports.mjs";
 import {sha256} from "./sha256.mjs";
-import {collectionPage} from "./collection-page.mjs";
+import {listSnapshot} from "./research-lists.mjs";
 import {deliverCompletion} from "./completion-events.mjs";
 
 const states=["queued","running","succeeded","failed","cancelling","cancelled"];
@@ -15,19 +15,31 @@ const terminal=new Set(["succeeded","completed_with_failures","failed","cancelle
 const missing=()=>new ResearchError("NOT_FOUND","Batch was not found");
 const invalid=(message,path)=>new ResearchError("INVALID_PLAN",message,path);
 
-function issue(error,key,pointer){
+function issue(error,key,pointer,map=()=>pointer){
   const reason=error.body.error;
+  const details=reason.issues??[{code:reason.code,message:reason.message,path:reason.path}];
+  const member=typeof key==="string" && /^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$/.test(key)?{item_key:key}:{};
+  reason.issues=details.map(detail=>({...detail,path:map(detail.path),...member}));
   reason.path=pointer;
-  reason.issues=[{code:reason.code,message:reason.message,path:pointer,...(typeof key==="string" && /^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$/.test(key) && {item_key:key})}];
   return error;
 }
 function validateCommand(raw){
-  const result=toolContract("submit_research_batch").validate(raw);
-  if(result.valid)return;
+  const contract=toolContract("submit_research_batch");
+  if(contract.validate(raw).valid)return;
   const error=new ResearchError("INVALID_INPUT","Invalid batch request");
-  const locations=[...result.errorMessage.matchAll(/#(\/items\/(\d+)(?:\/[\w/~.-]+)*):/g)];
-  const match=locations.sort((a,b)=>b[1].length-a[1].length)[0];
-  if(match)throw issue(error,raw.items?.[match[2]]?.item_key,match[1]);
+  const defs=contract.descriptor.inputSchema.$defs;
+  if(Array.isArray(raw?.items) && raw.items.length<=20){
+    for(const [i,item] of raw.items.entries()){
+      const root="/items/"+i;
+      let field=invalidField(defs.BatchItem,item,defs,root);
+      if(item && typeof item==="object" && (!field || field===root)){
+        const strategy=raw.batch_kind==="strategy_sweep" || raw.batch_kind==="independent_strategies";
+        if(strategy!==Object.hasOwn(item,"initial_state"))field=root+"/initial_state";
+        else if(strategy && Object.hasOwn(item,"evidence_level"))field=root+"/evidence_level";
+      }
+      if(field)throw issue(error,item?.item_key,field);
+    }
+  }
   throw error;
 }
 
@@ -124,13 +136,15 @@ export async function submitBatch(env,actor,raw){
       records.push({item_key,experiment_id});
     }catch(error){
       if(!(error instanceof ResearchError))throw error;
-      const path=error.body.error.path??"/plan",where=path.startsWith("/run/period") || path==="/run/data_ref"
+      const memberPath=(path="/plan")=>path.startsWith("/run/period") || path==="/run/data_ref"
         ? "/scope"+path.slice(4) : "/items/"+ordinal+(item.plan.plan_ref && path.startsWith("/plan")?"/plan/plan_ref":path.replace(/^\/run\//,"/"));
-      throw issue(error,item_key,where);
+      throw issue(error,item_key,memberPath(error.body.error.path),memberPath);
     }
   }
   const reserve=batchReservation(env.DB,{batchId,owner,command:raw,hash,scopes:[...sources],scope:resolvedScope,created,notifyChat:actor.source==="chat"});
-  const [insert]=await env.DB.batch([reserve,...inserts]);
+  const revision=env.DB.prepare(`INSERT INTO research_list_revisions(researcher_id,resource,id,fields)
+    SELECT researcher_id,'batch',batch_id,fields FROM batch_list_fields WHERE batch_id=?`).bind(batchId);
+  const [insert]=await env.DB.batch([reserve,...inserts,revision]);
   if(insert.meta.changes)return batchReceipt({batch_id:batchId,request_id},records,false);
   const existing=await previous(env.DB,actor,owner,request_id,hash);
   if(existing)return existing;
@@ -159,19 +173,21 @@ export async function getBatch(env,actor,query){
 
 export async function listBatches(env,actor,raw){
   requireScopes(actor,["research:read"]);
-  const {filters={},cursor,limit=25}=validateInput("list_research_batches",raw);
-  const owner=await ownerFor(env.DB,actor.subject);
-  const page=await collectionPage(env,actor.subject,"research.batches",filters,cursor,900);
-  const version=page.position?.version??new Date().toISOString();
-  const parts=["researcher_id=?","created_at<=?"],args=[owner,version];
-  for(const [field,selected] of [["batch_kind",filters.kinds],["state",filters.states]]){
+  const {filters={},cursor,limit=20}=validateInput("list_research_batches",raw);
+  const query={...filters};
+  for(const key of ["kinds","states"])if(query[key])query[key]=query[key].toSorted();
+  const {page,owner,version,after}=await listSnapshot(env,actor,"batch",query,cursor);
+  const parts=["h.researcher_id=?","h.resource='batch'","h.seq<=?","(h.next_seq IS NULL OR h.next_seq>?)"];
+  const args=[owner,Number(version),Number(version)];
+  for(const [field,selected] of [["b.batch_kind",query.kinds],["json_extract(h.fields,'$.state')",query.states]]){
     if(selected){parts.push(field+" IN (SELECT value FROM json_each(?))");args.push(JSON.stringify(selected));}
   }
-  if(filters.data_ref){parts.push("json_extract(scope_json,'$.data_ref')=?");args.push(filters.data_ref);}
-  if(page.position){parts.push("(created_at,batch_id)<(?,?)");args.push(...page.position.after);}
-  const {results}=await env.DB.prepare("SELECT * FROM batch_progress WHERE "+parts.join(" AND ")+" ORDER BY created_at DESC,batch_id DESC LIMIT ?")
+  if(query.data_ref){parts.push("json_extract(b.scope_json,'$.data_ref')=?");args.push(query.data_ref);}
+  if(after){parts.push("(b.created_at,b.batch_id)<(?,?)");args.push(...after);}
+  const {results}=await env.DB.prepare(`SELECT b.batch_id,b.batch_kind,b.created_at,h.fields FROM research_list_revisions h
+    JOIN research_batches b ON b.batch_id=h.id AND b.researcher_id=h.researcher_id WHERE `+parts.join(" AND ")+" ORDER BY b.created_at DESC,b.batch_id DESC LIMIT ?")
     .bind(...args,limit+1).all();
-  return page.render(results.map(row=>({key:[row.created_at,row.batch_id],item:summary(row)})),limit,version,(items,next_cursor)=>({items,next_cursor}));
+  return page.render(results.map(({fields,...batch})=>({key:[batch.created_at,batch.batch_id],item:{...batch,...JSON.parse(fields)}})),limit,version,(items,next_cursor)=>({items,next_cursor}));
 }
 
 export async function cancelBatch(env,actor,raw){
@@ -184,7 +200,7 @@ export async function cancelBatch(env,actor,raw){
       FROM batch_progress WHERE researcher_id=? AND batch_id=? ON CONFLICT DO NOTHING`).bind(request_id,owner,id),
     db.prepare(`UPDATE research_batches SET cancel_requested=1 WHERE researcher_id=? AND batch_id=? AND EXISTS(
       SELECT 1 FROM batch_cancellations WHERE researcher_id=? AND request_id=? AND batch_id=? AND state='cancelling')`).bind(owner,id,owner,request_id,id),
-    db.prepare(`UPDATE experiments SET state='cancelled',lease_expires=NULL,quota_state=CASE quota_state WHEN 'reserved' THEN 'released' ELSE quota_state END
+    db.prepare(`${cancelActiveExperiment}
       WHERE state IN ('queued','running','cancelling') AND researcher_id=? AND experiment_id IN (
       SELECT m.experiment_id FROM batch_members m JOIN batch_cancellations c USING(batch_id)
       WHERE c.researcher_id=? AND c.request_id=? AND c.batch_id=? AND c.state='cancelling')`).bind(owner,owner,request_id,id),

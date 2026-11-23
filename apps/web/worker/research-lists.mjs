@@ -4,7 +4,7 @@ import {ResearchError} from "./errors.mjs";
 import {requireScopes} from "./experiments.mjs";
 
 const lifetime=3600;
-async function snapshot(env,actor,resource,query,cursor) {
+export async function listSnapshot(env,actor,resource,query,cursor) {
   const page=await collectionPage(env,actor.subject,resource,query,cursor,lifetime);
   const owner=await env.DB.prepare("SELECT id FROM researchers WHERE workos_subject=?").bind(actor.subject).first("id");
   const version=page.position?.version ?? String(owner ? await env.DB.prepare(
@@ -22,7 +22,7 @@ const asPage=(items,next_cursor)=>({items,next_cursor});
 export async function listResearchFolders(env,actor,input) {
   requireScopes(actor,["research:read"]);
   validateInput("list_research_folders",input);
-  const {page,owner,version,after}=await snapshot(env,actor,"folder",{},input.cursor);
+  const {page,owner,version,after}=await listSnapshot(env,actor,"folder",{},input.cursor);
   const limit=input.limit??20;
   const sql=`WITH folders AS (
     SELECT h.id AS folder_id,CASE WHEN json_extract(h.fields,'$.kind')='default' THEN '默认' ELSE json_extract(h.fields,'$.name') END AS name,
@@ -82,7 +82,7 @@ export async function listExperiments(env,actor,input) {
   const select=[...(input.select??["kind","name","created_at","result_ref",...(metric?["metrics"]:[])])].sort();
   const order=input.order_by??{field:metric?"metric":"created_at",direction:"desc"};
   const limit=input.limit??20;
-  const {page,owner,version,after}=await snapshot(env,actor,"experiment",{filters,metric,select,order},input.cursor);
+  const {page,owner,version,after}=await listSnapshot(env,actor,"experiment",{filters,metric,select,order},input.cursor);
   const direction=order.direction==="desc"?"DESC":"ASC";
   const sort=order.field==="metric"?"json_extract(observed,'$.value')":"creation_time";
   const condition=after?"WHERE (sort_value "+(direction==="DESC"?"<":">")+" ? OR (sort_value=? AND experiment_id>?))":"";

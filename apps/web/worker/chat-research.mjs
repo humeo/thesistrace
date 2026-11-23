@@ -61,7 +61,8 @@ export function chatResearch(workspace) {
             return;
           }
           if(!origin.finished)(await tx.doc(pendingExperiments,api.conversationId)).ids.push(requestId);
-          if(!card.batch_id)await workspace.conversations.recordExperiment(tx,origin.project_id,card);
+          for(const member of (receipt.items??[card]))
+            await workspace.conversations.recordExperiment(tx,origin.project_id,{experiment_id:member.experiment_id,result_ref:null});
           await tx.appendEntry(api.conversationId,{kind:"research.receipt",data:{...card,request_id:requestId}});
         },context);
       }
@@ -84,7 +85,10 @@ export async function receiveCompletion(workspace,event,context) {
   const kind=batch?null:await workspace.env.DB.prepare("SELECT kind FROM experiments WHERE experiment_id=? AND researcher_id=?")
     .bind(event.experiment_id,event.researcher_id).first("kind");
   const record={event_id:event.event_id,[target]:event[target],state:event.state,project_id:origin.project_id};
+  let members;
   if(batch){
+    members=(await workspace.env.DB.prepare(`SELECT e.experiment_id,e.result_ref FROM batch_members m JOIN experiments e USING(experiment_id)
+      WHERE m.batch_id=? AND e.researcher_id=? ORDER BY m.ordinal`).bind(event.batch_id,event.researcher_id).all()).results;
     record.counts=await workspace.env.DB.prepare("SELECT queued,running,cancelling,succeeded,failed,cancelled FROM batch_progress WHERE researcher_id=? AND batch_id=?")
       .bind(event.researcher_id,event.batch_id).first();
     if(!record.counts)throw new ResearchError("NOT_FOUND","Batch was not found");
@@ -100,7 +104,7 @@ export async function receiveCompletion(workspace,event,context) {
     request.final_state=event.state;
     const pending = await tx.doc(pendingExperiments,conversation.id);
     pending.ids=pending.ids.filter(id=>id!==event.request_id);
-    if(!batch)await workspace.conversations.recordExperiment(tx,origin.project_id,record);
+    for(const member of (members??[record]))await workspace.conversations.recordExperiment(tx,origin.project_id,member);
   },context);
   workspace.state.waitUntil(conversation.waitForIdle(context));
   return {event_id:event.event_id,submission_id:submission.id};

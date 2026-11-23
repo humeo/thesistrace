@@ -41,6 +41,7 @@ export function researchResourceIds(content: unknown): string[] {
     switch (component.component) {
       case "Row": case "Column": return (component.children as string[]).flatMap(visit);
       case "ResearchRun": return [component.runId as string];
+      case "ResearchBatch": return [component.batch_id as string];
       case "Experiment": return [component.experiment_id as string];
       case "ResearchComparison": return component.runIds as string[];
       case "DailyTrack": return [component.trackId as string];
@@ -71,7 +72,7 @@ const researchA2UICatalog = createCatalog(
     Formula: ({ props }) => <FormulaSurface expression={props.expression} label={props.label} />,
     AlphaProposal: ({ props }) => <AlphaProposalSurface props={props} />,
     ResearchRun: ({ props }) => <ResearchResourceList kind="run" ids={[props.runId]} />,
-    ResearchBatch: ({props})=><ResearchBatchCard id={props.batch_id} />,
+    ResearchBatch: ({props})=><BatchSurface id={props.batch_id} />,
     Experiment: ({props})=><ExperimentCard {...props} />,
     ResearchComparison: ({ props }) => <ResearchResourceList kind="run" ids={props.runIds} />,
     DailyTrack: ({ props }) => <ResearchResourceList kind="track" ids={[props.trackId]} />,
@@ -83,6 +84,13 @@ const researchA2UICatalog = createCatalog(
     includeBasicCatalog: false,
   },
 );
+
+function BatchSurface({id}:{id:string}) {
+  const {t}=useTranslation("projects");
+  const selected=useContext(ResearchResourceDetailsContext);
+  return selected===null || selected.has(id) ? <ResearchBatchCard id={id}/> :
+    <Typography.Link href={"/research?"+new URLSearchParams({batch:id})}>{t("researchBatch")} <code>{id}</code></Typography.Link>;
+}
 
 function ExperimentCard({experiment_id,state,result_ref}:z.infer<typeof researchA2UICatalogDefinitions.Experiment.props>) {
   const {t}=useTranslation("projects");

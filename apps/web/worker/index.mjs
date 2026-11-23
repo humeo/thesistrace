@@ -110,7 +110,10 @@ function listQuery(c) {
 }
 app.post("/api/research-batches",async c=>c.json(await submitBatch(c.env,c.get("actor"),await c.req.json().catch(()=>null)),202));
 app.get("/api/research-batches",async c=>c.json(await listBatches(c.env,c.get("actor"),listQuery(c))));
-app.get("/api/research-batches/:id",async c=>c.json(await getBatch(c.env,c.get("actor"),{...c.req.query(),id:c.req.param("id")})));
+app.get("/api/research-batches/:id",async c=>{
+  if(Object.hasOwn(c.req.query(),"id"))throw new ResearchError("INVALID_INPUT","Use the batch path to select an ID");
+  return c.json(await getBatch(c.env,c.get("actor"),{...c.req.query(),id:c.req.param("id")}));
+});
 app.post("/api/research-batches/:id/cancel",async c=>{
   const data=await c.req.json().catch(()=>null);
   if(!data || typeof data!=="object" || Object.hasOwn(data,"id"))throw new ResearchError("INVALID_INPUT","Expected cancellation request");

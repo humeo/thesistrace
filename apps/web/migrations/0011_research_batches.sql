@@ -58,6 +58,18 @@ SELECT b.*,c.total,c.queued,c.running,c.cancelling,c.succeeded,c.failed,c.cancel
   END AS state
 FROM research_batches b JOIN batch_counts c USING(batch_id);
 
+CREATE VIEW batch_list_fields AS
+SELECT researcher_id,batch_id,json_object('state',state,'counts',json_object(
+  'queued',queued,'running',running,'cancelling',cancelling,'succeeded',succeeded,'failed',failed,'cancelled',cancelled)) AS fields
+FROM batch_progress;
+CREATE TRIGGER change_batch_list_row AFTER UPDATE OF state ON experiments
+WHEN OLD.state<>NEW.state AND EXISTS(SELECT 1 FROM batch_members WHERE experiment_id=NEW.experiment_id)
+BEGIN
+  INSERT INTO research_list_revisions(researcher_id,resource,id,fields)
+  SELECT researcher_id,'batch',batch_id,fields FROM batch_list_fields
+  WHERE batch_id=(SELECT batch_id FROM batch_members WHERE experiment_id=NEW.experiment_id);
+END;
+
 -- Preserve pending deliveries, delivery leases and acknowledgements while adding batch targets.
 DROP TRIGGER notify_experiment_finished;
 ALTER TABLE research_events RENAME TO previous_research_events;

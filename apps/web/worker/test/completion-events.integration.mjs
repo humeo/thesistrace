@@ -126,7 +126,7 @@ test("a Pi research tool returns its receipt immediately and admits each termina
   await after(h=>!h.running && h.messages.some(m=>m.text==="它衡量因子排序与后续收益排序之间的关系。"));
   assert.equal((await api(rest,"/api/experiments/"+failId)).state,"running");
   await scripts([{text:"执行器报告了失败。"}]);
-  assert.equal((await machine("experiments/"+failId+"/leases/"+failLease.lease_id+"/fail")).status,204);
+  assert.equal((await machine("experiments/"+failId+"/leases/"+failLease.lease_id+"/fail",{reason:"CALCULATION_FAILED"})).status,204);
   await after(h=>!h.running && h.messages.some(m=>m.experiment_id===failId && m.state==="failed"));
   const cancelId=await experiment();
   await scripts([{text:"取消已生效。"}]);

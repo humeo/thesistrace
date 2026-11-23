@@ -35,7 +35,16 @@ export async function checkBatchDesktop(t,session,project,chat,summary){
   const succeeded=summary.items.find(item=>item.state==="succeeded");
   const link=page.getByRole("link",{name:succeeded.item_key,exact:true}).last();
   await expect(link).toHaveAttribute("href","/research?report="+succeeded.result_ref);
-  await expect(page.getByText("Experiment execution failed",{exact:false}).first()).toBeVisible();
+  await expect(page.getByText("The data snapshot could not be verified",{exact:false}).first()).toBeVisible();
+  await expect(page.getByText("The available history is too short",{exact:false}).first()).toBeVisible();
+  const old=page.getByRole("link",{name:new RegExp(summary.batch_id)}).first();
+  await expect(old).toHaveAttribute("href","/research?batch="+summary.batch_id);
+  await old.click();
+  await page.evaluate(()=>localStorage.setItem("quantgrove.interface-language","zh-CN"));
+  await page.reload();
+  await page.getByRole("button",{name:"批次成员"}).click();
+  await expect(page.getByText("数据快照校验失败",{exact:false}).first()).toBeVisible();
+  await expect(page.getByText("计算所需的历史数据不足",{exact:false}).first()).toBeVisible();
   await page.screenshot({path:".local/issue-11/batch-summary.png"});
   await link.click();
   await expect(page).toHaveURL(new RegExp(succeeded.result_ref+"$"));

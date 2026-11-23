@@ -16,7 +16,25 @@ from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_kernel.factor import FactorDataError
 from thesistrace.research_run.cloud_factor import calculate_factor, stage_factor
 from thesistrace.research_run.cloud_portfolio import run_portfolio
-from thesistrace.research_run.execution import ResearchExecutionError
+from thesistrace.research_run.execution import (
+    ResearchExecutionError,
+    ResearchExecutionInsufficientWarmup,
+    ResearchExecutionResourceExhausted,
+)
+
+
+def failure_reason(error: Exception) -> str:
+    if isinstance(error, (GenerationStoreError, json.JSONDecodeError)):
+        return "SNAPSHOT_INVALID"
+    if isinstance(error, FactorDataError):
+        return "FACTOR_DATA_INVALID"
+    if isinstance(error, ResearchExecutionInsufficientWarmup):
+        return "INSUFFICIENT_WARMUP"
+    if isinstance(error, ResearchExecutionResourceExhausted):
+        return "RESOURCE_EXHAUSTED"
+    if isinstance(error, ArithmeticError):
+        return "CALCULATION_ARITHMETIC"
+    return "CALCULATION_FAILED"
 
 
 def run_claim(gateway: httpx.Client, s3, bucket: str, cache: Path) -> bool:
@@ -71,10 +89,10 @@ def run_claim(gateway: httpx.Client, s3, bucket: str, cache: Path) -> bool:
             ResearchExecutionError,
             GenerationStoreError,
             FactorDataError,
-        ):
+        ) as error:
             check()
             logging.exception("Research calculation failed for %s", claim["experiment_id"])
-            gateway.post(base + "/fail").raise_for_status()
+            gateway.post(base + "/fail", json={"reason": failure_reason(error)}).raise_for_status()
     return True
 
 

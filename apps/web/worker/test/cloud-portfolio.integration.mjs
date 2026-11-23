@@ -106,6 +106,14 @@ test("cash settlement and consecutive strategy handover on the real research nod
   const refusal=(await rejectedOpen.json()).error;
   assert.equal(refusal.code,"INVALID_PLAN");
   assert.equal(refusal.issues[0].code,"OPEN_TIME_UNVERIFIABLE");
+  const batch={request_id:"unobserved-batch",batch_kind:"independent_strategies",
+    scope:{data_ref:unobserved.run.data_ref,universe_ref:market.input.plan.task.signal.universe_ref,period:unobserved.run.period},
+    items:[{item_key:"opening",plan:unobserved.plan,initial_state:unobserved.run.initial_state}]};
+  const batchRejection=await rest("/api/research-batches",{method:"POST",body:JSON.stringify(batch)});
+  const diagnostic=(await batchRejection.json()).error.issues[0];
+  assert.equal(diagnostic.code,"OPEN_TIME_UNVERIFIABLE");
+  assert.equal(diagnostic.item_key,"opening");
+  assert.equal(diagnostic.path,"/scope/period/observe_through");
   const large=structuredClone(args);
   large.request_id="split-parent";large.plan.task.strategy.policy.amount="10001000.00";
   large.run.initial_state.amount="11000000.00";

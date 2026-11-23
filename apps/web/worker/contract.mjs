@@ -24,6 +24,46 @@ const provider = new CfWorkerJsonSchemaValidator();
 export function matchesSchema(schema,value) {
   return provider.getValidator(schema)(value).valid;
 }
+// For a rejected request, ask the same validator about the field supplied in each union.
+const fieldValidators=new WeakMap();
+export function invalidField(schema,value,defs,path="") {
+  if(schema.$ref)return invalidField(defs[schema.$ref.split("/").at(-1)],value,defs,path);
+  if(!fieldValidators.has(schema))fieldValidators.set(schema,provider.getValidator({...schema,$defs:defs}));
+  if(fieldValidators.get(schema)(value).valid)return null;
+  if(value && typeof value==="object" && !Array.isArray(value)){
+    const union=schema.oneOf??schema.anyOf;
+    if(union){
+      const branches=union.map(b=>b.$ref?defs[b.$ref.split("/").at(-1)]:b);
+      const keys=Object.keys(value);
+      const score=branch=>keys.reduce((n,key)=>{
+        const field=branch.properties?.[key];
+        if(!field)return n;
+        if(field.const!==undefined)return n+(value[key]===field.const?100:-100);
+        return n+1;
+      },0);
+      const selected=branches.toSorted((a,b)=>score(b)-score(a))[0];
+      return invalidField(selected,value,defs,path)??path;
+    }
+    for(const key of schema.required??[])if(!Object.hasOwn(value,key))return path+"/"+key;
+    for(const [key,child] of Object.entries(schema.properties??{})){
+      if(!Object.hasOwn(value,key))continue;
+      const issue=invalidField(child,value[key],defs,path+"/"+key);
+      if(issue!==null)return issue;
+    }
+    if(schema.additionalProperties===false){
+      const key=Object.keys(value).find(key=>!Object.hasOwn(schema.properties??{},key));
+      if(key && /^[a-zA-Z0-9_]{1,128}$/.test(key))return path+"/"+key;
+    }
+  }
+  if(Array.isArray(value) && schema.items && (!schema.maxItems || value.length<=schema.maxItems)){
+    for(const [i,entry] of value.entries()){
+      const issue=invalidField(schema.items,entry,defs,path+"/"+i);
+      if(issue!==null)return issue;
+    }
+  }
+  return path;
+}
+
 const tools = new Map();
 const draftValidators=new Map();
 const ownerValidators=new Map();

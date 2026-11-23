@@ -66,6 +66,7 @@ test("offline admission to direct R2 computation to published 5-session Rank IC"
   const rejected = await call("get_experiment",{id:first.experiment_id});
   assert.equal(rejected.state,"failed");
   assert.equal(rejected.error.code,"EXECUTION_FAILED");
+  assert.equal(rejected.error.issues[0].code,"SNAPSHOT_INVALID");
   const compute = await poll();
   const published = await detail();
   assert.equal(published.state,"succeeded",compute.stderr || JSON.stringify(published.error));

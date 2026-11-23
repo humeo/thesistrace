@@ -3,6 +3,9 @@ import quotaPolicy from "../../auth/src/quota-policy.config.json" with { type: "
 
 const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: quotaPolicy.timezone, year: "numeric", month: "2-digit", day: "2-digit" });
 
+export const cancelActiveExperiment=`UPDATE experiments SET state='cancelled',lease_expires=NULL,
+  quota_state=CASE WHEN quota_state='reserved' THEN 'released' ELSE quota_state END`;
+
 function receipt(row, replayed) {
   const frozen = JSON.parse(row.frozen_json);
   return { experiment_id: row.experiment_id, request_id: row.request_id, state: "queued",

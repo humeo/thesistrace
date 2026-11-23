@@ -39,7 +39,7 @@ export function mountLogin(app, service) {
   app.get("/auth/login", async c => {
     const workspace = c.req.query("page") === "workspace";
     const params = new URLSearchParams();
-    for (const key of (workspace ? ["project","chat","attach"] : ["report","experiment"])) {
+    for (const key of (workspace ? ["project","chat","attach"] : ["report","experiment","batch"])) {
       const value = c.req.query(key);
       if (value && /^[a-zA-Z0-9][a-zA-Z0-9._~-]{0,127}$/.test(value)) params.set(key,value);
     }

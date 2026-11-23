@@ -1,3 +1,4 @@
+import {ResearchBatchCard} from "./ResearchBatchCard";
 import {PrepareFactorBacktest} from "./FactorBacktestActions";
 import React from "react";
 import { useInfiniteQuery,useQuery } from "@tanstack/react-query";
@@ -149,6 +150,7 @@ export default function Workspace() {
   const { t } = useTranslation("projects");
   const account = useQuery({ queryKey: ["account"], queryFn: ({ signal }) => request("/api/researcher/bootstrap", signal, "POST") });
   const report = new URLSearchParams(window.location.search).get("report");
+  const batch = new URLSearchParams(window.location.search).get("batch");
   const experiment = new URLSearchParams(window.location.search).get("experiment");
   return <main className="mx-auto max-w-5xl space-y-6 p-8">
     {account.isPending ? <p role="status">正在打开工作区…</p> : account.isError ?
@@ -159,6 +161,6 @@ export default function Workspace() {
       {window.location.pathname === "/operator/data" ? <React.Suspense fallback={<p role="status">{t("loading")}</p>}><OperatorData/></React.Suspense> :
       window.location.pathname === "/workspace" ? <ProjectConversations /> : window.location.pathname === "/data" ?
         <React.Suspense fallback={<p role="status">{t("loading")}</p>}><DataPage/></React.Suspense> : report ? <Report resultRef={report} /> :
-        experiment ? <ExperimentDetails id={experiment} /> : <ResearchRecords />}</>}
+        batch ? <ResearchBatchCard id={batch}/> : experiment ? <ExperimentDetails id={experiment} /> : <ResearchRecords />}</>}
   </main>;
 }
