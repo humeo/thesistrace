@@ -9,14 +9,14 @@ const run = promisify(execFile);
 const root = fileURLToPath(new URL("../../../../", import.meta.url));
 const python = ["run", "--project", "apps/core", "python"];
 
-export async function prepareComputeMarket(t,env,{benchmark=false,rotation=false,revision=false}={}){
+export async function prepareComputeMarket(t,env,{benchmark=false,rotation=false,revision=null}={}){
   const tmp = await mkdtemp(path.join(tmpdir(), "thesistrace-cloud-factor-"));
   t.after(() => rm(tmp,{force:true,recursive:true}));
   const vars = { ...process.env, PYTHONPATH: [path.join(root,"apps/core/src"),path.join(root,"apps/core/tests/acceptance")].join(path.delimiter) };
   const token = randomBytes(32).toString("hex");
   await env.DB.prepare("INSERT INTO compute_nodes VALUES (?,?)").bind("test-node",createHash("sha256").update(token).digest("hex")).run();
   await run("uv",[...python,"apps/core/tests/acceptance/prepare_cloud_momentum.py",tmp,"market-fixture",
-    ...(benchmark?["benchmark"]:[]),...(rotation?["rotation"]:[]),...(revision?["revision"]:[])], { cwd:root, env:vars });
+    ...(benchmark?["benchmark"]:[]),...(rotation?["rotation"]:[]),...(revision?[revision]:[])], { cwd:root, env:vars });
   const input = JSON.parse(await readFile(path.join(tmp,"request.json"),"utf8"));
   const upload=path.join(tmp,"upload");
   const release=JSON.parse(await readFile(path.join(tmp,"release-receipt.json"),"utf8"));

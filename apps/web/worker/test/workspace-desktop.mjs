@@ -107,6 +107,26 @@ export async function checkPublishedDataDesktop(t,session,version,coverage) {
   await page.context().close();
 }
 
+export async function checkFactorBacktestDesktop(t,session,reference,thread){
+  const {origin,device}=await desktop(t);
+  const page=await device(session);
+  const factorAction=/Backtest this factor|用这个因子回测/;
+  await page.goto(origin+"/research?"+new URLSearchParams({report:reference}));
+  await page.getByRole("button",{name:factorAction}).click();
+  await expect(page).toHaveURL(/\/workspace\?.*chat=/);
+  await expect(page.getByText(/Factor selected for backtest|已选回测因子/)).toBeVisible();
+  const original=origin+"/workspace?"+new URLSearchParams(thread);
+  await page.goto(original);
+  const action=page.getByRole("button",{name:factorAction}).first();
+  await expect(action).toBeVisible();
+  const sources=page.getByText(/Factor selected for backtest|已选回测因子/);
+  const before=await sources.count();
+  await action.click();
+  await expect(sources).toHaveCount(before+1);
+  await expect(page).toHaveURL(original);
+  await page.screenshot({path:".local/issue-09/factor-backtest.png"});
+}
+
 export async function watchCompletionDesktop(t,session,project,chat,experiment,input) {
   const {origin,device}=await desktop(t);
   const page=await device(session);

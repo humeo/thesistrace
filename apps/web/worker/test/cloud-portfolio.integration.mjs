@@ -56,7 +56,7 @@ test("cash strategy is admitted offline through MCP and retrieved unchanged thro
 
 test("cash settlement and consecutive strategy handover on the real research node",async t=>{
   const {env,rest,subject,clientFor}=await workspaceClient(t);
-  const market=await prepareComputeMarket(t,env,{benchmark:true,revision:true});
+  const market=await prepareComputeMarket(t,env,{benchmark:true,revision:"missing-close"});
   const poll=market.pollFrom(await nodeBridge(t,env));
   const {catalog_ref,data_ref,research_sessions:days}=market.manifest;
   const client=await clientFor(subject,"research:execute research:read");

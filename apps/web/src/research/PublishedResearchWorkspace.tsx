@@ -1,3 +1,4 @@
+import {PrepareFactorBacktest} from "./FactorBacktestActions";
 import React from "react";
 import { useInfiniteQuery,useQuery } from "@tanstack/react-query";
 
@@ -34,6 +35,7 @@ function Failed({ error, retry }: { error: Error; retry: () => void }) {
 
 type TableInfo={name:string;kind:string;window:{from:string;to:string};evidence_ref:string|null;expires_at:string|null;columns:{name:string;filter_ops:string[]}[]};
 type Manifest = {
+  kind: "factor_evaluation" | "strategy_backtest";
   result_ref: string;
   owner: { experiment_id?: string; forward_test_id?: string };
   data_ref: string;
@@ -119,6 +121,7 @@ function Report({ resultRef }: { resultRef: string }) {
     <a href="/research">返回研究记录</a>
     {report.data.owner.experiment_id && <a className="ml-4" href={"/workspace?" + new URLSearchParams({attach:resultRef})}>{t("referenceAction")}</a>}
     <h1 className="text-xl">研究报告</h1>
+    {report.data.kind==="factor_evaluation" && report.data.owner.experiment_id && <PrepareFactorBacktest key={resultRef} resultRef={resultRef}/>}
     <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
       <dt>编号</dt><dd>{report.data.owner.experiment_id ?? report.data.owner.forward_test_id}</dd>
       <dt>版本</dt><dd>{resultRef}</dd><dt>数据快照</dt><dd>{report.data.data_ref}</dd>
