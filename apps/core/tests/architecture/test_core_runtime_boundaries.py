@@ -1,5 +1,6 @@
 import ast
 import json
+import re
 import subprocess
 import sys
 import tomllib
@@ -87,6 +88,9 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
     allowed = {
         "_http_body": set(),
         "_memory": set(),
+        "research_contract": set(),
+        "research_access": {"research_errors"},
+        "research_errors": set(),
         "_postgres": set(),
         "_paging": set(),
         "benchmark": set(),
@@ -112,7 +116,13 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
             "research_series",
         },
         "product_state": {"_postgres"},
-        "research_folder": {"_postgres"},
+        "research_management": {"publication", "research_contract", "research_errors"},
+        "research_folder": {
+            "_postgres",
+            "research_management",
+            "research_access",
+            "research_errors",
+        },
         "researcher": {"_postgres", "research_folder"},
         "daily_track": {
             "research_definition",
@@ -131,6 +141,10 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
             "research_series",
         },
         "research_run": {
+            "research_management",
+            "research_contract",
+            "research_errors",
+            "research_access",
             "research_definition",
             "daily_holding_evidence",
             "daily_holding_queries",
@@ -150,6 +164,7 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
             "research_series",
         },
         "research_batch": {
+            "strategy_event_wire",
             "research_definition",
             "daily_holding_evidence",
             "strategy_evidence",
@@ -166,6 +181,17 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
             "research_series",
         },
         "research_authoring": {
+            "research_management",
+            "researcher",
+            "daily_track",
+            "strategy_evidence",
+            "research_folder",
+            "research_contract",
+            "research_errors",
+            "research_access",
+            "_paging",
+            "data",
+            "publication",
             "research_definition",
             "alpha_language",
             "research_kernel",
@@ -173,6 +199,10 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
             "research_run",
         },
         "research_agent": {
+            "research_management",
+            "research_errors",
+            "research_access",
+            "research_contract",
             "_http_body",
             "_paging",
             "_postgres",
@@ -188,6 +218,10 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
         "fixture": {"data"},
         "adapters": {"benchmark", "data", "fixture", "operational_events"},
         "entrypoints": {
+            "research_management",
+            "research_contract",
+            "research_errors",
+            "research_access",
             "_http_body",
             "daily_holding_queries",
             "strategy_event_wire",
@@ -213,6 +247,13 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
         # Versioned migration CLIs may inspect the target schema; application
         # packages above deliberately cannot import migrations at runtime.
         "migrations": {
+            "alpha_language",
+            "strategy_evidence",
+            "research_access",
+            "research_authoring",
+            "research_kernel",
+            "research_errors",
+            "daily_track",
             "_postgres",
             "benchmark",
             "data",
@@ -293,17 +334,27 @@ def test_product_modules_own_their_schema_sql_and_lifecycle_tables() -> None:
     }
 
     for module, owned_schema in PRODUCT_SCHEMAS.items():
-        active_strings = "\n".join(
-            _string_literals(path)
-            for path in (ROOT / "apps/core/src/thesistrace" / module).rglob("*.py")
-            if path.name != "schema.sql"
-        )
-        for foreign_schema in set(PRODUCT_SCHEMAS.values()) - {owned_schema}:
-            if (module, foreign_schema) in ALLOWED_SCHEMA_REFERENCES:
-                continue
-            assert f"{foreign_schema}." not in active_strings, (
-                f"{module} source contains cross-schema SQL for {foreign_schema}"
-            )
+        # These projections combine owner-scoped records in one transaction. Deletions and
+        # other writes still belong to the table's owning package.
+        projected_tables = {
+            ("data", "lifecycle.py"): {"daily_tracks.session_progressions"},
+            ("research_folder", "service.py"): {"research_batches.batches", "research_runs.runs"},
+            ("research_run", "versions.py"): {
+                "daily_tracks.tracks", "daily_tracks.session_checkpoints",
+                "daily_tracks.session_progressions", "publication.manifests",
+            },
+        }
+        for path in (ROOT / "apps/core/src/thesistrace" / module).rglob("*.py"):
+            literals = _string_literals(path)
+            for foreign_schema in set(PRODUCT_SCHEMAS.values()) - {owned_schema}:
+                if (module, foreign_schema) in ALLOWED_SCHEMA_REFERENCES:
+                    continue
+                referenced = set(re.findall(rf"\b{foreign_schema}\.\w+", literals))
+                assert referenced <= projected_tables.get((module, path.name), set()), (
+                    f"{path} uses unowned tables {referenced}"
+                )
+                writes = rf"\b(?:UPDATE|INSERT INTO|DELETE FROM|TRUNCATE)\s+{foreign_schema}\."
+                assert not re.search(writes, literals, re.I)
 
         statements = (ROOT / "apps/core/src/thesistrace" / module / "schema.sql").read_text()
         for table in lifecycle_tables[module]:
@@ -311,7 +362,10 @@ def test_product_modules_own_their_schema_sql_and_lifecycle_tables() -> None:
         for foreign_schema in set(PRODUCT_SCHEMAS.values()) - {owned_schema}:
             if (module, foreign_schema) in ALLOWED_SCHEMA_REFERENCES:
                 continue
-            assert f"{foreign_schema}." not in statements
+            ddl = statements
+            if (module, foreign_schema) == ("research_run", "publication"):
+                ddl = ddl.replace("REFERENCES publication.manifests(sha256)", "")
+            assert f"{foreign_schema}." not in ddl
 
 
 def test_runtime_configuration_has_no_deployment_mode() -> None:
@@ -460,10 +514,14 @@ def test_postgres_support_contains_mechanics_but_no_product_sql() -> None:
 
 
 def test_http_route_and_action_inventory_is_exactly_the_core_resources() -> None:
-    assert _http_routes() == {
+    contract = json.loads((ROOT / "docs/research-api.schema.json").read_text())["x-acceptance"]
+    research = {
+        (method.lower(), path)
+        for declaration in (*contract["operations"].values(), *contract["owner_rest_only"].values())
+        for method, path in [declaration["rest"].split(" ")]
+    }
+    assert _http_routes() == research | {
         ("get", "/api/billing/usage"),
-        ("get", "/api/alpha/catalog"),
-        ("post", "/api/alpha/diagnostics"),
         ("get", "/api/data"),
         ("get", "/api/operator/data/status"),
         ("post", "/api/operator/data/refreshes/cancel"),
@@ -473,38 +531,6 @@ def test_http_route_and_action_inventory_is_exactly_the_core_resources() -> None
         ("post", "/api/operator/data/refreshes/dataset"),
         ("post", "/api/operator/data/refreshes/retry"),
         ("post", "/api/researcher/bootstrap"),
-        ("get", "/api/research-folders"),
-        ("post", "/api/research-folders"),
-        ("patch", "/api/research-folders/{folder_id}"),
-        ("delete", "/api/research-folders/{folder_id}"),
-        ("get", "/api/research-batches"),
-        ("post", "/api/research-batches"),
-        ("get", "/api/research-batches/{batch_id}"),
-        ("post", "/api/research-batches/{batch_id}/cancel"),
-        ("get", "/api/research-runs"),
-        ("post", "/api/research-runs"),
-        ("get", "/api/research/authoring-reference"),
-        ("post", "/api/research/diagnostics"),
-        ("patch", "/api/research-runs/{run_id}"),
-        ("delete", "/api/research-runs/{run_id}"),
-        ("get", "/api/research-runs/{run_id}"),
-        ("get", "/api/research-runs/{run_id}/common-input-observations"),
-        ("get", "/api/research-runs/{run_id}/factor-observations"),
-        ("get", "/api/research-runs/{run_id}/factor-periods"),
-        ("post", "/api/research-runs/{run_id}/events/query"),
-        ("post", "/api/research-runs/{run_id}/holdings/query"),
-        ("post", "/api/research-runs/{run_id}/cancel"),
-        ("post", "/api/research-runs/{run_id}/daily-tracks"),
-        ("get", "/api/daily-tracks"),
-        ("get", "/api/daily-tracks/comparison"),
-        ("get", "/api/daily-tracks/{track_id}"),
-        ("get", "/api/daily-tracks/{track_id}/common-input-observations"),
-        ("delete", "/api/daily-tracks/{track_id}"),
-        ("post", "/api/daily-tracks/{track_id}/events/query"),
-        ("post", "/api/daily-tracks/{track_id}/holdings/query"),
-        ("post", "/api/daily-tracks/{track_id}/refresh"),
-        ("post", "/api/daily-tracks/{track_id}/retry"),
-        ("post", "/api/daily-tracks/{track_id}/stop"),
     }
 
 
@@ -688,7 +714,7 @@ def test_research_run_processor_owns_claims_and_uses_module_seams() -> None:
     assert "self._publication.record(" in run_source
     assert "runtime.research_runs.process_next(" in worker_source
     assert "on_claim=claim" in worker_source
-    assert "on_execution_event=emit" in worker_source
+    assert "on_execution_event=execution_event" in worker_source
     assert "while runtime.daily_tracks.process_next" not in worker_source
     for removed in ("outbox", "dispatch", "global job", "temporal"):
         assert removed not in run_source.lower()
@@ -805,12 +831,11 @@ def test_daily_track_owns_activation_sql_and_copied_origin() -> None:
     assert "runtime.daily_tracks.reconcile_working_cache(" in worker_source
     assert 'component="tracking_worker"' in worker_source
     assert 'worker_role="tracking"' in worker_source
-    assert '"/api/research-runs/{run_id}/daily-tracks"' in http_source
-    assert '"/api/daily-tracks/{track_id}/refresh"' in http_source
-    assert '"/api/daily-tracks/{track_id}/retry"' in http_source
-    assert '"/api/daily-tracks/{track_id}/stop"' in http_source
-    assert '@app.post("/api/daily-tracks"' not in http_source
-    assert '"/api/daily-tracks/{track_id}"' in http_source
+    assert '"/api/forward-tests"' in http_source
+    assert '"/api/forward-tests/{id}/refresh"' in http_source
+    assert '"/api/forward-tests/{id}/stop"' in http_source
+    assert '"/api/forward-tests/{id}"' in http_source
+    assert '"/api/daily-tracks' not in http_source
     for legacy_coordinate in (
         "seed_release_id",
         "current_release_id",

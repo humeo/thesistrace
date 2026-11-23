@@ -106,7 +106,7 @@ http.createServer(async (request, response) => {
       tools: [{
         description: "Read the image-smoke research context.",
         inputSchema: { additionalProperties: false, properties: {}, type: "object" },
-        name: "get_research_context",
+        name: "list_research_folders",
         outputSchema: {
           additionalProperties: false,
           properties: { dataset: { type: "string" } },
@@ -118,7 +118,7 @@ http.createServer(async (request, response) => {
     });
     return;
   }
-  if (message.method === "tools/call" && message.params?.name === "get_research_context") {
+  if (message.method === "tools/call" && message.params?.name === "list_research_folders") {
     rpc(response, message.id, {
       _meta: { "thesistrace/tool-outcome": "succeeded" },
       content: [{

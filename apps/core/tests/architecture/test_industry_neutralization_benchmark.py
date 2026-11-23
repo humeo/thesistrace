@@ -34,6 +34,7 @@ def _industry_series(
             {
                 "instrument_id": instruments,
                 "board": ["main"] * instrument_count,
+                "listed_from": ["2010-01-01"] * instrument_count,
                 "listed_to": [""] * instrument_count,
             }
         ),

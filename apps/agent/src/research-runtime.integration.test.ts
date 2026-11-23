@@ -15,7 +15,7 @@ import { Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { BATCH_ID, BATCH_TOOL_NAMES, CHILD_IDS, batchFixtureOutput } from "../test-fixtures/batch-research.js";
+import { BATCH_ID, BATCH_TOOL_NAMES, CHILD_IDS, batchFixtureOutput, catalogPage } from "../test-fixtures/batch-research.js";
 import { DAILY_TRACK_TOOL_NAMES, ORIGIN_RUN_ID, TRACK_ID, dailyTrackFixtureOutput } from "../test-fixtures/daily-track.js";
 import { openAIToolProvider } from "../test-fixtures/openai-tool-provider.js";
 import { MEMORY_FACT, openAIMemoryProvider } from "../test-fixtures/openai-memory-provider.js";
@@ -73,6 +73,7 @@ import type { VerifiedResearcher } from "./session-verifier.js";
 import { SCRIPTED_FAILURE_PROMPTS, SCRIPTED_FAILURE_AFTER_TOOL_PROMPT, SCRIPTED_INVALID_USAGE_PROMPT, SCRIPTED_MULTI_STEP_OUTPUT_PROMPT, SCRIPTED_TIMELINE_PROMPT, SCRIPTED_LONG_TOOL_LOOP_PROMPT } from "./scripted-failure-model.js";
 import { AGENT_LIMITS } from "./guarded-language-model.js";
 import { MAX_ACTIVE_AGENT_RUNS } from "./durable-agent-runner.js";
+import { observeResearchEvalTurn } from "./research-eval-stream.js";
 import { readResearchEvalMemoryFacts } from "./research-eval-memory.js";
 
 const ownerDatabaseUrl = process.env.THESISTRACE_AGENT_TEST_OWNER_DATABASE_URL;
@@ -250,7 +251,7 @@ describe.sequential("durable Research Agent runtime", () => {
   });
 
   it.each(["http", "stream", "deadline"])("retries a failed provider step twice while retaining one completed research operation: %s", async (failure) => {
-    const provider = openAIToolProvider([{ name: "get_research_context", arguments: {} }]);
+    const provider = openAIToolProvider([{ name: "list_research_folders", arguments: {} }]);
     const requests: Record<string, unknown>[] = [];
     let executed = 0;
     vi.stubGlobal("fetch", async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -275,7 +276,7 @@ describe.sequential("durable Research Agent runtime", () => {
     });
     const runtime = await createResearchRuntime({ ...memoryConfiguration, providerCallTimeoutSeconds: failure === "deadline" ? 1 : 180 }, {
       mcpRunFactory: async () => ({ close: async () => undefined, hasFatalToolFailure: () => false, toolFailure: () => undefined,
-        tools: { get_research_context: createTool({ id: "get_research_context", description: "Read research", inputSchema: z.object({}),
+        tools: { list_research_folders: createTool({ id: "list_research_folders", description: "Read research", inputSchema: z.object({}),
           execute: async () => { executed++; return { status: "queued", run_id: "run_0123456789abcdef0123" }; } }) } }),
     });
     const input = runInput({ content: "Read the accepted research and report it.", threadId: randomUUID(), runId: randomUUID(),
@@ -388,13 +389,13 @@ describe.sequential("durable Research Agent runtime", () => {
     { name: "small-window context rejection", capacity: 32768, output: 128000, context: true, code: "CONTEXT_TOO_LARGE" },
   ])("does not start auxiliary recovery for $name", async (scenario) => {
     let executions = 0;
-    const provider = openAIMemoryProvider({ tool: "get_research_run", toolOnAnswers: [1], lengthOnAnswers: scenario.context ? [] : [1], contextOnAnswers: scenario.context ? [1] : [] });
+    const provider = openAIMemoryProvider({ tool: "get_experiment", toolOnAnswers: [1], lengthOnAnswers: scenario.context ? [] : [1], contextOnAnswers: scenario.context ? [1] : [] });
     vi.stubGlobal("fetch", provider.fetch);
     const configuration = { ...memoryConfiguration, modelRegistry: { ...memoryConfiguration.modelRegistry,
       models: memoryConfiguration.modelRegistry.models.map(model => ({ ...model, contextWindow: scenario.capacity, maxOutputTokens: scenario.output })) } };
     const runtime = await createResearchRuntime(configuration, { mcpRunFactory: async () => ({ close: async () => undefined,
       hasFatalToolFailure: () => false, toolFailure: () => undefined, tools: {
-        get_research_run: createTool({ id: "get_research_run", description: "Read research", inputSchema: z.object({}),
+        get_experiment: createTool({ id: "get_experiment", description: "Read research", inputSchema: z.object({}),
           execute: async () => { executions++; return { status: "succeeded" }; } }),
       } }) });
     const threadId = randomUUID();
@@ -417,12 +418,12 @@ describe.sequential("durable Research Agent runtime", () => {
     { name: "context rejection then length", lengthOnAnswers: [3], contextOnAnswers: [2], failObserver: false, code: "RECOVERY_FAILED", answers: 3 },
     { name: "failed Observer", lengthOnAnswers: [2], contextOnAnswers: [], failObserver: true, code: "CONTEXT_COMPACTION_FAILED", answers: 2 },
   ])("stops recovery without resetting its claim: $name", async (scenario) => {
-    const provider = openAIMemoryProvider({ ...scenario, tool: "get_research_run", toolOnAnswers: [2, 3] });
+    const provider = openAIMemoryProvider({ ...scenario, tool: "get_experiment", toolOnAnswers: [2, 3] });
     let executions = 0;
     vi.stubGlobal("fetch", provider.fetch);
     const runtime = await createResearchRuntime(memoryConfiguration, { mcpRunFactory: async () => ({ close: async () => undefined,
       hasFatalToolFailure: () => false, toolFailure: () => undefined, tools: {
-        get_research_run: createTool({ id: "get_research_run", description: "Read research", inputSchema: z.object({}),
+        get_experiment: createTool({ id: "get_experiment", description: "Read research", inputSchema: z.object({}),
           execute: async () => { executions++; return { status: "succeeded" }; } }),
       } }) });
     const threadId = randomUUID();
@@ -488,7 +489,7 @@ describe.sequential("durable Research Agent runtime", () => {
     const barrier = toolBarrier();
     let replacing = false; let executions = 0;
     const interruptedAnswer = phase === "replacement" ? 3 : 4;
-    const provider = openAIMemoryProvider({ lengthOnAnswers: [2], tool: phase === "later-step" ? "get_research_run" : undefined, toolOnAnswers: [3],
+    const provider = openAIMemoryProvider({ lengthOnAnswers: [2], tool: phase === "later-step" ? "get_experiment" : undefined, toolOnAnswers: [3],
       answerTexts: { [interruptedAnswer]: "INTERRUPTED_REPLACEMENT_CANARY" },
       onAnswerDelta: async (index, signal) => {
         if (index !== interruptedAnswer) return;
@@ -498,7 +499,7 @@ describe.sequential("durable Research Agent runtime", () => {
     vi.stubGlobal("fetch", provider.fetch);
     const dependencies = { mcpRunFactory: async () => ({ close: async () => undefined, hasFatalToolFailure: () => false,
       toolFailure: () => undefined, tools: {
-        get_research_run: createTool({ id: "get_research_run", description: "Read research", inputSchema: z.object({}),
+        get_experiment: createTool({ id: "get_experiment", description: "Read research", inputSchema: z.object({}),
           execute: async () => { executions++; return { evidence: "VALID_REPLACEMENT_TOOL_CANARY", request_id: "retained-request" }; } }),
       } }) };
     let runtime = await createResearchRuntime(memoryConfiguration, dependencies);
@@ -715,7 +716,7 @@ describe.sequential("durable Research Agent runtime", () => {
     let reads = 0, allowRead = true;
     const dependencies: ResearchRuntimeDependencies = { mcpRunFactory: async () => {
       const tools: McpRun["tools"] = {};
-      if (allowRead) tools.get_research_run = createTool({ id: "get_research_run", description: "Read retained research.",
+      if (allowRead) tools.get_experiment = createTool({ id: "get_experiment", description: "Read retained research.",
         inputSchema: z.object({}), outputSchema: z.object({ found: z.boolean() }),
         execute: async () => { reads++; await barrier.promise; return { found: true }; } });
       return { close: async () => undefined, hasFatalToolFailure: () => false, toolFailure: () => undefined, tools };
@@ -830,7 +831,7 @@ describe.sequential("durable Research Agent runtime", () => {
       expect(await new ResearchSessionRepository(agentStore).contextCheckpoint(threadId, primaryResearcher.researcher_id)).toEqual(secondCheckpoint);
       const recoveredRaw = await new ResearchSessionRepository(agentStore).rawContextMessages(threadId, primaryResearcher.researcher_id);
       expect(recoveredRaw.filter((message) => message.id === `session-run-context:${questionRunId}`)).toHaveLength(1);
-      providerOptions.tool = "get_research_run";
+      providerOptions.tool = "get_experiment";
       providerOptions.toolArguments = {};
       providerOptions.toolOnAnswer = provider.requests.filter((request) => request.phase === "answer").length + 1;
       const stoppedId = randomUUID();
@@ -854,7 +855,7 @@ describe.sequential("durable Research Agent runtime", () => {
       expect((await prompt(true)).at(-1)?.type).toBe("RUN_FINISHED");
       const available = provider.requests.at(-1)!.body.tools;
       if (!Array.isArray(available)) throw new Error("Expected Provider tools");
-      expect(available.map((tool) => tool.name)).not.toContain("get_research_run");
+      expect(available.map((tool) => tool.name)).not.toContain("get_experiment");
       expect(await new ResearchSessionRepository(agentStore).contextCheckpoint(threadId, primaryResearcher.researcher_id)).toEqual(secondCheckpoint);
       expect(provider.requests.filter((request) => request.phase !== "answer")).toHaveLength(callsBeforeSwitch);
       expect((await prompt(false, randomUUID())).at(-1)?.type).toBe("RUN_FINISHED");
@@ -870,15 +871,15 @@ describe.sequential("durable Research Agent runtime", () => {
 
   it.each(["success", "rate-limit", "invalid"] as const)("observes a large Tool result inside the Turn and handles compression failure: %s", async (failure) => {
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const provider = openAIMemoryProvider({ tool: "get_research_run", failObserver: failure === "rate-limit", invalidObserver: failure === "invalid", toolOnAnswer: 2 });
+    const provider = openAIMemoryProvider({ tool: "get_experiment", failObserver: failure === "rate-limit", invalidObserver: failure === "invalid", toolOnAnswer: 2 });
     vi.stubGlobal("fetch", provider.fetch);
     const configuration = { ...memoryConfiguration, modelRegistry: { ...memoryConfiguration.modelRegistry,
       models: memoryConfiguration.modelRegistry.models.map((model) => ({ ...model, contextWindow: 258_000 })) } };
     const runtime = await createResearchRuntime(configuration, {
       mcpRunFactory: async () => ({
         close: async () => undefined, hasFatalToolFailure: () => false, toolFailure: () => undefined,
-        tools: { get_research_run: createTool({
-          id: "get_research_run", description: "Read the research outcome.", inputSchema: z.object({}), outputSchema: z.object({ text: z.string() }),
+        tools: { get_experiment: createTool({
+          id: "get_experiment", description: "Read the research outcome.", inputSchema: z.object({}), outputSchema: z.object({ text: z.string() }),
           execute: async () => ({ text: `${MEMORY_FACT}\n${"context ".repeat(18_000)}` }),
         }) },
       }),
@@ -958,7 +959,7 @@ describe.sequential("durable Research Agent runtime", () => {
     let calls = 0;
     const runtime = await createResearchRuntime(settings, {
       mcpRunFactory: async () => ({ close: async () => undefined, hasFatalToolFailure: () => false, toolFailure: () => undefined,
-        tools: { get_research_context: createTool({ id: "get_research_context", description: "Research context", inputSchema: z.object({}).strict(), execute: async () => { calls++; return { run_id: "run_0123456789abcdef0123", status: "queued" }; } }) },
+        tools: { list_research_folders: createTool({ id: "list_research_folders", description: "Research context", inputSchema: z.object({}).strict(), execute: async () => { calls++; return { items: [{folder_id:"folder_default", name:"Private folder name", kind:"default"}], next_cursor:null }; } }) },
       }),
     });
     const input = runInput({ content, messageId: fixedUuid(712), runId: fixedUuid(711), threadId: fixedUuid(710) });
@@ -971,7 +972,7 @@ describe.sequential("durable Research Agent runtime", () => {
       const tools = snapshotMessages(replay).filter((message) => message.role === "tool");
       expect(tools).toHaveLength(expectedCalls);
       expect(tools.every((message) => parseSafeToolResult(message.content)?.outcome === "completed")).toBe(true);
-      expect(JSON.stringify(replay)).toContain("run_0123456789abcdef0123");
+      expect(JSON.stringify(replay)).not.toContain("Private folder name");
       expect(calls).toBe(expectedCalls);
     } finally { await runtime.close(); }
   }, 15_000);
@@ -983,8 +984,8 @@ describe.sequential("durable Research Agent runtime", () => {
         hasFatalToolFailure: () => false,
         toolFailure: () => undefined,
         tools: {
-          get_research_context: createTool({
-            id: "get_research_context",
+          list_research_folders: createTool({
+            id: "list_research_folders",
             description: "Research context",
             inputSchema: z.object({}).strict(),
             execute: async () => ({ ready: true }),
@@ -1013,7 +1014,7 @@ describe.sequential("durable Research Agent runtime", () => {
     let runtime = await createResearchRuntime(settings, {
       mcpRunFactory: async () => ({
         close: async () => undefined, hasFatalToolFailure: () => false, toolFailure: () => undefined,
-        tools: { get_research_context: createTool({ id: "get_research_context", description: "Read context", inputSchema: z.object({}).strict(), execute: async () => ({ ready: true }) }) },
+        tools: { list_research_folders: createTool({ id: "list_research_folders", description: "Read context", inputSchema: z.object({}).strict(), execute: async () => ({ ready: true }) }) },
       }),
     });
     const input = runInput({ content: SCRIPTED_TIMELINE_PROMPT, messageId: fixedUuid(752), runId: fixedUuid(751), threadId: fixedUuid(750) });
@@ -1025,19 +1026,20 @@ describe.sequential("durable Research Agent runtime", () => {
       expect(updates.length).toBeGreaterThan(2);
       expect(updates[0]!.value).toMatchObject({ session: { id: input.threadId },
         timeline: { next_cursor: null, turns: [{ id: input.runId, entries: [{ kind: "user_input" }] }] } });
-      expect(updates.at(-1)!.value).toEqual({
-        session: sessionResponse(await runtime.session(input.threadId, primaryResearcher)),
-        timeline: timelineResponse(timeline),
-      });
+      // A background title update may publish a newer session version after the last turn event.
+      const session = sessionResponse(await runtime.session(input.threadId, primaryResearcher));
+      expect(updates.at(-1)!.value).toMatchObject({session: {id: session.id, latest_turn: session.latest_turn, current_turn: session.current_turn}});
+      expect(updates.at(-1)!.value.timeline).toEqual(timelineResponse(timeline));
       expect(JSON.stringify(updates)).not.toContain('"toolCallId"');
       const duplicate = await run(runtime, input, primaryResearcher);
       expect(lifecycleEventTypes(duplicate)).toEqual(["RUN_STARTED", "MESSAGES_SNAPSHOT", "RUN_FINISHED"]);
       const replayedState = duplicate.filter(event => event.type === "CUSTOM" && event.name === CHAT_TIMELINE_UPDATE).at(-1);
-      expect(replayedState?.value).toEqual(updates.at(-1)!.value);
+      expect(replayedState?.value.timeline).toEqual(updates.at(-1)!.value.timeline);
+      expect(replayedState?.value.session).toMatchObject({id: session.id, latest_turn: session.latest_turn, current_turn: session.current_turn});
       expect(await runtime.timeline(input.threadId, primaryResearcher, undefined, 20)).toEqual(timeline);
       const entries = timeline.turns[0]!.entries.filter((entry) => entry.kind === "assistant_message" || entry.kind === "tool_activity");
       expect(entries.map((entry) => entry.kind === "assistant_message" ? entry.payload.content : entry.payload.name)).toEqual([
-        "Checking.", "get_research_context", "execute_typescript", "Read the context.", "get_research_context", "execute_typescript", "Finished.",
+        "Checking.", "list_research_folders", "execute_typescript", "Read the context.", "list_research_folders", "execute_typescript", "Finished.",
       ]);
       await runtime.close();
       runtime = await createIntegrationRuntime();
@@ -1475,14 +1477,14 @@ describe.sequential("durable Research Agent runtime", () => {
         hasFatalToolFailure: () => false,
         toolFailure: () => undefined,
         tools: {
-          get_research_context: createTool({
+          list_research_folders: createTool({
             description: "Read the current research context.",
             execute: async () => {
-              calls.push("get_research_context");
+              calls.push("list_research_folders");
               await barrier.promise;
               return { available: true };
             },
-            id: "get_research_context",
+            id: "list_research_folders",
             inputSchema: z.object({}).strict(),
           }),
         },
@@ -1495,7 +1497,7 @@ describe.sequential("durable Research Agent runtime", () => {
       threadId,
     }), primaryResearcher);
     try {
-      await vi.waitFor(() => expect(calls).toEqual(["get_research_context"]));
+      await vi.waitFor(() => expect(calls).toEqual(["list_research_folders"]));
       const input = steerInput(inputId, runId, content);
       await expect(runtime.steer(threadId, primaryResearcher, input)).resolves.toEqual({
         commandId: inputId,
@@ -1651,7 +1653,7 @@ describe.sequential("durable Research Agent runtime", () => {
       threadId,
       runId,
       toolCallId,
-      "submit_research_run",
+      "run_experiment",
       "running",
     );
     await repository.markFailed(runId, undefined, "PROVIDER_TIMEOUT");
@@ -1659,7 +1661,7 @@ describe.sequential("durable Research Agent runtime", () => {
       threadId,
       runId,
       toolCallId,
-      "submit_research_run",
+      "run_experiment",
       "complete",
     );
 
@@ -1677,7 +1679,7 @@ describe.sequential("durable Research Agent runtime", () => {
           expect.objectContaining({
             kind: "tool_activity",
             payload: {
-              name: "submit_research_run",
+              name: "run_experiment",
               status: "complete",
             },
           }),
@@ -1706,14 +1708,14 @@ describe.sequential("durable Research Agent runtime", () => {
         hasFatalToolFailure: () => false,
         toolFailure: () => undefined,
         tools: {
-          get_research_context: createTool({
+          list_research_folders: createTool({
             description: "Read the current research context.",
             execute: async () => {
-              calls.push("get_research_context");
+              calls.push("list_research_folders");
               await barrier.promise;
               return { available: true };
             },
-            id: "get_research_context",
+            id: "list_research_folders",
             inputSchema: z.object({}).strict(),
           }),
         },
@@ -1726,7 +1728,7 @@ describe.sequential("durable Research Agent runtime", () => {
       threadId,
     }), primaryResearcher);
     try {
-      await vi.waitFor(() => expect(calls).toEqual(["get_research_context"]));
+      await vi.waitFor(() => expect(calls).toEqual(["list_research_folders"]));
       await expect(runtime.stop(
         threadId,
         primaryResearcher,
@@ -1776,14 +1778,14 @@ describe.sequential("durable Research Agent runtime", () => {
         hasFatalToolFailure: () => false,
         toolFailure: () => undefined,
         tools: {
-          get_research_context: createTool({
+          list_research_folders: createTool({
             description: "Read the current research context.",
             execute: async () => {
               toolRuns.push(acceptedRunId);
               await barrier.promise;
               return { available: true };
             },
-            id: "get_research_context",
+            id: "list_research_folders",
             inputSchema: z.object({}).strict(),
           }),
         },
@@ -2007,7 +2009,7 @@ describe.sequential("durable Research Agent runtime", () => {
         runId: fixedUuid(9305), threadId,
       }), primaryResearcher);
       expect(resumed.at(-1)).toMatchObject({ type: "RUN_FINISHED", runId: fixedUuid(9305) });
-      expect(calls.filter((call) => call.name === "submit_research_run")).toHaveLength(1);
+      expect(calls.filter((call) => call.name === "run_experiment")).toHaveLength(1);
       const statuses = await owner.query<{ id: string; status: string }>(`
         SELECT id::text, status FROM agent.agent_run WHERE thread_id = $1 ORDER BY id
       `, [threadId]);
@@ -2755,7 +2757,7 @@ describe.sequential("durable Research Agent runtime", () => {
           hasFatalToolFailure: () => false,
           toolFailure: () => undefined,
           tools: {
-            get_research_context: createTool({
+            list_research_folders: createTool({
               description: "Read the current ThesisTrace research context.",
               execute: async () => {
                 executions += 1;
@@ -2764,7 +2766,7 @@ describe.sequential("durable Research Agent runtime", () => {
                   throughSession: "2026-08-28",
                 };
               },
-              id: "get_research_context",
+              id: "list_research_folders",
               inputSchema: z.object({}).strict(),
               outputSchema: z.object({
                 dataset: z.string(),
@@ -3014,14 +3016,14 @@ describe.sequential("durable Research Agent runtime", () => {
     const provider = openAIToolProvider([
       { name: "render_a2ui", arguments: { view: "research_runs", runIds: [coreRunId, coreRunId], proposal: null, trackId: null } },
       { name: "render_a2ui", arguments: { view: "research_runs", runIds: [coreRunId], proposal: null, trackId: null } },
-      { name: "get_research_run", arguments: { run_id: coreRunId } },
+      { name: "get_experiment", arguments: { id: coreRunId } },
     ]);
     vi.stubGlobal("fetch", provider.fetch);
     const makeRuntime = () => createResearchRuntime(memoryConfiguration, { mcpRunFactory: async () => ({
       close: async () => undefined, hasFatalToolFailure: () => false, toolFailure: () => undefined,
-      tools: { get_research_run: createTool({ id: "get_research_run", description: "Read the authoritative run",
-        inputSchema: z.object({ run_id: z.string() }).strict(),
-        execute: async () => ({ run_id: coreRunId, status: "succeeded", evidence: "AUTHORITATIVE_RESULT_CANARY" }),
+      tools: { get_experiment: createTool({ id: "get_experiment", description: "Read the authoritative run",
+        inputSchema: z.object({ id: z.string() }).strict(),
+        execute: async () => ({ experiment_id: coreRunId, state: "succeeded", evidence: "AUTHORITATIVE_RESULT_CANARY" }),
       }) },
     }) });
     let runtime = await makeRuntime();
@@ -3182,13 +3184,13 @@ describe.sequential("durable Research Agent runtime", () => {
       expect(JSON.stringify(outcomes.rows)).toContain("private-batch-core-provenance");
       if (mode === "factor_evaluation") {
         const request = { thread_id: threadId, researcher_id: primaryResearcher.researcher_id,
-          expectation: { kind: "batch-results", run_ids: [...CHILD_IDS] } };
+          expectation: { kind: "batch-results", result_refs: ["result.first", "result.second"] } };
         expect(await readResearchEvalMemoryFacts(agentStore, request)).toEqual({
           formula_corrected: false, admission_corrected: false, unresolved_admission_rejection: false, batch_results_inspected: true,
-          ranked_results_inspected: false, ranked_results_presented: false,
+          ranked_results_inspected: false, requested_sequence_verified: false, ranked_results_presented: false,
         });
         expect(await readResearchEvalMemoryFacts(agentStore, { ...request,
-          expectation: { kind: "batch-results", run_ids: [CHILD_IDS[0], "run_00000000000000000001"] },
+          expectation: { kind: "batch-results", result_refs: ["result.first", "result.other"] },
         })).toMatchObject({ batch_results_inspected: false });
         await expect(readResearchEvalMemoryFacts(agentStore, { ...request, researcher_id: foreignResearcher.researcher_id }))
           .rejects.toThrow("RESEARCH_EVAL_REPORT_INVALID");
@@ -3237,9 +3239,10 @@ describe.sequential("durable Research Agent runtime", () => {
       expect(initial).toHaveLength(1);
       expect(JSON.stringify(initial)).toContain(TRACK_ID);
       expect(JSON.stringify(initial)).not.toContain("2024-01-31");
-      const submitted = calls.filter((call) => call.name === "start_daily_track");
+      const submitted = calls.filter((call) => call.name === "start_forward_test");
       expect(submitted.map((call) => call.input)).toEqual([{
-        run_id: ORIGIN_RUN_ID, request_id: `agent_${agentRunId.replaceAll("-", "")}_track_start_v1`,
+        plan: { plan_ref: "plan.source" }, data_source_ref: "source.local",
+        initial_state: {kind: "cash", currency: "CNY", amount: "100000.00"}, request_id: `agent_${agentRunId.replaceAll("-", "")}_track_start_v1`,
       }]);
       const beforeReplay = [...calls];
       await run(runtime, input, primaryResearcher);
@@ -3261,8 +3264,8 @@ describe.sequential("durable Research Agent runtime", () => {
       expect(history[0]).toEqual(initial[0]);
       expect(JSON.stringify(history[1])).toContain(TRACK_ID);
       expect(JSON.stringify(history[1])).not.toContain("2024-02-01");
-      expect(calls.filter((call) => call.name === "start_daily_track")).toEqual(submitted);
-      expect(calls.some((call) => call.name === "retry_daily_track" || call.name === "stop_daily_track")).toBe(false);
+      expect(calls.filter((call) => call.name === "start_forward_test")).toEqual(submitted);
+      expect(calls.some((call) => call.name === "refresh_forward_test" || call.name === "stop_forward_test")).toBe(false);
     } finally {
       await runtime.close();
     }
@@ -3270,11 +3273,11 @@ describe.sequential("durable Research Agent runtime", () => {
 
   it("exposes only current commands and Code Mode while declaring authenticated reads", async () => {
     const completeDiscovery = [
-      "get_research_context", "get_alpha_catalog", "diagnose_alpha_formula",
-      "list_research_runs", "get_research_run", "get_research_run_result", "submit_research_run",
+      "list_research_folders", "lookup_catalog", "validate_plan",
+      "list_experiments", "get_experiment", "read_result", "run_experiment",
       "list_research_batches", "get_research_batch", "submit_research_batch",
-      "list_daily_tracks", "get_daily_track", "get_daily_track_result", "start_daily_track", "refresh_daily_track", "retry_daily_track",
-      "stop_daily_track", "cancel_research_run",
+      "list_forward_tests", "get_forward_test", "read_evidence", "start_forward_test", "refresh_forward_test",
+      "stop_forward_test", "cancel_experiment", "cancel_research_batch",
     ];
     let discovered = completeDiscovery;
     const provider = openAIToolProvider([]);
@@ -3291,7 +3294,7 @@ describe.sequential("durable Research Agent runtime", () => {
     });
     const threadId = randomUUID();
     try {
-      for (const [index, names] of [completeDiscovery, [...completeDiscovery.filter(name => name !== "retry_daily_track"), "newly_discovered_tracking_capability"]].entries()) {
+      for (const [index, names] of [completeDiscovery, [...completeDiscovery.filter(name => name !== "refresh_forward_test"), "newly_discovered_tracking_capability"]].entries()) {
         discovered = names;
         const events = await run(runtime, runInput({ content: "Describe the current capabilities.",
           messageId: randomUUID(), runId: randomUUID(), threadId, sessionMode: index ? "existing" : "new",
@@ -3300,14 +3303,15 @@ describe.sequential("durable Research Agent runtime", () => {
         expect(events.at(-1)?.type).toBe("RUN_FINISHED");
         const request = provider.requests.at(-1)!;
         expect(request.tools?.map(tool => tool.name).sort()).toEqual([
-          "ask_user", "execute_typescript", "refresh_daily_track", "render_a2ui", "start_daily_track", "submit_research_batch", "submit_research_run",
-          ...(index ? [] : ["retry_daily_track"]),
+          "ask_user", "execute_typescript", "render_a2ui", "start_forward_test", "submit_research_batch", "run_experiment",
+          "cancel_experiment", "stop_forward_test", "cancel_research_batch",
+          ...(index ? [] : ["refresh_forward_test"]),
         ].sort());
         const instructions = JSON.stringify(request.input);
-        expect(instructions).toContain("declare function external_get_research_context(");
-        expect(instructions).not.toContain("external_submit_research_run(");
+        expect(instructions).toContain("declare function external_list_research_folders(");
+        expect(instructions).not.toContain("external_run_experiment(");
         expect(instructions).not.toContain("newly_discovered_tracking_capability");
-        expect(instructions).not.toContain("external_stop_daily_track(");
+        expect(instructions).not.toContain("external_stop_forward_test(");
       }
     } finally { await runtime.close(); vi.unstubAllGlobals(); }
   });
@@ -3320,21 +3324,21 @@ describe.sequential("durable Research Agent runtime", () => {
         close: async () => undefined, hasFatalToolFailure: () => false, toolFailure: () => undefined,
         tools: {
           ...researchLoopTools(coreRunId, calls),
-          diagnose_alpha_formula: createTool({
-            id: "diagnose_alpha_formula", description: "Native correction Memory contract fixture.",
-            inputSchema: z.object({ source: z.string() }),
-            execute: async ({ source }) => source.includes("clsoe")
-              ? { valid: false, diagnostics: [{ code: "UNKNOWN_IDENTIFIER" }] }
-              : { valid: true, diagnostics: [] },
+          validate_plan: createTool({
+            id: "validate_plan", description: "Validate the experiment on the pinned data.",
+            inputSchema: z.object({ plan: z.object({ task: z.object({signal: z.object({ expression: z.string() })})}), context: z.unknown() }),
+            execute: async ({plan}) => plan.task.signal.expression.includes("clsoe")
+              ? {valid: false, issues: [{code: "UNKNOWN_IDENTIFIER", path: "/plan/task/signal/expression"}]}
+              : {valid: true, compile_hash: "a".repeat(64)},
           }),
-          submit_research_run: createTool({
-            id: "submit_research_run", description: "Native correction Memory contract fixture.",
-            inputSchema: z.record(z.string(), z.unknown()),
+          run_experiment: createTool({
+            id: "run_experiment", description: "Admit the evaluated experiment.",
+            inputSchema: z.object({run: z.object({period:z.object({decision_from:z.string()})})}).passthrough(),
             execute: async (input) => {
-              calls.push({ name: "submit_research_run", input });
-              return kind === "admission" && input.start_date === "2024-01-02"
-                ? { outcome: "rejected", issues: [{ code: "INSUFFICIENT_CALCULATION_WARMUP", field: "start_date" }], replayed: false }
-                : { outcome: "accepted", run_id: coreRunId, status: "queued", replayed: false, retry_after_seconds: 1 };
+              calls.push({name: "run_experiment", input});
+              return kind === "admission" && input.run.period.decision_from === "2024-01-02"
+                ? {error:{code:"INVALID_PLAN",retryable:false,issues:[{code:"WARMUP_UNAVAILABLE",path:"/run/period/decision_from"}]}}
+                : {experiment_id:coreRunId, state:"queued", replayed:false};
             },
           }),
         },
@@ -3358,7 +3362,7 @@ describe.sequential("durable Research Agent runtime", () => {
       };
       expect(await readResearchEvalMemoryFacts(agentStore, input)).toEqual({
         formula_corrected: kind === "formula", admission_corrected: kind === "admission", unresolved_admission_rejection: false,
-        batch_results_inspected: false, ranked_results_inspected: false, ranked_results_presented: false,
+        batch_results_inspected: false, ranked_results_inspected: false, requested_sequence_verified: false, ranked_results_presented: false,
       });
       await expect(readResearchEvalMemoryFacts(agentStore, { ...input, researcher_id: foreignResearcher.researcher_id }))
         .rejects.toThrow("RESEARCH_EVAL_REPORT_INVALID");
@@ -3396,28 +3400,34 @@ describe.sequential("durable Research Agent runtime", () => {
         "execute_typescript",
         "execute_typescript",
         "execute_typescript",
-        "submit_research_run",
+        "run_experiment",
         "execute_typescript",
         "execute_typescript",
         "execute_typescript",
       ]);
       expect(calls.map((call) => call.name)).toEqual([
-        "get_research_context",
-        "get_alpha_catalog",
-        "diagnose_alpha_formula",
-        "submit_research_run",
-        "get_research_run",
-        "get_research_run",
-        "get_research_run_result",
+        "list_research_folders",
+        "lookup_catalog",
+        "validate_plan",
+        "run_experiment",
+        "get_experiment",
+        "get_experiment",
+        "read_result",
       ]);
-      const submission = calls.find((call) => call.name === "submit_research_run");
+      const observedReads: string[] = [];
+      const streamed = await observeResearchEvalTurn(new Response(
+        events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(""),
+        { headers: { "Content-Type": "text/event-stream" } },
+      ), call => { if (call.outcome?.outcome === "completed" && call.name !== "execute_typescript") observedReads.push(call.name); });
+      expect(streamed.terminal).toBe(true);
+      expect(observedReads).toEqual(calls.map(call => call.name));
+      const submission = calls.find((call) => call.name === "run_experiment");
       expect(submission?.input).toMatchObject({
         folder_id: "folder_default",
-        formula: "rank(-abs(pct_change(close, 1)))",
-        neutralization: "none",
+        plan: {task:{kind:"factor_evaluation", signal:{
+          expression:"rank(-abs(pct_change(close, 1)))", neutralization:"none", universe_ref:"top1000",
+        }}},
         request_id: `agent_${agentRunId.replaceAll("-", "")}_research_v1`,
-        research_kind: "factor_evaluation",
-        universe: "top1000",
       });
 
       const safeResults = events
@@ -3467,7 +3477,7 @@ describe.sequential("durable Research Agent runtime", () => {
       const durableJson = JSON.stringify(durable.rows);
       expect(durableJson).toContain("private-core-provenance");
       expect(durableJson).toContain("rank(-abs(pct_change(close, 1)))");
-      expect(durableJson).toContain("0.1200");
+      expect(durableJson).toContain("mean_daily_rank_ic: 0.12");
       expect(durableJson).toContain(`/research-runs/${coreRunId}`);
       const storedSurfaces = await owner.query<{
         content: Record<string, unknown>;
@@ -3595,10 +3605,10 @@ describe.sequential("durable Research Agent runtime", () => {
           hasFatalToolFailure: () => false,
           toolFailure: () => undefined,
           tools: {
-            get_research_context: createTool({
+            list_research_folders: createTool({
               description: "Read the current ThesisTrace research context.",
               execute: async () => ({ status: "ok" }),
-              id: "get_research_context",
+              id: "list_research_folders",
               inputSchema: z.object({}).strict(),
             }),
           },
@@ -3695,12 +3705,12 @@ describe.sequential("durable Research Agent runtime", () => {
           errors: {},
           toolsets: {
             thesistrace: {
-              get_research_context: createTool({
+              list_research_folders: createTool({
                 description: "Read the current ThesisTrace research context.",
                 execute: async () => {
                   throw new Error("private-disconnect-canary");
                 },
-                id: "get_research_context",
+                id: "list_research_folders",
                 inputSchema: z.object({}).strict(),
               }),
             },
@@ -3727,7 +3737,7 @@ describe.sequential("durable Research Agent runtime", () => {
       const events = await run(runtime, input, primaryResearcher);
 
       const timeline = await runtime.timeline(input.threadId, primaryResearcher, undefined, 20);
-      const child = timeline.turns.flatMap(turn => turn.entries).find(entry => entry.kind === "tool_activity" && entry.payload.name === "get_research_context")!;
+      const child = timeline.turns.flatMap(turn => turn.entries).find(entry => entry.kind === "tool_activity" && entry.payload.name === "list_research_folders")!;
       expect(observedMcpRun?.toolFailure(child.entryId.slice("tool:".length))).toEqual({ code: "MCP_TRANSIENT", fatal: true });
       expect(lifecycleEventTypes(events)).toEqual([
         "RUN_STARTED",
@@ -3786,14 +3796,13 @@ describe.sequential("durable Research Agent runtime", () => {
 
   it("keeps a structured Core business rejection model-visible and browser-safe", async () => {
     let observedMcpRun: McpRun | undefined;
-    const businessError = {
+    const businessError = { error: {
       code: "TEMPORARILY_UNAVAILABLE",
-      context: { tool_name: "get_research_context" },
       message: "Business error model detail",
-      retry_after_seconds: 3,
+      retry_after_ms: 3000,
       retryable: true,
       trace_id: "private-business-trace-canary",
-    };
+    } };
     const disconnect = vi.fn(async () => undefined);
     const businessFactory = createMcpRunFactory(settings, {
       fetch: async () => Response.json({
@@ -3809,7 +3818,7 @@ describe.sequential("durable Research Agent runtime", () => {
           errors: {},
           toolsets: {
             thesistrace: {
-              get_research_context: createTool({
+              list_research_folders: createTool({
                 description: "Read the current ThesisTrace research context.",
                 execute: async () => adaptedCoreResult({
                   content: [{
@@ -3820,7 +3829,7 @@ describe.sequential("durable Research Agent runtime", () => {
                   structuredContent: businessError,
                   _meta: { "thesistrace/tool-outcome": "failed" },
                 }),
-                id: "get_research_context",
+                id: "list_research_folders",
                 inputSchema: z.object({}).strict(),
                 toModelOutput: (output) => ({
                   type: "text",
@@ -3853,7 +3862,7 @@ describe.sequential("durable Research Agent runtime", () => {
       const events = await run(runtime, input, primaryResearcher);
 
       const timeline = await runtime.timeline(input.threadId, primaryResearcher, undefined, 20);
-      const child = timeline.turns.flatMap(turn => turn.entries).find(entry => entry.kind === "tool_activity" && entry.payload.name === "get_research_context")!;
+      const child = timeline.turns.flatMap(turn => turn.entries).find(entry => entry.kind === "tool_activity" && entry.payload.name === "list_research_folders")!;
       expect(observedMcpRun?.toolFailure(child.entryId.slice("tool:".length))).toEqual({ code: "MCP_TRANSIENT", fatal: false });
       expect(lifecycleEventTypes(events)).toEqual([
         "RUN_STARTED",
@@ -3870,8 +3879,8 @@ describe.sequential("durable Research Agent runtime", () => {
       expect(events.find((event) => event.type === "TOOL_CALL_RESULT")).toMatchObject({
         content: projectSafeToolResult({ code: "MCP_TRANSIENT" }, true),
       });
-      expect(JSON.stringify(events)).not.toContain(businessError.code);
-      expect(JSON.stringify(events)).not.toContain(businessError.trace_id);
+      expect(JSON.stringify(events)).not.toContain(businessError.error.code);
+      expect(JSON.stringify(events)).not.toContain(businessError.error.trace_id);
       expect(disconnect).toHaveBeenCalledOnce();
 
       const persisted = await owner.query<{ content: string }>(`
@@ -3881,11 +3890,11 @@ describe.sequential("durable Research Agent runtime", () => {
         ORDER BY "createdAt", id
       `, [threadId]);
       const durableJson = JSON.stringify(persisted.rows);
-      expect(durableJson).toContain(businessError.code);
-      expect(durableJson).toContain(businessError.message);
-      expect(durableJson).toContain(businessError.trace_id);
+      expect(durableJson).toContain(businessError.error.code);
+      expect(durableJson).toContain(businessError.error.message);
+      expect(durableJson).toContain(businessError.error.trace_id);
       expect(durableJson).toContain("execute_typescript");
-      expect(durableJson).not.toContain('"toolName":"thesistrace_get_research_context"');
+      expect(durableJson).not.toContain('"toolName":"thesistrace_list_research_folders"');
 
       const productRun = await owner.query<{ status: string }>(`
         SELECT status FROM agent.agent_run WHERE id = $1
@@ -3902,8 +3911,8 @@ describe.sequential("durable Research Agent runtime", () => {
         content: projectSafeToolResult({ code: "MCP_TRANSIENT" }, true),
         role: "tool",
       }));
-      expect(JSON.stringify(replay)).not.toContain(businessError.code);
-      expect(JSON.stringify(replay)).not.toContain(businessError.trace_id);
+      expect(JSON.stringify(replay)).not.toContain(businessError.error.code);
+      expect(JSON.stringify(replay)).not.toContain(businessError.error.trace_id);
       expect(disconnect).toHaveBeenCalledOnce();
     } finally {
       await runtime.close();
@@ -4130,130 +4139,55 @@ function researchLoopTools(
     calls.push({ input: { ...input }, name });
   };
   return {
-    get_research_context: createTool({
-      description: "Read current Research Context and authoring constraints.",
-      execute: async (input) => {
-        record("get_research_context", input);
-        return {
-          authoring_constraints: {
-            holdings_count: { maximum: 100, minimum: 1 },
-            neutralizations: ["none", "industry"],
-            selection_every_sessions: { maximum: 20, minimum: 1 },
-            universes: ["top300", "top1000"],
-          },
-          data_overview: {
-            market_coverage: { end: "2024-01-31", start: "2024-01-02" },
-          },
-          folders: {
-            items: [{ id: "folder_default", is_default: true, name: "Research" }],
-          },
-          private_provenance: "private-core-provenance",
-        };
+    list_research_folders: createTool({
+      id: "list_research_folders", description: "List research folders.",
+      inputSchema: z.object({}).strict(), execute: async input => {
+        record("list_research_folders", input);
+        return {items:[{folder_id:"folder_default",kind:"default",name:"Research"}], next_cursor:null};
       },
-      id: "get_research_context",
-      inputSchema: z.object({}).strict(),
     }),
-    get_alpha_catalog: createTool({
-      description: "Inspect Alpha fields and operators.",
-      execute: async (input) => {
-        record("get_alpha_catalog", input);
-        return {
-          builtins: [
-            { identifier: "abs" },
-            { identifier: "pct_change" },
-            { identifier: "rank" },
-          ],
-          fields: [{ identifier: "close" }],
-          unknown_identifiers: [],
-        };
+    lookup_catalog: createTool({
+      id: "lookup_catalog", description: "Inspect the selected fields and operators.",
+      inputSchema: z.object({ids:z.array(z.string())}).strict(), execute: async input => {
+        record("lookup_catalog", input);
+        return catalogPage();
       },
-      id: "get_alpha_catalog",
-      inputSchema: z.object({ identifiers: z.array(z.string()) }).strict(),
     }),
-    diagnose_alpha_formula: createTool({
-      description: "Diagnose an Alpha Formula.",
-      execute: async (input) => {
-        record("diagnose_alpha_formula", input);
-        return { diagnostics: [], valid: true };
+    validate_plan: createTool({
+      id: "validate_plan", description: "Validate the historical plan and its inputs.",
+      inputSchema: z.object({plan:z.record(z.string(),z.unknown()),context:z.record(z.string(),z.unknown())}).strict(),
+      execute: async input => {
+        record("validate_plan",input);
+        return {valid:true, scope:"complete", compile_hash:"a".repeat(64)};
       },
-      id: "diagnose_alpha_formula",
-      inputSchema: z.object({ source: z.string() }).strict(),
     }),
-    submit_research_run: createTool({
-      description: "Admit a ResearchRun with a caller-stable request ID.",
-      execute: async (input) => {
-        record("submit_research_run", input);
-        return {
-          outcome: "accepted",
-          replayed: false,
-          run_id: coreRunId,
-          status: "queued",
-        };
-      },
-      id: "submit_research_run",
+    run_experiment: createTool({
+      id:"run_experiment", description:"Submit the validated experiment.",
       inputSchema: z.object({
-        end_date: z.string(),
-        folder_id: z.string(),
-        formula: z.string(),
-        holdings_count: z.number().int().optional(),
-        hypothesis: z.string(),
-        name: z.string(),
-        neutralization: z.string(),
-        selection_every_sessions: z.number().int().optional(),
-        request_id: z.string(),
-        research_kind: z.enum(["factor_evaluation", "strategy_backtest"]),
-        start_date: z.string(),
-        universe: z.string(),
+        plan:z.record(z.string(),z.unknown()), run:z.record(z.string(),z.unknown()),
+        expected_compile_hash:z.string(), request_id:z.string(), folder_id:z.string(), name:z.string(), hypothesis:z.string(),
       }).strict(),
+      execute: async input => {
+        record("run_experiment",input);
+        return {experiment_id:coreRunId,state:"queued",replayed:false};
+      },
     }),
-    get_research_run: createTool({
-      description: "Read a ResearchRun lifecycle and available Result sections.",
-      execute: async (input) => {
+    get_experiment: createTool({
+      id:"get_experiment", description:"Read the experiment and its published report reference.",
+      inputSchema:z.object({id:z.string()}).strict(), execute: async input => {
         await beforeDetail?.();
-        record("get_research_run", input);
-        const running = calls.filter((call) => call.name === "get_research_run").length === 1;
-        return {
-          available_result_sections: running ? [] : ["factor", "provenance"],
-          id: coreRunId,
-          input: {
-            formula: "rank(-abs(pct_change(close, 1)))",
-            hypothesis: "Stocks with smaller recent absolute returns should be stable.",
-            research_kind: "factor_evaluation",
-          },
-          progress: { phase: running ? "research" : "succeeded" },
-          retry_after_seconds: running ? 1 : null,
-          status: running ? "running" : "succeeded",
-        };
+        record("get_experiment",input);
+        const running = calls.filter(call => call.name === "get_experiment").length === 1;
+        return {experiment_id:coreRunId, state:running ? "running" : "succeeded",result_ref:running ? null : "result.factor"};
       },
-      id: "get_research_run",
-      inputSchema: z.object({ run_id: z.string() }).strict(),
     }),
-    get_research_run_result: createTool({
-      description: "Read one authoritative ResearchRun Result section.",
-      execute: async (input) => {
-        record("get_research_run_result", input);
-        return {
-          factor: {
-            horizons: {
-              "5": {
-                summary: {
-                  rank_ic: { mean: 0.12 },
-                  top_bottom_return: 0.034,
-                },
-              },
-            },
-          },
-          private_provenance: "private-core-provenance",
-          research_kind: "factor_evaluation",
-          run_id: coreRunId,
-          section: "factor",
-        };
+    read_result: createTool({
+      id:"read_result", description:"Read the published factor summary.",
+      inputSchema:z.object({result_ref:z.literal("result.factor"),table:z.literal("factor_summary")}).strict(),
+      execute: async input => {
+        record("read_result",input);
+        return {...input, rows:[{values:{metric_id:"mean_daily_rank_ic",value:0.12}}],next_cursor:null,private_provenance:"private-core-provenance"};
       },
-      id: "get_research_run_result",
-      inputSchema: z.object({
-        run_id: z.string(),
-        section: z.literal("factor"),
-      }).strict(),
     }),
   };
 }

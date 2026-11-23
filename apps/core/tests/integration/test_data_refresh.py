@@ -512,6 +512,19 @@ def test_identical_refresh_keeps_generation_and_advances_last_refresh_time(
             benchmark_mount_for_data_mount(tmp_path), tmp_path
         ).read()
         assert snapshot is not None
+        from thesistrace.data.admission import DatasetAdmissionService
+
+        publications = DatasetAdmissionService(database, tmp_path)
+        current_snapshot = publications.current()
+        old_snapshot = publications.resolve(manifest)
+        assert current_snapshot.publication_ref != old_snapshot.publication_ref
+        assert (
+            current_snapshot.generation_manifest_sha256 == old_snapshot.generation_manifest_sha256
+        )
+        assert DatasetLifecycle(database, tmp_path).snapshot_publication(manifest)[2] is None
+        assert DatasetLifecycle(database, tmp_path).snapshot_publication(
+            current_snapshot.publication_ref,
+        )[2] == snapshot.sha256
         assert snapshot.coverage_end_session == current["research_calendar"][-1]
         assert benchmark_source.requests == [("2010-01-04", current["research_calendar"][-1])]
         assert _overview_service(database, tmp_path).overview().last_market_refresh_at == (

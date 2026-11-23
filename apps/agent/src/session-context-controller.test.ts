@@ -69,8 +69,8 @@ test("excludes successful render output before budgeting both fresh and restored
     state: "result", toolCallId: "invalid-view", toolName: "render_a2ui", args: { view: "research_runs", runIds: [] },
     result: { error: true, code: "INVALID_RESEARCH_VIEW", issues: [{ path: "runIds", message: "Choose at least one run" }] },
   } }, { type: "tool-invocation", toolInvocation: {
-    state: "result", toolCallId: "read", toolName: "get_research_run", args: { run_id: "run_exact" },
-    result: { status: "succeeded", evidence: "AUTHORITATIVE_FACT" },
+    state: "result", toolCallId: "read", toolName: "get_experiment", args: { id: "run_exact" },
+    result: { experiment_id: "run_exact", state: "succeeded", result_ref: "report_exact", evidence: "AUTHORITATIVE_FACT" },
   } }];
   const original = structuredClone(f.raw);
   const list = new MessageList(); list.add(f.raw, "memory");
@@ -135,16 +135,28 @@ test("a second cycle consumes only effective source and atomically replaces M an
 test("candidate validation receives exact data versions, batch, track and folder continuation references", async () => {
   const f = await fixture();
   f.raw[0]!.content.parts.push({ type: "tool-invocation", toolInvocation: { state: "result", toolCallId: "read",
-    toolName: "get_research_context", args: { folder_cursor: "folder-cursor-exact" },
-    result: { data_generation_id: "generation-exact", research_run_id: "research-exact", batch_id: "batch-exact",
-      track_id: "track-exact", folder_id: "folder-exact" } } });
+    toolName: "list_research_folders", args: { cursor: "folder-cursor-exact" },
+    result: { data_ref: "generation-exact", experiment_id: "research-exact", batch_id: "batch-exact",
+      forward_test_id: "track-exact", folder_id: "folder-exact" } } });
+  f.raw[0]!.content.parts.push({ type: "tool-invocation", toolInvocation: {
+    state: "result", toolCallId: "submit", toolName: "run_experiment", args: {},
+    result: { signals: { subject: "signal-subject-exact", selection: "signal-selection-exact" } },
+  } }, { type: "tool-invocation", toolInvocation: {
+    state: "result", toolCallId: "cancel", toolName: "thesistrace_cancel_experiment",
+    args: { id: "original-target" }, result: { error: { code: "NOT_FOUND" } },
+  } });
+  f.raw[0]!.content.parts.push({ type: "tool-invocation", toolInvocation: {
+    state: "result", toolCallId: "program", toolName: "execute_typescript",
+    args: { code: 'return await external_get_forward_test({"id":"track-read-only"});' },
+    result: { success: false, "thesistrace/research-reads": [{ experiment_id: "run-from-expression" }] },
+  } });
   let references: readonly string[] = [];
   const controller = new SessionContextController(f.options, async (options) => {
     references = options.requiredReferences;
     throw new Error("Do not publish fixture");
   });
   await expect(controller.prepare(f.request, "request")).rejects.toThrow("CONTEXT_COMPACTION_FAILED");
-  expect(references).toEqual(expect.arrayContaining(["folder-cursor-exact", "generation-exact", "research-exact", "batch-exact", "track-exact", "folder-exact"]));
+  expect(references).toEqual(expect.arrayContaining(["folder-cursor-exact", "generation-exact", "research-exact", "batch-exact", "track-exact", "folder-exact", "signal-subject-exact", "signal-selection-exact", "original-target", "track-read-only", "run-from-expression"]));
 });
 
 test("a later date and a small-window model reuse the fixed snapshot even above 90 percent", async () => {

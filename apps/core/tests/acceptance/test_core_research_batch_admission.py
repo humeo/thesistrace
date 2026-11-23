@@ -297,7 +297,7 @@ def test_factor_and_strategy_batch_admission_is_atomic_idempotent_and_queryable(
         )
         assert client.app.state.core_runtime.research_runs.process_next() is False
         child_cancel = client.post(
-            f"/api/research-runs/{factor['items'][0]['research_run_id']}/cancel",
+            f"/api/experiments/{factor['items'][0]['research_run_id']}/cancel",
             json={"request_id": "batch-child-cancel"},
         )
         assert child_cancel.status_code == 409

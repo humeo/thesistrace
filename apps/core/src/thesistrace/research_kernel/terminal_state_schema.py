@@ -41,7 +41,7 @@ class TerminalPosition(TerminalStateModel):
     adjusted_units: StrictStr
     last_adjusted_price: StrictStr
     remaining_acquisition_cost_cny: StrictStr
-    last_close_adjusted_price: StrictStr
+    last_close_adjusted_price: StrictStr | None
     holding_cycle_started_session: StrictStr
     holding_age: Annotated[StrictInt, Field(ge=1)]
 
@@ -83,6 +83,14 @@ class FrameworkDecisionState(BuiltinPortfolioState):
     @property
     def contract_checksum(self) -> str:
         return self.selection.contract_checksum
+
+
+class AwaitingDecision(TerminalStateModel):
+    mode: Literal["awaiting_decision"]
+
+
+class PolicyDecisionState(TerminalStateModel):
+    mode: Literal["policy"]
 
 
 class DirectDecisionState(TerminalStateModel):
@@ -152,7 +160,7 @@ class PendingTarget(TerminalStateModel):
     """
 
     decision_session: StrictStr
-    execution: Literal["next_research_session_open"]
+    execution: Literal["next_research_session_open", "next_research_session_close"]
     contract_checksum: StrictStr
     reason: Annotated[StrictStr, Field(min_length=1, max_length=512)]
     allocation: TargetAllocation | None
@@ -259,7 +267,9 @@ def _decision_state_discriminator(value: object) -> str | None:
 type DecisionState = Annotated[
     Annotated[FrameworkDecisionState, Tag("framework_builtin")]
     | Annotated[FrameworkModulesDecisionState, Tag("framework_modules")]
-    | Annotated[DirectDecisionState, Tag("direct")],
+    | Annotated[DirectDecisionState, Tag("direct")]
+    | Annotated[PolicyDecisionState, Tag("policy")]
+    | Annotated[AwaitingDecision, Tag("awaiting_decision")],
     Discriminator(_decision_state_discriminator),
 ]
 
@@ -280,6 +290,9 @@ class ValuationEvent(TerminalStateModel):
 
 
 class LastDailyObservation(TerminalStateModel):
+    open_as_of: StrictStr | None = Field(default=None, exclude_if=lambda value: value is None)
+    pending_open_assets: list[StrictStr] = Field(default_factory=list, exclude_if=lambda v: not v)
+    settled_at: StrictStr | None = Field(default=None, exclude_if=lambda value: value is None)
     close_risk_nav_cny: StrictStr
     cash_ratio: StrictNumber
     cumulative_transaction_cost: StrictStr
@@ -397,13 +410,21 @@ class TerminalStrategyStateValue(TerminalStateModel):
             self.pending_target.contract_checksum != self.contract_checksum
         ):
             raise ValueError("Pending target differs from the Strategy contract")
+        partial = self.last_daily_observation.settled_at
+        if partial and (
+            partial[:10] != self.session or self.metric_state.last_session >= self.session
+        ):
+            raise ValueError("Invalid partial settlement date")
         if (
             self.last_daily_observation.session != self.session
-            or self.metric_state.last_session != self.session
-            or self.research_phase.report_session_count != self.metric_state.session_count
+            or (not partial and self.metric_state.last_session != self.session)
+            or self.research_phase.report_session_count
+            != self.metric_state.session_count + bool(partial)
             or (
                 self.pending_target is not None
-                and self.pending_target.decision_session != self.session
+                and self.pending_target.decision_session != (
+                    self.metric_state.last_session if partial else self.session
+                )
             )
         ):
             raise ValueError("Terminal continuation sessions do not match")

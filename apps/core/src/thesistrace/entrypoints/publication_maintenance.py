@@ -28,6 +28,7 @@ def main() -> None:
     from thesistrace.entrypoints.schema import verify_core_schema
     from thesistrace.operational_events import emit_operational_event_data
     from thesistrace.publication import PublicationMaintenance, publication_request_config
+    from thesistrace.research_run.lists import expire_one_list_snapshot
 
     stopped = Event()
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())
@@ -47,7 +48,8 @@ def main() -> None:
         database.open()
         verify_core_schema(database)
         maintenance = PublicationMaintenance(
-            database, s3, bucket=os.environ["THESISTRACE_S3_BUCKET"]
+            database, s3, bucket=os.environ["THESISTRACE_S3_BUCKET"],
+            expire_related=expire_one_list_snapshot,
         )
         while not stopped.is_set():
             result = maintenance.run_once()

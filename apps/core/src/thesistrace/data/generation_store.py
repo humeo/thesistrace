@@ -21,11 +21,13 @@ from thesistrace.data.daily_basic_evidence import (
     DailyBasicCheckpoint,
     daily_basic_evidence_path,
 )
+from thesistrace.data.exchange_calendar import previous_exchange_session
 from thesistrace.data.fields import field_definitions
 from thesistrace.data.financial_disclosures import DISCOVERY_COVERAGE_KINDS
 from thesistrace.data.generation_family import (
     CORE_MARKET_FAMILY_SPECS,
     DAILY_BASIC_FAMILY_SPEC,
+    FIRST_TRADE_FAMILY_SPEC,
     INDUSTRY_FAMILY_SPEC,
     NON_FINANCIAL_FAMILY_SPECS,
     FamilyManifestError,
@@ -61,6 +63,7 @@ from thesistrace.data.generation_validation import (
     UNIVERSE_NAMES,
     GenerationValidationError,
     validate_canonical_generation,
+    validate_first_trades,
 )
 from thesistrace.data.history_projection import HistoryProjectionCache
 from thesistrace.data.industry_source import validate_industry_membership_codes
@@ -105,6 +108,10 @@ _COLUMNAR_RECORD_BATCH_ROWS = 65_536
 
 class GenerationStoreError(RuntimeError):
     pass
+
+
+class SettlementBasisUnavailable(GenerationStoreError):
+    """The two frozen datasets cannot establish a common price unit for a holding."""
 
 
 @dataclass(frozen=True)
@@ -197,7 +204,8 @@ class MountedGenerationStore:
                 calendar,
             )
             for spec in MARKET_CANDIDATE_TABLE_SPECS
-            if spec.name not in {"industry_membership", "daily_basic", "daily_basic_sessions"}
+            if spec.name
+            not in {"industry_membership", "daily_basic", "daily_basic_sessions", "first_trades"}
             or spec.name in normalized
         }
         family_references = [
@@ -254,7 +262,7 @@ class MountedGenerationStore:
             "field_catalog",
         }
         if not required_static <= set(static) or set(static) - required_static - {
-            "industry_membership", "daily_basic_sessions",
+            "industry_membership", "daily_basic_sessions", "first_trades",
         }:
             raise GenerationStoreError("Streaming Bootstrap static table set is incompatible")
         calendar_value = static["research_calendar"]
@@ -267,6 +275,8 @@ class MountedGenerationStore:
         ):
             raise GenerationStoreError("Streaming Bootstrap Research Calendar is invalid")
 
+        _validate_first_trade_table(static, calendar)
+
         session_specs = tuple(
             spec
             for spec in MARKET_CANDIDATE_TABLE_SPECS
@@ -278,9 +288,12 @@ class MountedGenerationStore:
         for spec in MARKET_CANDIDATE_TABLE_SPECS:
             if spec in session_specs:
                 continue
-            if spec.name in {"industry_membership", "daily_basic", "daily_basic_sessions"} and (
-                spec.name not in static
-            ):
+            if spec.name in {
+                "industry_membership",
+                "daily_basic",
+                "daily_basic_sessions",
+                "first_trades",
+            } and (spec.name not in static):
                 continue
             table_references[spec.name] = self._materialize_table(
                 spec,
@@ -622,7 +635,7 @@ class MountedGenerationStore:
         }
         actual = set(table_references)
         if not required <= actual or actual - required - {
-            "industry_membership", "daily_basic", "daily_basic_sessions",
+            "industry_membership", "daily_basic", "daily_basic_sessions", "first_trades",
         } or (("daily_basic" in actual) != ("daily_basic_sessions" in actual)):
             raise GenerationStoreError("Dataset Family table set is incomplete")
         calendar_spec = _MARKET_CANDIDATE_TABLE_SPEC_BY_NAME["research_calendar"]
@@ -645,6 +658,7 @@ class MountedGenerationStore:
             else:
                 session_manifests[spec.name] = self._read_table_manifest(spec, reference)
 
+        _validate_first_trade_table(static_tables, calendar)
         partition_count = (
             len(calendar) + GENERATION_SESSION_PARTITION_COUNT - 1
         ) // GENERATION_SESSION_PARTITION_COUNT
@@ -765,8 +779,16 @@ class MountedGenerationStore:
             "base_pool": [],
             "liquidity_universes": {name: [] for name in _UNIVERSE_NAMES},
             "field_catalog": fields,
-            **({"daily_basic_sessions": daily_basic_sessions}
-               if "daily_basic_sessions" in session_manifests else {}),
+            **(
+                {"first_trades": static_tables["first_trades"]}
+                if "first_trades" in static_tables
+                else {}
+            ),
+            **(
+                {"daily_basic_sessions": daily_basic_sessions}
+                if "daily_basic_sessions" in session_manifests
+                else {}
+            ),
             **(
                 {"industry_membership": static_tables["industry_membership"]}
                 if "industry_membership" in static_tables
@@ -1288,6 +1310,142 @@ class MountedGenerationStore:
             raise GenerationStoreError("Historical ordinary A-share identity set is empty")
         return identities
 
+    def first_trade(self, manifest_sha256: str, asset: str, session: str) -> str | None:
+        return self.first_trade_times(manifest_sha256, session, {asset}).get(asset)
+
+    def first_trade_times(self, manifest_sha256, session, assets):
+        if not assets:
+            return {}
+        root = self._read_family_generation_root(manifest_sha256)
+        if _family_reference(root, FIRST_TRADE_FAMILY_SPEC.family_id) is None:
+            return {}
+        spec, ref = self._family_table_reference(
+            root, FIRST_TRADE_FAMILY_SPEC.family_id, "first_trades"
+        )
+        rows = self._open_table_instruments(spec, ref, instrument_ids=frozenset(assets),
+                                            columns={"instrument_id", "session", "first_trade_at"})
+        return {r["instrument_id"]: r["first_trade_at"] for r in rows if r["session"] == session}
+
+    def position_closes(self, manifest_sha256, session, instruments):
+        """Value each held asset at the close, carrying only across verified suspensions."""
+        if not instruments:
+            return {}
+        root = self._read_family_generation_root(manifest_sha256)
+        calendar = root["research_sessions"]
+        if session not in calendar:
+            return {}
+        prices = self._family_table_reference(root, "equity.eod_price", "eod_prices")
+        states = self._family_table_reference(root, "equity.trading_state", "trading_states")
+        remaining = set(instruments)
+        marks = {}
+        end = calendar.index(session) + 1
+        start = end - 1
+        while remaining and end:
+            # Most accounts need a single session. Read preceding partitions only for
+            # held assets that still lack a quote after a documented full-day suspension.
+            days = calendar[start:end]
+            quotes = {
+                (str(row["session_date"]), row["instrument_id"]): row["close_adj"]
+                for row in self._open_table_sessions(
+                    *prices, selected_sessions=set(days), instrument_ids=frozenset(remaining),
+                    columns={"session_date", "instrument_id", "close_adj"},
+                )
+            }
+            suspended = None
+            for index in range(end - 1, start - 1, -1):
+                day = calendar[index]
+                for asset in tuple(remaining):
+                    close = quotes.get((day, asset))
+                    if close is not None and close > 0:
+                        marks[asset] = close
+                        remaining.remove(asset)
+                if not remaining:
+                    break
+                if suspended is None:
+                    suspended = {
+                        (row["session"], row["instrument_id"])
+                        for row in self._open_table_sessions(
+                            *states, selected_sessions=set(days),
+                            instrument_ids=frozenset(remaining),
+                            columns={"session", "instrument_id", "state"},
+                        )
+                        if row["state"] == "full_session_suspension"
+                    }
+                remaining = {asset for asset in remaining if (day, asset) in suspended}
+                if not remaining or not _has_previous_exchange_session(calendar, index):
+                    return marks
+            end = start
+            start = (end - 1) - (end - 1) % GENERATION_SESSION_PARTITION_COUNT
+        return marks
+
+    def position_scale_changes(self, previous, current, session, instruments):
+        """Compare holdings on their last mutually verified mark at settlement."""
+        if not instruments or previous == current:
+            return {}
+        roots = [self._read_family_generation_root(ref) for ref in (previous, current)]
+        family = "equity.adjustment_factor"
+        if _family_reference(roots[0], family) == _family_reference(roots[1], family):
+            return {}
+        changes = {}
+        remaining = set(instruments)
+        calendars = [root["research_sessions"] for root in roots]
+        if any(session not in calendar for calendar in calendars):
+            raise SettlementBasisUnavailable(f"Missing settlement session {session}")
+        indices = [calendar.index(session) for calendar in calendars]
+        factors = [
+            self._family_table_reference(root, family, "adjustment_factors") for root in roots
+        ]
+        states = [
+            self._family_table_reference(root, "equity.trading_state", "trading_states")
+            for root in roots
+        ]
+        while remaining:
+            day = calendars[0][indices[0]]
+            scales = []
+            for spec, ref in factors:
+                rows = self._open_table_sessions(
+                    spec,
+                    ref,
+                    selected_sessions={day},
+                    instrument_ids=frozenset(remaining),
+                    columns={"instrument_id", "session_date", "source_adjustment_factor"},
+                )
+                scales.append({r["instrument_id"]: r["source_adjustment_factor"] for r in rows})
+            if scales[0].keys() != scales[1].keys():
+                asset = min(scales[0].keys() ^ scales[1].keys())
+                raise SettlementBasisUnavailable(
+                    f"Missing settlement price basis for {asset} on {day}"
+                )
+            for asset, old in scales[0].items():
+                new = scales[1][asset]
+                if old != new:
+                    changes[asset] = (old, new)
+            remaining.difference_update(scales[0])
+            if not remaining:
+                break
+            for spec, ref in states:
+                rows = self._open_table_sessions(
+                    spec,
+                    ref,
+                    selected_sessions={day},
+                    instrument_ids=frozenset(remaining),
+                    columns={"instrument_id", "session", "state"},
+                )
+                suspended = {
+                    r["instrument_id"] for r in rows if r["state"] == "full_session_suspension"
+                }
+                if missing := remaining - suspended:
+                    raise SettlementBasisUnavailable(
+                        f"Unverified suspension for {min(missing)} on {day}"
+                    )
+            if not all(
+                _has_previous_exchange_session(days, i)
+                for days, i in zip(calendars, indices, strict=True)
+            ):
+                raise SettlementBasisUnavailable(f"No common prior settlement for {min(remaining)}")
+            indices = [index - 1 for index in indices]
+        return changes
+
     def read_market_slice(
         self,
         manifest_sha256: str,
@@ -1297,6 +1455,7 @@ class MountedGenerationStore:
         neutralization: str | None,
         field_bindings: Mapping[str, str],
         require_industry: bool = False,
+        fact_instrument_ids: frozenset[str] = frozenset(),
     ) -> MountedMarketSeries:
         if not sessions or sessions != sorted(set(sessions)):
             raise GenerationStoreError("Market Series sessions are invalid")
@@ -1334,7 +1493,7 @@ class MountedGenerationStore:
             raise GenerationStoreError("Market Series Universe is incomplete")
         instrument_ids = frozenset(
             str(instrument_id) for row in universe_rows for instrument_id in row["instrument_ids"]
-        )
+        ) | fact_instrument_ids
         tables: dict[str, list[dict[str, object]]] = {
             "research_calendar": [{"session": session} for session in sessions],
             "liquidity_universes": universe_rows,
@@ -1366,6 +1525,8 @@ class MountedGenerationStore:
                             "open_raw",
                             "open_adj",
                             "turnover_amount_cny",
+                            "close_raw",
+                            "close_adj",
                             *requested_columns,
                         }
                     rows = self._open_table_sessions(
@@ -1377,7 +1538,7 @@ class MountedGenerationStore:
                     )
                 else:
                     columns = (
-                        {"instrument_id", "board", "listed_to"}
+                        {"instrument_id", "board", "listed_from", "listed_to"}
                         if table_name == "instruments"
                         else {"instrument_id", "active_from", "active_to", "sw2021_l1"}
                     )
@@ -1400,10 +1561,15 @@ class MountedGenerationStore:
                 field_bindings=field_bindings,
                 neutralization=neutralization,
                 require_industry=require_industry,
+                fact_instrument_ids=fact_instrument_ids,
             )
         except MarketSeriesError as error:
             raise GenerationStoreError(str(error)) from error
-        return MountedMarketSeries(generation=descriptor, research_data=research_data)
+        return MountedMarketSeries(generation=descriptor, research_data=replace(
+            research_data, first_trade_loader=lambda day, assets: self.first_trade_times(
+                manifest_sha256, day, assets,
+            ),
+        ))
 
     def read_composite_slice(
         self,
@@ -1613,6 +1779,7 @@ class MountedGenerationStore:
                                 "instrument_id",
                                 "open_raw",
                                 "open_adj",
+                                "close_raw", "close_adj",
                                 "turnover_amount_cny",
                                 *requested_columns,
                             }
@@ -1625,7 +1792,7 @@ class MountedGenerationStore:
                         )
                     else:
                         columns = (
-                            {"instrument_id", "board", "listed_to"}
+                            {"instrument_id", "board", "listed_from", "listed_to"}
                             if table_name == "instruments"
                             else {"instrument_id", "active_from", "active_to", "sw2021_l1"}
                         )
@@ -1688,6 +1855,9 @@ class MountedGenerationStore:
                 **market_field_column_bindings(market_bindings),
                 **{field_id: field_id for family in bindings.values() for field_id in family},
             },
+            first_trade_loader=lambda day, assets: self.first_trade_times(
+                manifest_sha256, day, assets
+            ),
             strategy_common_loader=lambda session, days, require_industry, max_cells: (
                 self.read_strategy_common_history(
                     manifest_sha256,
@@ -1902,6 +2072,36 @@ class MountedGenerationStore:
                     cardinalities.append(int(value[_UNIVERSE_NAMES.index(universe) + 1]))
         return max(cardinalities, default=0)
 
+    def _universe_rows(self, manifest, universe, sessions, columns):
+        if not sessions:
+            return []
+        root = self._read_family_generation_root(manifest)
+        spec, reference = self._family_table_reference(
+            root,
+            "equity.liquidity_universe",
+            "liquidity_universes",
+        )
+        table = self._open_table_sessions_columnar(
+            spec,
+            reference,
+            selected_sessions=sessions,
+            columns={"session", "universe", "status", *columns},
+        )
+        return table.filter(pc.equal(table["universe"], universe)).to_pylist()
+
+    def available_universe_sessions(self, manifest, universe, sessions):
+        return {
+            row["session"]
+            for row in self._universe_rows(manifest, universe, sessions, ())
+            if row["status"] == "available"
+        }
+
+    def asset_in_universe(self, manifest, universe, asset, sessions):
+        rows = self._universe_rows(manifest, universe, sessions, ("instrument_ids",))
+        return {row["session"] for row in rows} == sessions and all(
+            row["status"] == "available" and asset in row["instrument_ids"] for row in rows
+        )
+
     def universe_member_union_cardinalities(
         self,
         manifest_sha256: str,
@@ -2062,6 +2262,7 @@ class MountedGenerationStore:
         owned_specs = (
             *CORE_MARKET_FAMILY_SPECS,
             *((DAILY_BASIC_FAMILY_SPEC,) if "daily_basic" in normalized else ()),
+            *((FIRST_TRADE_FAMILY_SPEC,) if "first_trades" in normalized else ()),
         )
         owned_families = {spec.family_id for spec in owned_specs}
         retained_catalog = {
@@ -2073,6 +2274,21 @@ class MountedGenerationStore:
         normalized = {**normalized, "field_catalog": [
             row for _field_id, row in sorted({**retained_catalog, **refreshed_catalog}.items())
         ]}
+
+        if "first_trades" in normalized:
+            prior = []
+            if _family_reference(predecessor_root, FIRST_TRADE_FAMILY_SPEC.family_id):
+                spec, ref = self._family_table_reference(
+                    predecessor_root, FIRST_TRADE_FAMILY_SPEC.family_id, "first_trades"
+                )
+                prior = self._open_table(spec, ref, predecessor_calendar)
+            normalized = {**normalized, "first_trades": [
+                *(row for row in prior if row["session"] < replace_from_session),
+                *(row for row in normalized["first_trades"]
+                  if row["session"] >= replace_from_session),
+            ]}
+            _validate_first_trade_table(normalized, new_calendar)
+
 
         table_references: dict[str, dict[str, object]] = {}
         for family_spec in owned_specs:
@@ -3345,6 +3561,12 @@ class MountedGenerationStore:
         return self._root / "industry" / "raw" / "sha256" / sha256[:2] / f"{sha256}.json"
 
 
+def _has_previous_exchange_session(sessions: Sequence[str], index: int) -> bool:
+    return index > 0 and date.fromisoformat(sessions[index - 1]) == previous_exchange_session(
+        date.fromisoformat(sessions[index])
+    )
+
+
 def _inventory_sha256(root: Path, directory: str, suffix: str) -> tuple[str, ...]:
     base = root / directory / "sha256"
     try:
@@ -3386,6 +3608,8 @@ def _non_financial_specs_for_canonical(
     family_ids = {spec.family_id for spec in CORE_MARKET_FAMILY_SPECS}
     if "industry_membership" in canonical:
         family_ids.add(INDUSTRY_FAMILY_SPEC.family_id)
+    if "first_trades" in canonical:
+        family_ids.add(FIRST_TRADE_FAMILY_SPEC.family_id)
     if "daily_basic_sessions" in canonical:
         family_ids.add(DAILY_BASIC_FAMILY_SPEC.family_id)
     return ordered_non_financial_specs(frozenset(family_ids))
@@ -3841,16 +4065,19 @@ def _normalize_canonical(canonical: Mapping[str, object]) -> dict[str, object]:
         "liquidity_universes",
         "field_catalog",
     }
-    optional = {"industry_membership", "daily_basic", "daily_basic_sessions"}
+    optional = {"industry_membership", "daily_basic", "daily_basic_sessions", "first_trades"}
     if not required <= set(canonical) or set(canonical) - required - optional:
         raise GenerationStoreError("Canonical Generation table set is incompatible")
     if ("daily_basic" in canonical) != ("daily_basic_sessions" in canonical):
         raise GenerationStoreError("Canonical Generation table set is incompatible")
     normalized_rows: dict[str, list[dict[str, object]]] = {}
     for spec in _TABLE_SPECS:
-        if spec.name in {"industry_membership", "daily_basic", "daily_basic_sessions"} and (
-            spec.name not in canonical
-        ):
+        if spec.name in {
+            "industry_membership",
+            "daily_basic",
+            "daily_basic_sessions",
+            "first_trades",
+        } and (spec.name not in canonical):
             continue
         try:
             normalized_rows[spec.name] = canonicalize_parquet_rows(
@@ -4072,7 +4299,7 @@ def _validate_refresh_tables(
     required = {
         table_name for family in CORE_MARKET_FAMILY_SPECS for table_name in family.table_names
     } - {"eod_prices", "adjustment_factors"} | {"prices"}
-    if set(candidate_tables) not in (
+    if set(candidate_tables) - {"first_trades"} not in (
         required,
         {*required, "industry_membership"},
         {*required, "daily_basic", "daily_basic_sessions"},
@@ -4223,6 +4450,7 @@ def _canonical_from_rows(tables: Mapping[str, list[dict[str, object]]]) -> dict[
         "base_pool": tables["base_pool"],
         "liquidity_universes": universes,
         "field_catalog": tables["field_catalog"],
+        **({"first_trades": tables["first_trades"]} if "first_trades" in tables else {}),
         **({
             "daily_basic": [{name: value if name in {"session", "instrument_id"} or value is None
                              else _daily_basic_decimal_text(value) for name, value in row.items()}
@@ -4382,6 +4610,14 @@ def _require_sha256(value: object) -> None:
         or any(character not in "0123456789abcdef" for character in value)
     ):
         raise GenerationStoreError("Generation identity is incompatible")
+
+
+def _validate_first_trade_table(tables, calendar):
+    try:
+        validate_first_trades(tables.get("first_trades", ()), calendar,
+                              (row["instrument_id"] for row in tables["instruments"]))
+    except GenerationValidationError as error:
+        raise GenerationStoreError(str(error)) from error
 
 
 def _validate_generation(canonical: Mapping[str, object]) -> None:

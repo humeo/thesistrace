@@ -8,13 +8,10 @@ import {
   latestUnresolvedTransportFailure,
   requiredTool,
   boundedWindowStart,
-  preferredEnum,
-  boundedConstraintDefault,
   effectRequestId,
   readRetryAfter,
-  factorSurfaceMetrics,
-  strategySurfaceMetrics,
   isRecord,
+  catalogHasInputs,
   type JsonRecord,
   type ScriptedResearchDecision,
   type ToolObservation,
@@ -38,8 +35,7 @@ export const SCRIPTED_ADMISSION_REPAIR_IDEA_PROMPT =
   "Evaluate a low-volatility Alpha and correct one structured admission issue if needed.";
 export const SCRIPTED_SUBMIT_ONLY_IDEA_PROMPT =
   "Submit a low-volatility Factor Evaluation and return as soon as ThesisTrace accepts it.";
-export const SCRIPTED_AMBIGUOUS_IDEA_PROMPT =
-  "Research it for me.";
+export const SCRIPTED_AMBIGUOUS_IDEA_PROMPT = "Research it for me.";
 export const SCRIPTED_RETRY_INTERRUPTED_PROMPT =
   "Retry the interrupted Research Tool call with the same request.";
 export const SCRIPTED_RESUME_RESEARCH_PROMPT =
@@ -72,9 +68,10 @@ export function scriptedResearchDecision(
   const resumeResearch = latestUser.text === SCRIPTED_RESUME_RESEARCH_PROMPT;
   if (latestMode === null && !retryInterrupted && !resumeResearch) return null;
 
-  const originalIdea = retryInterrupted || resumeResearch
-    ? latestRecognizedIdea(options, latestUser.index)
-    : { index: latestUser.index, mode: latestMode };
+  const originalIdea =
+    retryInterrupted || resumeResearch
+      ? latestRecognizedIdea(options, latestUser.index)
+      : { index: latestUser.index, mode: latestMode };
   if (originalIdea === null || originalIdea.mode === null) {
     return {
       kind: "text",
@@ -91,286 +88,247 @@ export function scriptedResearchDecision(
   }
 
   const latest = observations.at(-1);
+  const rejectedAdmission =
+    originalIdea.mode === "admission-repair"
+      ? observations.find(
+          (item) =>
+            item.name === "run_experiment" &&
+            item.output.code === "INVALID_PLAN" &&
+            Array.isArray(item.output.issues) &&
+            item.output.issues.some(
+              (issue) =>
+                isRecord(issue) &&
+                issue.code === "WARMUP_UNAVAILABLE" &&
+                issue.path === "/run/period/decision_from",
+            ),
+        )
+      : undefined;
   if (latest?.output.code === "TEMPORARILY_UNAVAILABLE") {
+    if (
+      observations.filter((o) => o.name === latest.name && o.output.code === latest.output.code).length >= 3
+    )
+      return permanentToolFailure(latest.output);
     const retryAfter = readRetryAfter(latest.output);
     return retryAfter === undefined
       ? permanentToolFailure(latest.output)
       : requiredTool(options, latest.name, latest.input, retryAfter);
   }
-  if (
-    latest !== undefined
-    && typeof latest.output.code === "string"
-    && latest.output.code !== "MCP_TRANSIENT"
-  ) {
+  if (latest !== undefined && latest !== rejectedAdmission && typeof latest.output.code === "string") {
     return permanentToolFailure(latest.output);
   }
 
-  const context = latestSuccessfulOutput(observations, "get_research_context");
-  if (context === undefined) {
-    return requiredTool(options, "get_research_context", {});
-  }
-  const catalog = latestSuccessfulOutput(observations, "get_alpha_catalog");
-  if (catalog === undefined) {
-    return requiredTool(options, "get_alpha_catalog", {
-      identifiers: [...CATALOG_IDENTIFIERS],
-    });
-  }
-  if (!catalogSupportsFormula(catalog)) {
-    return {
-      kind: "text",
-      text: "The current Alpha Catalog does not expose every field and operator needed for this low-volatility idea, so I did not submit Research.",
-    };
-  }
-
-  const diagnostics = observations.filter(
-    (observation) => observation.name === "diagnose_alpha_formula",
-  );
-  const lastDiagnostics = diagnostics.at(-1);
-  if (lastDiagnostics === undefined) {
-    return requiredTool(options, "diagnose_alpha_formula", {
-      source: originalIdea.mode === "formula-repair"
-        ? INVALID_LOW_VOLATILITY_FORMULA
-        : LOW_VOLATILITY_FORMULA,
-    });
-  }
-  if (lastDiagnostics.output.valid !== true) {
-    if (lastDiagnostics.input.source === LOW_VOLATILITY_FORMULA) {
-      return {
-        kind: "text",
-        text: "The Alpha Formula remains invalid after one bounded repair, so I did not submit Research.",
-      };
-    }
-    return requiredTool(options, "diagnose_alpha_formula", {
-      source: LOW_VOLATILITY_FORMULA,
-    });
-  }
-
+  const folders = latestSuccessfulOutput(observations, "list_research_folders");
+  if (!folders) return requiredTool(options, "list_research_folders", {});
+  const catalog = latestSuccessfulOutput(observations, "lookup_catalog");
+  if (!catalog) return requiredTool(options, "lookup_catalog", { ids: [...CATALOG_IDENTIFIERS] });
+  const folder =
+    Array.isArray(folders.items) && folders.items.find((row) => isRecord(row) && row.kind === "default");
+  const inputs = catalogResearchInputs(catalog);
   if (
-    hasFunctionTool(options, A2UI_TOOL_NAME)
-    && !hasA2UIStage(observations, "proposal")
+    !isRecord(folder) ||
+    typeof folder.folder_id !== "string" ||
+    !inputs ||
+    !catalogHasInputs(catalog, CATALOG_IDENTIFIERS)
   ) {
-    const proposal = researchCommand({
-      context,
-      mode: originalIdea.mode,
-      repairCalculationWarmup: false,
-      requestId: "agent_a2ui_preview",
-    });
-    if (proposal !== null) {
-      return renderResearchSurface(options, "proposal", {
-        explanation: "This Chat-owned proposal turns the low-volatility hypothesis into a bounded, diagnosable Alpha before any ResearchRun exists.",
-        formula: proposal.formula,
-        hypothesis: proposal.hypothesis,
-        period: `${proposal.start_date} to ${proposal.end_date}`,
-        researchType: proposal.research_kind === "strategy_backtest"
-          ? "Strategy Backtest"
-          : "Factor Evaluation",
-        strategy: proposal.research_kind === "strategy_backtest"
-          ? [
-              { label: "Holdings", value: String(proposal.holdings_count) },
-              { label: "Selection", value: `Every ${String(proposal.selection_every_sessions)} sessions` },
-              { label: "Neutralization", value: String(proposal.neutralization) },
-            ]
-          : [{ label: "Neutralization", value: String(proposal.neutralization) }],
-        title: proposal.research_kind === "strategy_backtest"
-          ? "Low-volatility strategy"
-          : "Low-volatility factor",
-        universe: String(proposal.universe),
-      });
-    }
+    return { kind: "text", text: "The selected data and folder do not support this research." };
   }
 
-  const submissions = observations.filter(
-    (observation) => observation.name === "submit_research_run",
-  );
-  const accepted = [...submissions].reverse().find(
-    (observation) => observation.output.outcome === "accepted",
-  );
-  if (accepted === undefined) {
-    const rejections = submissions.filter(
-      (observation) => observation.output.outcome === "rejected",
-    );
-    if (rejections.length > 1) {
-      return {
-        kind: "text",
-        text: admissionStillRejectedText(rejections.at(-1)?.output),
-      };
-    }
-    const latestRejection = rejections.at(-1)?.output;
-    const repairCalculationWarmup = latestRejection === undefined
-      ? false
-      : isCalculationWarmupRejection(latestRejection);
-    if (latestRejection !== undefined && !repairCalculationWarmup) {
-      return {
-        kind: "text",
-        text: admissionCannotBeCorrectedText(latestRejection),
-      };
-    }
-    const requestId = effectRequestId(options, "research", rejections.length + 1);
-    if (requestId === null) {
-      return {
-        kind: "text",
-        text: "This Agent Run has no validated Run identity, so I stopped before creating an effect request.",
-      };
-    }
-    const command = researchCommand({
-      context,
-      mode: originalIdea.mode,
-      repairCalculationWarmup,
-      requestId,
+  const previews = observations.filter((item) => item.name === "validate_plan");
+  const prior = previews
+    .filter((item) => !rejectedAdmission || item.promptIndex > rejectedAdmission.promptIndex)
+    .at(-1);
+  const mode = originalIdea.mode;
+  const formula =
+    mode === "formula-repair" && !prior ? INVALID_LOW_VOLATILITY_FORMULA : LOW_VOLATILITY_FORMULA;
+  const experiment = scriptedExperiment(inputs, folder.folder_id, formula, mode === "strategy", {
+    start:
+      mode === "admission-repair"
+        ? rejectedAdmission || (prior && prior.output.valid === false)
+          ? inputs.end
+          : inputs.start
+        : inputs.boundedStart,
+    end: inputs.end,
+  });
+  if (!prior || prior.output.valid !== true) {
+    if (previews.length >= 2) return { kind: "text", text: "The research plan still has validation issues." };
+    return requiredTool(options, "validate_plan", {
+      plan: experiment.plan,
+      context: { mode: "historical", run: experiment.run },
     });
-    if (command === null) {
-      return {
-        kind: "text",
-        text: repairCalculationWarmup
-          ? "Research admission requires Calculation Warm-up, but the current market coverage cannot produce a different Research start with preceding sessions. I stopped without resubmitting or claiming that a ResearchRun exists."
-          : "The current Research Context does not provide a usable default Folder and market coverage, so I need you to clarify the intended research scope.",
-      };
-    }
-    return requiredTool(options, "submit_research_run", command);
   }
-
-  const runId = accepted.output.run_id;
-  if (typeof runId !== "string" || !RESEARCH_RUN_ID_PATTERN.test(runId)) {
-    return {
-      kind: "text",
-      text: "Research admission returned no safe ResearchRun identifier, so I cannot claim that a run exists.",
-    };
-  }
+  // The request uses the exact plan and run for which the preview hash was returned.
   if (
-    hasFunctionTool(options, A2UI_TOOL_NAME)
-    && !hasA2UIStage(observations, "status")
+    typeof prior.output.compile_hash !== "string" ||
+    !isRecord(prior.input.plan) ||
+    !isRecord(prior.input.context) ||
+    !isRecord(prior.input.context.run)
   ) {
-    return renderResearchSurface(options, "status", {
-      formula: accepted.input.formula,
-      phase: "Accepted by ThesisTrace Core; the Research Worker now owns execution.",
-      runId,
-      status: accepted.output.status,
+    return invalidResearchSurface();
+  }
+  if (hasFunctionTool(options, A2UI_TOOL_NAME) && !hasA2UIStage(observations, "proposal")) {
+    const period = prior.input.context.run.period;
+    if (!isRecord(period)) return invalidResearchSurface();
+    return renderResearchSurface(options, "proposal", {
+      title: "Low-volatility research",
+      explanation: "Validate the signal on the selected published data.",
+      formula,
+      hypothesis: LOW_VOLATILITY_HYPOTHESIS,
+      period: `${period.decision_from} to ${period.decision_to}`,
+      researchType: mode === "strategy" ? "Strategy Backtest" : "Factor Evaluation",
+      universe: "top1000",
+      strategy:
+        mode === "strategy"
+          ? [{ label: "Holdings", value: "10" }]
+          : [{ label: "Forward return", value: "5 trading sessions" }],
     });
   }
-  if (originalIdea.mode === "submit-only" && !resumeResearch) {
-    const status = typeof accepted.output.status === "string"
-      ? accepted.output.status
-      : "accepted";
-    return {
-      kind: "text",
-      text: `ResearchRun [\`${runId}\`](/research-runs/${runId}) is **${status}**. This Agent Run is ending now; the Core Worker continues independently.`,
-    };
+  const accepted = latestSuccessfulOutput(observations, "run_experiment");
+  if (!accepted) {
+    const requestId = effectRequestId(options, "research", previews.length);
+    if (!requestId) return { kind: "text", text: "The current request has no stable run identity." };
+    return requiredTool(options, "run_experiment", {
+      ...experiment,
+      plan: prior.input.plan,
+      run: prior.input.context.run,
+      request_id: requestId,
+      expected_compile_hash: prior.output.compile_hash,
+    });
+  }
+  const id = accepted.experiment_id;
+  if (typeof id !== "string" || !RESEARCH_RUN_ID_PATTERN.test(id)) return invalidResearchSurface();
+  if (hasFunctionTool(options, A2UI_TOOL_NAME) && !hasA2UIStage(observations, "status")) {
+    return renderResearchSurface(options, "status", { runId: id });
+  }
+  if (mode === "submit-only" && !resumeResearch) {
+    return { kind: "text", text: `ResearchRun [\`${id}\`](/research-runs/${id}) is **${accepted.state}**.` };
   }
   const polls = observations.filter(
-    (observation) => observation.name === "get_research_run"
-      && observation.input.run_id === runId,
+    (item) => item.name === "get_experiment" && item.input.id === id && item.promptIndex > latestUser.index,
   );
-  const currentTurnPolls = polls.filter(
-    (observation) => observation.promptIndex > latestUser.index,
-  );
-  const lastPoll = polls.at(-1);
-  if (lastPoll === undefined || currentTurnPolls.length === 0) {
-    return requiredTool(
-      options,
-      "get_research_run",
-      { run_id: runId },
-      readRetryAfter(accepted.output),
-    );
-  }
-
-  const status = lastPoll.output.status;
-  if (status === "queued" || status === "running" || status === "cancelling") {
-    if (
-      status === "running"
-      && hasFunctionTool(options, A2UI_TOOL_NAME)
-      && !hasA2UIStage(observations, "progress")
-    ) {
-      const authoritativeInput = isRecord(lastPoll.output.input) ? lastPoll.output.input : null;
-      const progress = isRecord(lastPoll.output.progress) ? lastPoll.output.progress : null;
-      if (lastPoll.output.id !== runId) return invalidResearchSurface();
-      return renderResearchSurface(options, "progress", {
-        formula: authoritativeInput?.formula,
-        phase: progress?.phase,
-        runId: lastPoll.output.id,
-        status,
-      });
-    }
-    const retryAfter = readRetryAfter(lastPoll.output);
-    if (retryAfter !== undefined && currentTurnPolls.length < MAX_SCRIPTED_POLLS) {
-      return requiredTool(options, "get_research_run", { run_id: runId }, retryAfter);
-    }
-    return {
-      kind: "text",
-      text: activeResearchText(lastPoll.output, runId),
-    };
-  }
-  if (status === "failed" || status === "cancelled") {
-    return {
-      kind: "text",
-      text: terminalFailureText(status, runId),
-    };
-  }
-  if (status !== "succeeded") {
-    return {
-      kind: "text",
-      text: `ResearchRun [\`${runId}\`](/research-runs/${runId}) returned a lifecycle status I could not interpret. I stopped without claiming success or failure and did not request a Result.`,
-    };
-  }
-
-  const resultSection = originalIdea.mode === "strategy"
-    ? "strategy_summary"
-    : "factor";
-  if (!availableSections(lastPoll.output).includes(resultSection)) {
-    return {
-      kind: "text",
-      text: `ResearchRun [\`${runId}\`](/research-runs/${runId}) succeeded, but it did not advertise the expected ${resultSection} Result section.`,
-    };
-  }
-  const result = [...observations].reverse().find(
-    (observation) => observation.name === "get_research_run_result"
-      && observation.input.run_id === runId
-      && observation.input.section === resultSection,
-  );
-  if (result === undefined) {
-    return requiredTool(options, "get_research_run_result", {
-      run_id: runId,
-      section: resultSection,
-    });
-  }
-
-  const submittedInput = isRecord(lastPoll.output.input)
-    ? lastPoll.output.input
-    : null;
-  if (submittedInput === null) {
-    return {
-      kind: "text",
-      text: "The succeeded ResearchRun did not return its authoritative immutable input, so I cannot construct a Result artifact.",
-    };
-  }
-  const artifact = researchResultMarkdown({
-    input: submittedInput,
-    mode: originalIdea.mode,
-    result: result.output,
-    runId,
-  });
-  const surfaceMetrics = originalIdea.mode === "strategy"
-    ? strategySurfaceMetrics(result.output)
-    : factorSurfaceMetrics(result.output);
+  const detail = polls.at(-1)?.output;
+  if (detail && detail.experiment_id !== id) return invalidResearchSurface();
   if (
-    artifact !== null
-    && surfaceMetrics !== null
-    && hasFunctionTool(options, A2UI_TOOL_NAME)
-    && !hasA2UIStage(observations, "result")
+    detail?.state === "running" &&
+    hasFunctionTool(options, A2UI_TOOL_NAME) &&
+    !hasA2UIStage(observations, "progress")
   ) {
-    return renderResearchSurface(options, "result", {
-      formula: submittedInput.formula,
-      metrics: surfaceMetrics,
-      researchType: originalIdea.mode === "strategy"
-        ? "Strategy Backtest"
-        : "Factor Evaluation",
-      resultSection,
-      runId,
-      status: "succeeded",
-    });
+    return renderResearchSurface(options, "progress", { runId: id });
   }
+  if (!detail || ["queued", "running", "cancelling"].includes(String(detail.state))) {
+    return polls.length < MAX_SCRIPTED_POLLS
+      ? requiredTool(options, "get_experiment", { id }, readRetryAfter(detail ?? accepted))
+      : { kind: "text", text: `Experiment ${id} is ${detail?.state}.` };
+  }
+  if (!["succeeded", "failed", "cancelled"].includes(String(detail.state))) return invalidResearchSurface();
+  if (detail.state !== "succeeded") {
+    return { kind: "text", text: `Experiment ${id} is ${detail.state}.` };
+  }
+  if (typeof detail.result_ref !== "string") return invalidResearchSurface();
+  const table = mode === "strategy" ? "portfolio_summary" : "factor_summary";
+  const summary = observations.find(
+    (item) =>
+      item.name === "read_result" &&
+      item.input.result_ref === detail.result_ref &&
+      item.input.table === table,
+  );
+  if (!summary) return requiredTool(options, "read_result", { result_ref: detail.result_ref, table });
+  if (
+    summary.output.result_ref !== detail.result_ref ||
+    summary.output.table !== table ||
+    !Array.isArray(summary.output.rows) ||
+    !summary.output.rows.every(
+      (row) =>
+        isRecord(row) &&
+        isRecord(row.values) &&
+        typeof row.values.metric_id === "string" &&
+        (typeof row.values.value === "number" ||
+          (row.values.value === null && typeof row.values.reason === "string")),
+    )
+  )
+    return invalidResearchSurface();
+  if (hasFunctionTool(options, A2UI_TOOL_NAME) && !hasA2UIStage(observations, "result")) {
+    return renderResearchSurface(options, "result", { runId: id });
+  }
+  const metrics = summary.output.rows
+    .filter(isRecord)
+    .map((row) => row.values)
+    .filter(isRecord)
+    .map((row) => `${row.metric_id}: ${row.value ?? row.reason ?? "unavailable"}`);
   return {
     kind: "text",
-    text: artifact ?? "The authoritative Research Result is incomplete, so I cannot construct a Result artifact without inventing fields.",
+    text: `ResearchRun [\`${id}\`](/research-runs/${id}) succeeded. ${metrics.join(", ")}`,
+  };
+}
+
+export function catalogResearchInputs(catalog: JsonRecord) {
+  const price =
+    Array.isArray(catalog.items) && catalog.items.find((item) => isRecord(item) && item.id === "close");
+  if (!isRecord(price) || !isRecord(price.detail) || !isRecord(price.detail.coverage)) return null;
+  const { available_from: start, published_through: end } = price.detail.coverage;
+  if (
+    typeof start !== "string" ||
+    typeof end !== "string" ||
+    typeof catalog.catalog_ref !== "string" ||
+    typeof catalog.data_ref !== "string"
+  )
+    return null;
+  const boundedStart = boundedWindowStart(start, end);
+  return boundedStart
+    ? { start, end, boundedStart, catalog: catalog.catalog_ref, data: catalog.data_ref }
+    : null;
+}
+
+export function scriptedExperiment(
+  inputs: NonNullable<ReturnType<typeof catalogResearchInputs>>,
+  folder: string,
+  expression: string,
+  strategy: boolean,
+  dates: { start: string; end: string },
+) {
+  const signal = {
+    expression,
+    universe_ref: "top1000",
+    decision_at: "after_close",
+    direction: "higher_is_better",
+    missing: "exclude_and_count",
+    neutralization: "none",
+  };
+  const task = strategy
+    ? {
+        kind: "strategy_backtest",
+        strategy: {
+          schedule: { at: "after_close", every_sessions: 5, anchor: "first_decision" },
+          policy: {
+            kind: "top_k_equal_weight",
+            score: signal,
+            k: 10,
+            tie_break: "asset_id",
+            fee_budget: "within_target",
+          },
+          execution: {
+            at: "next_open",
+            market_rules_ref: "cn_a_daily_lots_v1",
+            cost_model_ref: "cn_a_standard_costs_v1",
+            unfilled: "cancel_remainder",
+          },
+        },
+      }
+    : {
+        kind: "factor_evaluation",
+        signal,
+        label: { price: "adjusted_open", entry_offset_sessions: 1, holding_sessions: [5] },
+        metrics: ["mean_daily_rank_ic"],
+      };
+  return {
+    name: "Low-volatility research",
+    folder_id: folder,
+    hypothesis: LOW_VOLATILITY_HYPOTHESIS,
+    plan: { language_version: 1, catalog_ref: inputs.catalog, task },
+    run: {
+      data_ref: inputs.data,
+      period: { decision_from: dates.start, decision_to: dates.end },
+      ...(strategy ? { initial_state: { kind: "cash", currency: "CNY", amount: "100000.00" } } : {}),
+    },
   };
 }
 
@@ -379,13 +337,16 @@ function renderResearchSurface(
   stage: A2UIStage,
   payload: JsonRecord,
 ): ScriptedResearchDecision {
-  const input = stage === "proposal"
-    ? proposalSurface(payload)
-    : stage === "result"
-      ? resultSurface(payload)
-      : statusSurface(stage, payload);
+  const input =
+    stage === "proposal"
+      ? proposalSurface(payload)
+      : stage === "result"
+        ? resultSurface(payload)
+        : statusSurface(stage, payload);
   if (input === null) return invalidResearchSurface();
-  const projected = projectResearchA2UIContent(createResearchA2UIView(input as ResearchA2UIViewInput, "scripted-preview"));
+  const projected = projectResearchA2UIContent(
+    createResearchA2UIView(input as ResearchA2UIViewInput, "scripted-preview"),
+  );
   return projected.valid && projected.kind === "ready"
     ? requiredTool(options, A2UI_TOOL_NAME, input)
     : invalidResearchSurface();
@@ -398,26 +359,41 @@ function invalidResearchSurface(): ScriptedResearchDecision {
   };
 }
 
-function hasA2UIStage(
-  observations: readonly ToolObservation[],
-  stage: A2UIStage,
-): boolean {
-  if (stage === "proposal") return observations.some(item => item.name === A2UI_TOOL_NAME && item.input.view === "alpha_proposal");
-  const anchor = stage === "progress"
-    ? observations.find(item => item.name === "get_research_run" && item.output.status === "running")?.promptIndex
-    : stage === "result"
-      ? observations.filter(item => item.name === "get_research_run_result").at(-1)?.promptIndex
-      : observations.find(item => item.name === "submit_research_run" && item.output.outcome === "accepted")?.promptIndex;
-  return anchor !== undefined && observations.some(item => item.name === A2UI_TOOL_NAME
-    && item.input.view === "research_runs" && item.promptIndex > anchor);
+function hasA2UIStage(observations: readonly ToolObservation[], stage: A2UIStage): boolean {
+  if (stage === "proposal")
+    return observations.some((item) => item.name === A2UI_TOOL_NAME && item.input.view === "alpha_proposal");
+  const anchor =
+    stage === "progress"
+      ? observations.find((item) => item.name === "get_experiment" && item.output.state === "running")
+          ?.promptIndex
+      : stage === "result"
+        ? observations.filter((item) => item.name === "read_result").at(-1)?.promptIndex
+        : observations.find(
+            (item) => item.name === "run_experiment" && typeof item.output.experiment_id === "string",
+          )?.promptIndex;
+  return (
+    anchor !== undefined &&
+    observations.some(
+      (item) =>
+        item.name === A2UI_TOOL_NAME && item.input.view === "research_runs" && item.promptIndex > anchor,
+    )
+  );
 }
 
 function proposalSurface(payload: JsonRecord): JsonRecord {
-  return { view: "alpha_proposal", proposal: {
-    explanation: payload.explanation, formula: payload.formula, hypothesis: payload.hypothesis,
-    period: payload.period, researchType: payload.researchType, strategy: payload.strategy,
-    title: payload.title, universe: payload.universe,
-  } };
+  return {
+    view: "alpha_proposal",
+    proposal: {
+      explanation: payload.explanation,
+      formula: payload.formula,
+      hypothesis: payload.hypothesis,
+      period: payload.period,
+      researchType: payload.researchType,
+      ...(payload.strategy ? { strategy: payload.strategy } : {}),
+      title: payload.title,
+      universe: payload.universe,
+    },
+  };
 }
 function statusSurface(_stage: "progress" | "status", payload: JsonRecord): JsonRecord | null {
   return typeof payload.runId === "string" ? { view: "research_runs", runIds: [payload.runId] } : null;
@@ -430,15 +406,24 @@ function hasFunctionTool(options: LanguageModelV3CallOptions, name: string): boo
   return options.tools?.some((tool) => tool.type === "function" && tool.name === name) === true;
 }
 
-function ideaMode(text: string): "factor" | "strategy" | "formula-repair" | "admission-repair" | "submit-only" | null {
+function ideaMode(
+  text: string,
+): "factor" | "strategy" | "formula-repair" | "admission-repair" | "submit-only" | null {
   switch (text) {
-    case SCRIPTED_FACTOR_IDEA_PROMPT: return "factor";
-    case SCRIPTED_FAILURE_AFTER_ADMISSION_PROMPT: return "factor";
-    case SCRIPTED_STRATEGY_IDEA_PROMPT: return "strategy";
-    case SCRIPTED_FORMULA_REPAIR_IDEA_PROMPT: return "formula-repair";
-    case SCRIPTED_ADMISSION_REPAIR_IDEA_PROMPT: return "admission-repair";
-    case SCRIPTED_SUBMIT_ONLY_IDEA_PROMPT: return "submit-only";
-    default: return null;
+    case SCRIPTED_FACTOR_IDEA_PROMPT:
+      return "factor";
+    case SCRIPTED_FAILURE_AFTER_ADMISSION_PROMPT:
+      return "factor";
+    case SCRIPTED_STRATEGY_IDEA_PROMPT:
+      return "strategy";
+    case SCRIPTED_FORMULA_REPAIR_IDEA_PROMPT:
+      return "formula-repair";
+    case SCRIPTED_ADMISSION_REPAIR_IDEA_PROMPT:
+      return "admission-repair";
+    case SCRIPTED_SUBMIT_ONLY_IDEA_PROMPT:
+      return "submit-only";
+    default:
+      return null;
   }
 }
 
@@ -459,180 +444,10 @@ function latestRecognizedIdea(
   return null;
 }
 
-function researchCommand(options: Readonly<{
-  context: JsonRecord;
-  mode: NonNullable<ReturnType<typeof ideaMode>>;
-  repairCalculationWarmup: boolean;
-  requestId: string;
-}>): JsonRecord | null {
-  const dataOverview = isRecord(options.context.data_overview)
-    ? options.context.data_overview
-    : undefined;
-  const coverage = isRecord(dataOverview?.market_coverage)
-    ? dataOverview.market_coverage
-    : undefined;
-  const folders = isRecord(options.context.folders) && Array.isArray(options.context.folders.items)
-    ? options.context.folders.items.filter(isRecord)
-    : [];
-  const folder = folders.find((candidate) => candidate.is_default === true);
-  if (
-    typeof folder?.id !== "string"
-    || folder.id.length === 0
-    || typeof coverage?.start !== "string"
-    || typeof coverage.end !== "string"
-  ) return null;
-
-  const strategy = options.mode === "strategy";
-  const endDate = coverage.end;
-  const boundedStart = boundedWindowStart(coverage.start, endDate);
-  const universe = preferredEnum(options.context, "universes", "top1000");
-  const neutralization = preferredEnum(options.context, "neutralizations", "none");
-  const holdingsCount = strategy
-    ? boundedConstraintDefault(options.context, "holdings_count", 10)
-    : null;
-  const selectionEverySessions = strategy
-    ? boundedConstraintDefault(options.context, "selection_every_sessions", 5)
-    : null;
-  if (
-    boundedStart === null
-    || universe === null
-    || neutralization === null
-    || (strategy && (holdingsCount === null || selectionEverySessions === null))
-  ) return null;
-  // Core derives Formula warmup from sessions before the Research start. When
-  // the selected start is the Dataset boundary, moving it later makes the
-  // already-published prefix available as warmup; Core remains authoritative
-  // and revalidates the revised command. A one-session coverage cannot change.
-  if (options.repairCalculationWarmup && boundedStart === endDate) return null;
-  // This explicit scripted case exercises Core's real Dataset-boundary rejection.
-  const startDate = options.repairCalculationWarmup ? endDate
-    : options.mode === "admission-repair" ? coverage.start : boundedStart;
-  return {
-    request_id: options.requestId,
-    folder_id: folder.id,
-    name: strategy ? "Low-volatility strategy" : "Low-volatility factor",
-    formula: LOW_VOLATILITY_FORMULA,
-    hypothesis: LOW_VOLATILITY_HYPOTHESIS,
-    start_date: startDate,
-    end_date: endDate,
-    universe,
-    neutralization,
-    research_kind: strategy ? "strategy_backtest" : "factor_evaluation",
-    ...(strategy
-      ? {
-          initial_cash_cny: "100000",
-          holdings_count: holdingsCount,
-          selection_every_sessions: selectionEverySessions,
-        }
-      : {}),
-  };
-}
-
-function catalogSupportsFormula(catalog: JsonRecord): boolean {
-  if (!Array.isArray(catalog.unknown_identifiers)) return false;
-  return catalog.unknown_identifiers.length === 0;
-}
-
-function availableSections(output: JsonRecord): readonly string[] {
-  return Array.isArray(output.available_result_sections)
-    ? output.available_result_sections.filter(
-        (section): section is string => typeof section === "string",
-      )
-    : [];
-}
-
-function admissionStillRejectedText(output: JsonRecord | undefined): string {
-  const issues = Array.isArray(output?.issues) ? output.issues.filter(isRecord) : [];
-  const codes = issues
-    .map((issue) => issue.code)
-    .filter((code): code is string => typeof code === "string")
-    .slice(0, 3);
-  return codes.length === 0
-    ? "Research admission remained rejected after one bounded correction, so no ResearchRun was created."
-    : `Research admission remained rejected after one bounded correction (${codes.join(", ")}), so no ResearchRun was created.`;
-}
-
-function admissionCannotBeCorrectedText(output: JsonRecord): string {
-  const issues = Array.isArray(output.issues) ? output.issues.filter(isRecord) : [];
-  const codes = issues
-    .map((issue) => issue.code)
-    .filter((code): code is string => typeof code === "string")
-    .slice(0, 3);
-  return codes.length === 0
-    ? "Research admission was rejected by a structured issue I could not safely correct, so I stopped without resubmitting or claiming that a ResearchRun exists."
-    : `Research admission was rejected (${codes.join(", ")}). I could not safely derive a corrected command from that issue, so I stopped without resubmitting or claiming that a ResearchRun exists.`;
-}
-
-function isCalculationWarmupRejection(output: JsonRecord): boolean {
-  if (!Array.isArray(output.issues) || output.issues.length !== 1) return false;
-  const issue = output.issues[0];
-  return isRecord(issue)
-    && issue.code === "INSUFFICIENT_CALCULATION_WARMUP"
-    && issue.field === "start_date";
-}
-
 function permanentToolFailure(output: JsonRecord): ScriptedResearchDecision {
   const code = typeof output.code === "string" ? output.code : "UNKNOWN";
   return {
     kind: "text",
     text: `The Research Tool returned ${code}. I stopped this Agent Run without retrying a permanent failure or claiming that Research changed.`,
   };
-}
-
-function activeResearchText(output: JsonRecord, runId: string): string {
-  const status = typeof output.status === "string" ? output.status : "active";
-  return `ResearchRun [\`${runId}\`](/research-runs/${runId}) is **${status}**. I reached the bounded polling limit; the Core Worker continues independently and a later Chat turn can inspect it.`;
-}
-
-function terminalFailureText(status: "failed" | "cancelled", runId: string): string {
-  return `ResearchRun [\`${runId}\`](/research-runs/${runId}) reached **${status}**. No successful Result was advertised, so I did not invent performance metrics.`;
-}
-
-function researchResultMarkdown(options: Readonly<{
-  input: JsonRecord;
-  mode: NonNullable<ReturnType<typeof ideaMode>>;
-  result: JsonRecord;
-  runId: string;
-}>): string | null {
-  const formula = options.input.formula;
-  const hypothesis = options.input.hypothesis;
-  const strategy = options.mode === "strategy";
-  const expectedKind = strategy ? "strategy_backtest" : "factor_evaluation";
-  if (
-    typeof formula !== "string"
-    || formula.length === 0
-    || typeof hypothesis !== "string"
-    || hypothesis.length === 0
-    || options.input.research_kind !== expectedKind
-  ) return null;
-  const metrics = strategy
-    ? strategyMetricLines(options.result)
-    : factorMetricLines(options.result);
-  if (metrics === null) return null;
-  return [
-    "### Research completed",
-    "",
-    `- **Hypothesis:** ${hypothesis}`,
-    `- **Formula:** \`${formula}\``,
-    `- **Research type:** ${strategy ? "Strategy Backtest" : "Factor Evaluation"}`,
-    "- **Status:** Succeeded",
-    ...metrics,
-    `- **Conclusion:** ${strategy
-      ? "The Strategy Result is authoritative; inspect return, drawdown, and cost together before treating the signal as investable."
-      : "The Factor Result is authoritative; compare Rank IC, spread, and coverage rather than relying on the Formula alone."}`,
-    "",
-    `[Open ResearchRun \`${options.runId}\`](/research-runs/${options.runId})`,
-  ].join("\n");
-}
-
-function factorMetricLines(result: JsonRecord): readonly string[] | null {
-  return factorSurfaceMetrics(result)?.map(
-    (metric) => `- **${String(metric.label)}:** ${String(metric.value)}`,
-  ) ?? null;
-}
-
-function strategyMetricLines(result: JsonRecord): readonly string[] | null {
-  return strategySurfaceMetrics(result)?.map(
-    (metric) => `- **${String(metric.label)}:** ${String(metric.value)}`,
-  ) ?? null;
 }

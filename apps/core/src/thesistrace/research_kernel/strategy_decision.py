@@ -14,6 +14,18 @@ class DailyDecision:
     framework: FrameworkEvidence | None = None
 
 
+def execution_phase(strategy):
+    if strategy.get("execution", {}).get("at") == "next_close":
+        return "next_research_session_close"
+    return "next_research_session_open"
+
+
+def target_for_phase(target, strategy):
+    if target is None or "execution" not in strategy:
+        return target
+    return target.model_copy(update={"execution": execution_phase(strategy)})
+
+
 def program_target(output, context, contract_checksum) -> PendingTarget | None:
     if output is None:
         return None

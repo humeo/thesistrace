@@ -57,6 +57,10 @@ class PublicationVerificationError(ValueError):
     pass
 
 
+class PublicationPayloadExpired(PublicationVerificationError):
+    """A retained diagnostic payload reached its deadline during a read."""
+
+
 class PublicationUnavailableError(
     PublicationPreparationError,
     PublicationVerificationError,
@@ -480,8 +484,9 @@ class Publication:
         self._verify_recorded_links(transaction, prepared.manifest_sha256, objects)
         if expiring_payloads:
             transaction.execute(
-                "INSERT INTO publication.payload_retention(manifest_sha256, payload_names) "
-                "VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                "INSERT INTO publication.payload_retention "
+                "(manifest_sha256, payload_names, published_at, expires_at) "
+                "VALUES (%s, %s, now(), now() + interval '7 days') ON CONFLICT DO NOTHING",
                 (prepared.manifest_sha256, sorted(expiring_payloads)),
             )
             row = transaction.execute(
@@ -518,7 +523,8 @@ class Publication:
         manifest = self._validated_published_manifest(transaction, reference)
         identity = (reference.manifest_sha256, reference.kind,
                     canonical_json_bytes(reference.provenance))
-        token = self._verified_read_context.set((transaction, identity, manifest))
+        descriptors = _manifest_descriptors(manifest)
+        token = self._verified_read_context.set((transaction, identity, manifest, descriptors))
         try:
             yield
         finally:
@@ -607,15 +613,13 @@ class Publication:
         payload_names: frozenset[str] | None,
     ) -> VerifiedBundle:
         manifest = self._validated_published_manifest(transaction, published_ref)
-        objects = _manifest_objects(manifest)
-        descriptors = {
-            name: (digest, expected_bytes, media_type, serialization)
-            for name, digest, expected_bytes, media_type, serialization in (
-                _object_descriptor(item) for item in objects
-            )
-        }
-        selected_names = set(descriptors) if payload_names is None else set(payload_names)
-        if not selected_names <= set(descriptors):
+        context = self._verified_read_context.get()
+        if context is not None and context[2] is manifest:
+            descriptors = context[3]
+        else:
+            descriptors = _manifest_descriptors(manifest)
+        selected_names = set(descriptors) if payload_names is None else payload_names
+        if not all(name in descriptors for name in selected_names):
             raise PublicationVerificationError("Selected Publication payload does not exist")
         self._require_live_payloads(transaction, published_ref, selected_names)
         verified_payloads: dict[str, VerifiedPayload] = {}
@@ -642,7 +646,7 @@ class Publication:
             "AND (expired_at IS NOT NULL OR expires_at <= clock_timestamp())",
             (published_ref.manifest_sha256, sorted(names)),
         ).fetchone():
-            raise PublicationVerificationError("Selected diagnostic payloads have expired")
+            raise PublicationPayloadExpired("Selected diagnostic payloads have expired")
 
     def _validated_published_manifest(
         self,
@@ -1179,6 +1183,15 @@ def _load_manifest(payload: bytes, expected_sha256: str) -> dict[str, Any]:
     if not isinstance(value.get("kind"), str) or "provenance" not in value:
         raise PublicationVerificationError("Publication manifest is incomplete")
     return value
+
+
+def _manifest_descriptors(manifest):
+    return {
+        name: (digest, size, media, encoding)
+        for name, digest, size, media, encoding in map(
+            _object_descriptor, _manifest_objects(manifest),
+        )
+    }
 
 
 def _manifest_objects(manifest: Mapping[str, Any]) -> list[Mapping[str, Any]]:

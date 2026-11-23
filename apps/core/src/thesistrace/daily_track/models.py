@@ -445,7 +445,7 @@ class DailyTrackOriginPosition(BaseModel):
     adjusted_units: str
     last_adjusted_price: str
     remaining_acquisition_cost_cny: str
-    last_close_adjusted_price: str
+    last_close_adjusted_price: str | None
     holding_cycle_started_session: str
     holding_age: int = Field(ge=1)
 
@@ -798,7 +798,7 @@ class DailyTrackHolding(BaseModel):
     market_value_cny: str
     weight: float
     adjusted_units: str
-    last_close_adjusted_price: str
+    last_close_adjusted_price: str | None
     remaining_acquisition_cost_cny: str
     holding_cycle_started_session: str
     holding_age: int = Field(ge=1)

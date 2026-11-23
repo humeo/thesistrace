@@ -74,7 +74,7 @@ def _sdk_entries() -> dict[str, AuthoringReferenceEntry]:
     )
     reason = "Optional non-empty string, at most 512 characters, recorded with the decision."
     history = {
-        "field_id": "Canonical field_id from get_alpha_catalog, not a formula identifier.",
+        "field_id": "Canonical field ID in the field summary returned by lookup_catalog.",
         "days": "Integer Research Session count; see the current limits entry. May be computed.",
         "instruments": "Keyword-only iterable of unique current candidate or held IDs; None "
         "reads their union, and an empty iterable reads no instruments.",

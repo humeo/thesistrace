@@ -211,7 +211,7 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
             {"run_id": factor_run_id, "request_id": "track-factor-rejected"},
         )
         assert factor_rejected.is_error is True
-        assert factor_rejected.structured_content["code"] == "STATE_CONFLICT"
+        assert factor_rejected.structured_content["error"]["code"] == "STATE_CONFLICT"
 
         queued = await client.call_tool(
             "submit_research_run",
@@ -225,7 +225,7 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
             },
         )
         assert queued_rejected.is_error is True
-        assert queued_rejected.structured_content["code"] == "STATE_CONFLICT"
+        assert queued_rejected.structured_content["error"]["code"] == "STATE_CONFLICT"
 
         started = await client.call_tool(
             "start_daily_track",
@@ -252,13 +252,13 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
             {"run_id": strategy_runs[0], "request_id": "track-duplicate-origin"},
         )
         assert duplicate_origin.is_error is True
-        assert duplicate_origin.structured_content["code"] == "STATE_CONFLICT"
+        assert duplicate_origin.structured_content["error"]["code"] == "STATE_CONFLICT"
         fingerprint_conflict = await client.call_tool(
             "start_daily_track",
             {"run_id": strategy_runs[2], "request_id": "track-start"},
         )
         assert fingerprint_conflict.is_error is True
-        assert fingerprint_conflict.structured_content["code"] == "IDEMPOTENCY_CONFLICT"
+        assert fingerprint_conflict.structured_content["error"]["code"] == "IDEMPOTENCY_CONFLICT"
 
         initial = await client.call_tool("get_daily_track", {"track_id": track_id})
         assert initial.is_error is False
@@ -291,8 +291,8 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
             _restore_track_origin(settings, track_id, original_origin)
         for corrupted_read in (corrupted, corrupted_result):
             assert corrupted_read.is_error is True
-            assert corrupted_read.structured_content["code"] == "INTERNAL"
-            assert corrupted_read.structured_content["retryable"] is False
+            assert corrupted_read.structured_content["error"]["code"] == "EXECUTION_FAILED"
+            assert corrupted_read.structured_content["error"]["retryable"] is False
             assert "origin" not in corrupted_read.structured_content["message"].lower()
 
         _install_transient_start_failure(settings)
@@ -307,7 +307,7 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
         finally:
             _remove_transient_start_failure(settings)
         assert transient_start.is_error is True
-        assert transient_start.structured_content["code"] == "TEMPORARILY_UNAVAILABLE"
+        assert transient_start.structured_content["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
         assert _start_tracking_storage(settings, strategy_runs[3], "track-transient-start") == (
             0,
             0,
@@ -353,13 +353,13 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
             {"track_id": "track_missing", "section": "strategy_summary"},
         )
         assert missing_result.is_error is True
-        assert missing_result.structured_content["code"] == "NOT_FOUND"
+        assert missing_result.structured_content["error"]["code"] == "NOT_FOUND"
         invalid_result_section = await client.call_tool(
             "get_daily_track_result",
             {"track_id": transient_track_id, "section": "checkpoint"},
         )
         assert invalid_result_section.is_error is True
-        assert invalid_result_section.structured_content["code"] == "INVALID_INPUT"
+        assert invalid_result_section.structured_content["error"]["code"] == "INVALID_INPUT"
 
         refreshed = await _concurrent_refresh(
             settings,
@@ -383,7 +383,7 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
             {"track_id": track_id, "request_id": "track-concurrent-refresh"},
         )
         assert refresh_conflict.is_error is True
-        assert refresh_conflict.structured_content["code"] == "IDEMPOTENCY_CONFLICT"
+        assert refresh_conflict.structured_content["error"]["code"] == "IDEMPOTENCY_CONFLICT"
 
     blocked_worker = await anyio.to_thread.run_sync(
         _run_tracking_worker_once,
@@ -434,7 +434,7 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
             {"track_id": track_id, "request_id": "track-stop"},
         )
         assert denied_stop.is_error is True
-        assert denied_stop.structured_content["code"] == "FORBIDDEN"
+        assert denied_stop.structured_content["error"]["code"] == "FORBIDDEN"
         retry_storage_before = _daily_track_action_storage(
             settings,
             concurrent_track_id,
@@ -454,7 +454,7 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
         finally:
             _remove_transient_retry_failure(settings)
         assert transient_retry.is_error is True
-        assert transient_retry.structured_content["code"] == "TEMPORARILY_UNAVAILABLE"
+        assert transient_retry.structured_content["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
         assert (
             _daily_track_action_storage(
                 settings,
@@ -533,7 +533,7 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
             {"track_id": track_id, "request_id": "track-retry-scheduled"},
         )
         assert retry_conflict.is_error is True
-        assert retry_conflict.structured_content["code"] == "IDEMPOTENCY_CONFLICT"
+        assert retry_conflict.structured_content["error"]["code"] == "IDEMPOTENCY_CONFLICT"
         still_blocked = await client.call_tool("get_daily_track", {"track_id": track_id})
         assert still_blocked.structured_content["progress"]["phase"] == "blocked"
 
@@ -558,7 +558,7 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
     finally:
         _remove_transient_stop_failure(settings)
     assert transient_stop.is_error is True
-    assert transient_stop.structured_content["code"] == "TEMPORARILY_UNAVAILABLE"
+    assert transient_stop.structured_content["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
     assert (
         _daily_track_action_storage(
             settings,
@@ -649,7 +649,7 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
             },
         )
         assert stale_cursor.is_error is True
-        assert stale_cursor.structured_content["code"] == "INVALID_INPUT"
+        assert stale_cursor.structured_content["error"]["code"] == "INVALID_INPUT"
 
         factor_result = await client.call_tool(
             "get_daily_track_result",
@@ -664,7 +664,7 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
             {"track_id": transient_track_id, "section": "provenance"},
         )
         assert factor_result.is_error is True
-        assert factor_result.structured_content["code"] == "INVALID_INPUT"
+        assert factor_result.structured_content["error"]["code"] == "INVALID_INPUT"
         assert summary_result.is_error is False
         assert provenance_result.is_error is False
         assert summary_result.structured_content["origin_session"] == "2026-08-10"
@@ -791,7 +791,7 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
             tampered_cursor,
         ):
             assert invalid_cursor.is_error is True
-            assert invalid_cursor.structured_content["code"] == "INVALID_INPUT"
+            assert invalid_cursor.structured_content["error"]["code"] == "INVALID_INPUT"
 
         transient_origin_after = await client.call_tool(
             "get_daily_track_result",
@@ -853,7 +853,7 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
             {"track_id": transient_track_id, "request_id": "track-stop-transient"},
         )
         assert stop_conflict.is_error is True
-        assert stop_conflict.structured_content["code"] == "IDEMPOTENCY_CONFLICT"
+        assert stop_conflict.structured_content["error"]["code"] == "IDEMPOTENCY_CONFLICT"
 
     _seed_capacity_with_one_remaining_slot(settings, source_track_id=track_id)
     capacity = await _concurrent_capacity_start(
@@ -867,7 +867,7 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
     accepted_capacity = next(result for result in capacity if not result.is_error)
     rejected_capacity = next(result for result in capacity if result.is_error)
     assert accepted_capacity.structured_content["status"] == "active"
-    assert rejected_capacity.structured_content["code"] == "STATE_CONFLICT"
+    assert rejected_capacity.structured_content["error"]["code"] == "STATE_CONFLICT"
 
     expected_ids = _seed_tied_stopped_history(settings, source_track_id=track_id, count=51)
     async with _mcp_client(settings, tmp_path / "track-pagination.stderr.log") as client:
@@ -886,10 +886,10 @@ async def _exercise_daily_tracks(settings: CoreSettings, tmp_path: Path) -> None
                 {"cursor": invalid_cursor},
             )
             assert invalid.is_error is True
-            assert invalid.structured_content["code"] == "INVALID_INPUT"
+            assert invalid.structured_content["error"]["code"] == "INVALID_INPUT"
         oversized = await client.call_tool("list_daily_tracks", {"limit": 51})
         assert oversized.is_error is True
-        assert oversized.structured_content["code"] == "INVALID_INPUT"
+        assert oversized.structured_content["error"]["code"] == "INVALID_INPUT"
 
     async with _mcp_client(settings, tmp_path / "track-pagination-restart.stderr.log") as client:
         tail = await client.call_tool(
@@ -1086,7 +1086,7 @@ async def _exercise_live_tracking_stop(
                     {"track_id": track_id, "request_id": "track-retry-during-claim"},
                 )
                 assert retry_during_claim.is_error is True
-                assert retry_during_claim.structured_content["code"] == "STATE_CONFLICT"
+                assert retry_during_claim.structured_content["error"]["code"] == "STATE_CONFLICT"
 
                 stopping = await client.call_tool(
                     "stop_daily_track",
@@ -1106,13 +1106,15 @@ async def _exercise_live_tracking_stop(
                     {"track_id": track_id, "request_id": "track-retry-while-stopping"},
                 )
                 assert retry_while_stopping.is_error is True
-                assert retry_while_stopping.structured_content["code"] == "STATE_CONFLICT"
+                assert retry_while_stopping.structured_content["error"]["code"] == "STATE_CONFLICT"
                 fresh_stop_while_stopping = await client.call_tool(
                     "stop_daily_track",
                     {"track_id": track_id, "request_id": "track-stop-while-stopping"},
                 )
                 assert fresh_stop_while_stopping.is_error is True
-                assert fresh_stop_while_stopping.structured_content["code"] == "STATE_CONFLICT"
+                assert fresh_stop_while_stopping.structured_content["error"]["code"] == (
+                    "STATE_CONFLICT"
+                )
                 stopping_detail = await client.call_tool(
                     "get_daily_track",
                     {"track_id": track_id},
@@ -1145,7 +1147,7 @@ async def _exercise_live_tracking_stop(
             {"track_id": track_id, "request_id": "track-retry-stopped"},
         )
         assert retry_stopped.is_error is True
-        assert retry_stopped.structured_content["code"] == "STATE_CONFLICT"
+        assert retry_stopped.structured_content["error"]["code"] == "STATE_CONFLICT"
         replay = await client.call_tool(
             "stop_daily_track",
             {"track_id": track_id, "request_id": "track-live-stop"},
@@ -1228,10 +1230,10 @@ async def _assert_transient_daily_track_reads(
                 )
             for transient in (transient_list, transient_get, transient_result):
                 assert transient.is_error is True
-                assert transient.structured_content["code"] == "TEMPORARILY_UNAVAILABLE"
-                assert transient.structured_content["retryable"] is True
-                assert transient.structured_content["retry_after_seconds"] == 2
-                assert transient.structured_content["trace_id"]
+                assert transient.structured_content["error"]["code"] == "TEMPORARILY_UNAVAILABLE"
+                assert transient.structured_content["error"]["retryable"] is True
+                assert transient.structured_content["error"]["retry_after_ms"] == 2000
+                assert transient.structured_content["error"]["trace_id"]
     finally:
         database.close()
 

@@ -154,6 +154,11 @@ TABLE_SPECS = (
         "session",
     ),
     TableSpec(
+        "first_trades",
+        _contract("first-trades", (("instrument_id", _STRING), ("session", _STRING),
+                                   ("first_trade_at", _STRING)), ("instrument_id", "session")),
+    ),
+    TableSpec(
         "industry_membership",
         _contract(
             "industry-membership",

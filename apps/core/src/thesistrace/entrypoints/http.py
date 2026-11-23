@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
 from time import perf_counter_ns
@@ -10,12 +11,13 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 from starlette.routing import Route
 
@@ -28,33 +30,6 @@ from thesistrace.benchmark import (
     StrategyComparisonError,
     StrategyComparisonFacts,
 )
-from thesistrace.daily_holding_queries import HoldingPageResponse, HoldingQueryInput
-from thesistrace.daily_track import (
-    DailyTrackComparison,
-    DailyTrackDeleteConflict,
-    DailyTrackDetail,
-    DailyTrackDetailUnavailable,
-    DailyTrackInvalidCursor,
-    DailyTrackList,
-    DailyTrackRefreshConflict,
-    DailyTrackRefreshUnavailable,
-    DailyTrackRetryConflict,
-    DailyTrackRetryUnavailable,
-    DailyTrackStopConflict,
-    DailyTrackStopUnavailable,
-    DailyTrackSummary,
-    DailyTrackTemporarilyUnavailable,
-    RefreshDailyTrackCommand,
-    RetryDailyTrackCommand,
-    StopDailyTrackCommand,
-)
-from thesistrace.daily_track.models import (
-    DailyTrackCommonInputObservationsResultSection,
-    DailyTrackCommonInputObservationsResultSectionInput,
-    DailyTrackResultSectionInput,
-)
-from thesistrace.daily_track.quota import TrackingSelectionError
-from thesistrace.daily_track.service import DailyTrackResultReadFailed, DailyTrackResultUnavailable
 from thesistrace.data import (
     DataOverview,
     DataRefreshError,
@@ -70,7 +45,6 @@ from thesistrace.data import (
     validate_market_refresh_request,
     validate_refresh_action_request,
 )
-from thesistrace.entrypoints.alpha_http import install_alpha_http
 from thesistrace.entrypoints.authentication import (
     AuthSessionUnavailable,
     CoreAuthVerifier,
@@ -81,6 +55,7 @@ from thesistrace.entrypoints.authentication import (
     OperatorAuthorizer,
     SessionVerifier,
 )
+from thesistrace.entrypoints.research_schema import install_public_research_schemas
 from thesistrace.entrypoints.runtime import CoreRuntime, CoreSettings, open_core_runtime
 from thesistrace.operational_events import (
     OperationalEvent,
@@ -88,80 +63,76 @@ from thesistrace.operational_events import (
     emit_operational_event,
     sanitized_exception_context,
 )
+from thesistrace.research_access import ResearchActor, ResearchScope
 from thesistrace.research_agent import (
     ResearchAgentHTTPConfiguration,
     ResearchAgentModules,
     ResearchAgentProductionSettings,
     create_research_agent_http_transport,
 )
-from thesistrace.research_agent.pagination import ResearchAgentPagination
-from thesistrace.research_authoring.reference_models import (
-    AuthoringReference,
-    AuthoringReferenceQuery,
+from thesistrace.research_agent.http_server import ResearcherBoundTokenVerifier, delegated_actor
+from thesistrace.research_authoring.batches import (
+    BatchCancel,
+    BatchCancelReceipt,
+    BatchCommand,
+    BatchDetail,
+    BatchListQuery,
+    BatchReceipt,
+    invalid_batch_input,
 )
-from thesistrace.research_batch import (
-    ResearchBatchAdmissionCommand,
-    ResearchBatchAdmissionConflict,
-    ResearchBatchAdmissionIssue,
-    ResearchBatchAdmissionRejected,
-    ResearchBatchAdmissionRejection,
-    ResearchBatchCancelCommand,
-    ResearchBatchCancelConflict,
-    ResearchBatchDetail,
-    ResearchBatchInvalidCursor,
-    ResearchBatchList,
-    ResearchBatchTemporarilyUnavailable,
+from thesistrace.research_authoring.catalog import CatalogPage, CatalogQuery
+from thesistrace.research_authoring.experiments import (
+    ExperimentCommand,
+    ExperimentDetail,
+    ExperimentQuery,
+    ExperimentReceipt,
+)
+from thesistrace.research_authoring.forward import (
+    ForwardDetail,
+    ForwardList,
+    ForwardPage,
+    ForwardReceipt,
+    GetForward,
+    PublicationPage,
+    StartForward,
+    StopForward,
+    StopReceipt,
+)
+from thesistrace.research_authoring.forward_refresh import RefreshForward, RefreshReceipt
+from thesistrace.research_authoring.plans import PlanRequest, PlanValidation
+from thesistrace.research_contract import (
+    input_field_names,
+    owner_rest_input_fields,
+    shared_rest_tool,
+)
+from thesistrace.research_errors import (
+    ErrorResponse,
+    ResearchOperationError,
+    ResourceId,
+    json_pointer,
 )
 from thesistrace.research_folder import (
-    CreateResearchFolder,
-    RenameResearchFolder,
-    ResearchFolderConflict,
-    ResearchFolderList,
-    ResearchFolderSummary,
     ResearchFolderTemporarilyUnavailable,
 )
+from thesistrace.research_management import (
+    FolderCommand,
+    FolderPage,
+    FolderReceipt,
+    OrganizationReceipt,
+    OrganizeCommand,
+    OwnerCommand,
+    PageQuery,
+)
 from thesistrace.research_run import (
-    OrganizeResearchRunCommand,
-    ResearchKind,
-    ResearchRunAdmissionConflict,
-    ResearchRunAdmissionRejected,
-    ResearchRunAdmissionRejection,
+    CancelExperimentReceipt,
     ResearchRunCancelCommand,
-    ResearchRunCancelConflict,
-    ResearchRunDeleteConflict,
-    ResearchRunDetail,
-    ResearchRunMetricFilters,
-    ResearchRunOrganizationConflict,
-    ResearchRunPage,
-    ResearchRunResultUnavailable,
-    ResearchRunSortDirection,
-    ResearchRunSortKey,
-    ResearchRunStartTrackingConflict,
-    ResearchRunSubmissionCommand,
-    ResearchRunSummary,
-    ResearchRunTemporarilyUnavailable,
-    ResearchRunTrackingTemporarilyUnavailable,
-    ResearchRunTrackingUnavailable,
-    StartTrackingCommand,
 )
+from thesistrace.research_run.lists import ExperimentListQuery, ExperimentPage
 from thesistrace.research_run.models import (
-    CommonInputObservationsResultSection,
-    CommonInputObservationsResultSectionInput,
-    FactorObservationsResultSection,
-    FactorObservationsResultSectionInput,
-    FactorPeriodsResultSection,
-    FactorPeriodsResultSectionInput,
-    ResearchRunResultSectionInput,
-    ResearchSpec,
-    ResearchSpecDiagnostics,
+    ResearchResourceId,
 )
-from thesistrace.research_run.service import (
-    ResearchRunInvalidCursor,
-    ResearchRunResultReadFailed,
-    ResearchRunResultSectionIncompatible,
-)
+from thesistrace.research_run.reports import EvidenceQuery, ResultQuery, ResultRead
 from thesistrace.researcher import ResearcherBootstrapResult, ResearcherIdentity
-from thesistrace.strategy_evidence import StrategyEventPageResponse, StrategyEventQueryInput
 
 CORE_HTTP_MAX_BODY_BYTES = 64 * 1024 * 1024
 _HEALTH_PATHS = frozenset({"/health/live", "/health/ready"})
@@ -297,6 +268,14 @@ class DataRefreshActionReceipt(BaseModel):
     status: Literal["accepted", "cancelled"]
 
 
+def research_session_actor(request: Request) -> ResearchActor:
+    delegated = getattr(request.state, "delegated_actor", None)
+    return delegated if delegated is not None else ResearchActor.owner(_researcher_id(request))
+
+
+SessionActor = Annotated[ResearchActor, Depends(research_session_actor)]
+
+
 def create_app(
     settings: CoreSettings | None = None,
     *,
@@ -320,6 +299,11 @@ def create_app(
     selected_monotonic_ns = perf_counter_ns if monotonic_ns is None else monotonic_ns
 
     research_agent_transport = None
+    delegated_tokens = (
+        ResearcherBoundTokenVerifier(research_agent_http.token_verifier)
+        if research_agent_http
+        else None
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -358,14 +342,13 @@ def create_app(
                     yield
                 else:
                     app.state.research_agent_modules = ResearchAgentModules(
-                        pagination=ResearchAgentPagination.from_database(runtime.database),
-                        data_overview=runtime.data_overview,
+                        catalog=runtime.catalog,
+                        plans=runtime.plans,
+                        experiments=runtime.experiments,
+                        results=runtime.results,
                         research_folders=runtime.research_folders,
-                        alpha_language=alpha_language,
-                        research_authoring=runtime.research_authoring,
-                        research_runs=runtime.research_runs,
-                        research_batches=runtime.research_batches,
-                        daily_tracks=runtime.daily_tracks,
+                        research_batches=runtime.batches,
+                        forward_tests=runtime.forward_tests,
                     )
                     async with research_agent_transport.session_manager.run():
                         yield
@@ -396,7 +379,29 @@ def create_app(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 content={"detail": "Authentication unavailable"},
             )
-        if request.url.path.startswith("/api/operator/"):
+        # Only the shared research operations accept a scoped agent credential.
+        scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() == "bearer":
+            try:
+                delegated = (
+                    await delegated_tokens.verify_token(bearer)
+                    if delegated_tokens and bearer
+                    else None
+                )
+            except StarletteHTTPException:
+                return _auth_unavailable_response()
+            if delegated is None:
+                return JSONResponse({"detail": "Authentication required"}, status_code=401)
+            tool = shared_rest_tool(request.method, request.url.path)
+            if tool is None or tool not in research_agent_http.deployment_tool_allowlist:
+                denied = ErrorResponse.from_code(
+                    "FORBIDDEN", "Operation unavailable to this credential"
+                )
+                return JSONResponse(denied.model_dump(mode="json"), status_code=403)
+            request.state.delegated_actor = delegated_actor(
+                delegated, research_agent_http.supported_scopes
+            )
+        elif request.url.path.startswith("/api/operator/"):
             authorizer = _operator_authorizer(request)
             if authorizer is None:
                 return _auth_unavailable_response()
@@ -427,7 +432,7 @@ def create_app(
                 )
             request.state.researcher = researcher
         if request.method in {"POST", "PATCH", "DELETE"}:
-            if request.headers.get("origin") != expected_origin:
+            if scheme.lower() != "bearer" and request.headers.get("origin") != expected_origin:
                 return JSONResponse(
                     status_code=status.HTTP_403_FORBIDDEN,
                     content={"detail": "Origin not allowed"},
@@ -510,11 +515,37 @@ def create_app(
         )
         return response
 
+    @app.exception_handler(ResearchOperationError)
+    async def research_refusal(_request: Request, error: ResearchOperationError):
+        status_codes = {
+            "INVALID_INPUT": 422, "INVALID_PLAN": 422, "REF_KIND_MISMATCH": 422,
+            "FORBIDDEN": 403, "NOT_FOUND": 404, "DATA_REF_UNAVAILABLE": 409,
+            "IDEMPOTENCY_CONFLICT": 409, "COMPILE_HASH_MISMATCH": 409, "STATE_CONFLICT": 409,
+            "SELECTION_REQUIRED": 409, "CURSOR_EXPIRED": 410, "ROW_TOO_LARGE": 413,
+            "QUOTA_EXCEEDED": 429, "TEMPORARILY_UNAVAILABLE": 503,
+            "INPUT_NOT_READY": 409, "EXECUTION_FAILED": 500,
+        }
+        return JSONResponse(status_code=status_codes[error.response.error.code],
+                            content=error.response.model_dump(mode="json"))
+
     @app.exception_handler(RequestValidationError)
     async def admission_validation_error(
         request: Request,
         error: RequestValidationError,
     ):
+        tool = shared_rest_tool(request.method, request.url.path)
+        route_path = getattr(request.scope.get("route"), "path", "")
+        owner_fields = owner_rest_input_fields(request.method, route_path)
+        if tool == "submit_research_batch":
+            response = invalid_batch_input(error.body, error.errors()[0]["loc"][1:])
+            return JSONResponse(status_code=422, content=response.model_dump(mode="json"))
+        if tool or owner_fields is not None:
+            known = (input_field_names(tool) | {"ref"}) if tool else owner_fields
+            parts = error.errors()[0]["loc"][1:]
+            path = json_pointer([p if isinstance(p, int) or p in known else "*" for p in parts])
+            return JSONResponse(status_code=422, content=ErrorResponse.from_code(
+                "INVALID_INPUT", "Research request is invalid", path=path,
+            ).model_dump(mode="json"))
         if request.url.path in {
             "/api/operator/data/refreshes/dataset",
             "/api/operator/data/refreshes/financial",
@@ -522,14 +553,6 @@ def create_app(
             return JSONResponse(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 content={"code": "OPERATOR_REQUEST_INVALID"},
-            )
-        if request.method == "POST" and request.url.path == "/api/research-batches":
-            rejection = ResearchBatchAdmissionRejection(
-                issues=_batch_admission_validation_issues(error)
-            )
-            return JSONResponse(
-                status_code=422,
-                content=rejection.model_dump(mode="json"),
             )
         return await request_validation_exception_handler(request, error)
 
@@ -544,20 +567,212 @@ def create_app(
             content={"detail": "Research discovery is unavailable"},
         )
 
-    def catalog_snapshot(request: Request) -> AlphaAuthoringCatalog:
-        overview = _data_overview(request).overview()
-        return alpha_language.catalog(
-            available_field_ids=frozenset(overview.available_field_ids),
-            generation_manifest_sha256=overview.generation_manifest_sha256,
+    @app.get("/api/catalog/entries", response_model=CatalogPage,
+             responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 410, 422, 503)})
+    def lookup_catalog(
+        request: Request, query: Annotated[CatalogQuery, Query()], actor: SessionActor
+    ):
+        actor.require(ResearchScope.RESEARCH_READ)
+        return _runtime(request).catalog.lookup(actor.researcher_id, query)
+
+    @app.post("/api/research-plans/validate", response_model=PlanValidation,
+              responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 503)})
+    def validate_plan(request: Request, command: PlanRequest, actor: SessionActor):
+        actor.require(ResearchScope.RESEARCH_READ)
+        return _runtime(request).plans.compile(actor, command).preview
+
+    @app.post("/api/experiments", response_model=ExperimentReceipt, status_code=202,
+              responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 429, 503)})
+    def run_experiment(request: Request, command: ExperimentCommand, actor: SessionActor):
+        return _runtime(request).experiments.submit(actor, command)
+
+    @app.get("/api/experiments", response_model=ExperimentPage,
+             responses={code: {"model": ErrorResponse} for code in (403, 410, 413, 422, 503)})
+    def list_experiments(request: Request, actor: SessionActor, filters: str | None = None,
+                         metric: str | None = None, order_by: str | None = None,
+                         select: Annotated[list[str] | None, Query()] = None,
+                         limit: int = 20, cursor: str | None = None):
+        args = list_query_arguments(request, select, limit, cursor,
+                                    filters=filters, metric=metric, order_by=order_by)
+        try:
+            query = ExperimentListQuery.model_validate(args)
+        except ValidationError as error:
+            path = json_pointer(error.errors()[0]["loc"])
+            raise ResearchOperationError(
+                "INVALID_INPUT", "Invalid experiment query", path=path
+            ) from error
+        return _runtime(request).experiments.list(actor, query)
+
+    def list_query_arguments(request, select, limit, cursor, **objects):
+        if set(request.query_params) - {"select", "limit", "cursor", *objects}:
+            raise ResearchOperationError("INVALID_INPUT", "Unknown list query parameter")
+        args = {"limit": limit}
+        if cursor is not None:
+            args["cursor"] = cursor
+        if select is not None:
+            args["select"] = select
+        for name, raw in objects.items():
+            if raw is not None:
+                try:
+                    args[name] = json.loads(raw)
+                except ValueError as error:
+                    raise ResearchOperationError(
+                        "INVALID_INPUT", "Expected JSON", path="/" + name
+                    ) from error
+        return args
+
+    @app.post(
+        "/api/forward-tests",
+        status_code=201,
+        response_model=ForwardReceipt,
+        responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 429, 503)},
+    )
+    def start_forward_test(request: Request, command: StartForward, actor: SessionActor):
+        return _runtime(request).forward_tests.start(actor, command)
+
+    @app.get(
+        "/api/forward-tests",
+        response_model=ForwardPage,
+        responses={code: {"model": ErrorResponse} for code in (403, 410, 413, 422, 503)},
+    )
+    def list_forward_tests(
+        request: Request,
+        actor: SessionActor,
+        filters: str | None = None,
+        select: Annotated[list[str] | None, Query()] = None,
+        limit: int = 20,
+        cursor: str | None = None,
+    ):
+        args = list_query_arguments(request, select, limit, cursor, filters=filters)
+        try:
+            query = ForwardList.model_validate(args)
+        except ValidationError as error:
+            raise ResearchOperationError(
+                "INVALID_INPUT",
+                "Invalid tracking list query",
+                path=json_pointer(error.errors()[0]["loc"]),
+            ) from error
+        return _runtime(request).forward_tests.list(actor, query)
+
+    @app.post(
+        "/api/forward-tests/{id}/refresh",
+        response_model=RefreshReceipt,
+        responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 429, 503)},
+    )
+    def refresh_forward_test(request: Request, id: ResourceId, command: dict, actor: SessionActor):
+        try:
+            if "id" in command:
+                raise ResearchOperationError(
+                    "INVALID_INPUT", "Track ID belongs in the path", path="/id"
+                )
+            args = RefreshForward.model_validate({**command, "id": id})
+        except ValidationError as error:
+            raise ResearchOperationError(
+                "INVALID_INPUT",
+                "Invalid tracking refresh",
+                path=json_pointer(error.errors()[0]["loc"]),
+            ) from error
+        return _runtime(request).forward_tests.refresh(actor, args)
+
+    @app.post("/api/forward-tests/{id}/stop", response_model=StopReceipt,
+              responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 503)})
+    def stop_forward_test(
+        request: Request, id: ResourceId, command: OwnerCommand, actor: SessionActor
+    ):
+        return _runtime(request).forward_tests.stop(
+            actor, StopForward(id=id, request_id=command.request_id)
         )
 
-    install_alpha_http(app, catalog_snapshot=catalog_snapshot)
+    @app.delete("/api/forward-tests/{id}", status_code=204)
+    def delete_forward_test(
+        request: Request,
+        id: ResourceId,
+        actor: SessionActor,
+        key: Annotated[ResourceId, Header(alias="Idempotency-Key")],
+    ) -> None:
+        _runtime(request).forward_tests.delete(actor, id, OwnerCommand(request_id=key))
 
-    @app.get("/api/research/authoring-reference", response_model=AuthoringReference)
-    def get_authoring_reference(
-        request: Request, query: Annotated[AuthoringReferenceQuery, Query()],
-    ) -> AuthoringReference:
-        return _runtime(request).research_authoring.reference(query.topic, query.symbol)
+    @app.get(
+        "/api/forward-tests/{id}",
+        response_model=ForwardDetail | PublicationPage,
+        responses={code: {"model": ErrorResponse} for code in (403, 404, 410, 413, 422, 503)},
+    )
+    def get_forward_test(
+        request: Request,
+        id: ResourceId,
+        actor: SessionActor,
+        view: str = "detail",
+        include_plan: bool = False,
+        limit: int = 20,
+        cursor: str | None = None,
+    ):
+        values = {"view": view, "include_plan": include_plan, "limit": limit, "cursor": cursor}
+        try:
+            query = GetForward.model_validate(
+                {"id": id, **{k: values.get(k) for k in request.query_params}}
+            )
+        except ValidationError as error:
+            raise ResearchOperationError(
+                "INVALID_INPUT",
+                "Invalid tracking view",
+                path=json_pointer(error.errors()[0]["loc"]),
+            ) from error
+        return _runtime(request).forward_tests.get(actor, query)
+
+    @app.get("/api/experiments/{id}", response_model=ExperimentDetail,
+             responses={code: {"model": ErrorResponse} for code in (403, 404, 422, 503)})
+    def get_experiment(request: Request, id: ResourceId, actor: SessionActor,
+                       include_plan: bool = False):
+        if set(request.query_params) - {"include_plan"}:
+            raise ResearchOperationError("INVALID_INPUT", "Unknown experiment query parameter")
+        query = ExperimentQuery(id=id, include_plan=include_plan)
+        return _runtime(request).experiments.get(actor, query)
+
+    @app.get("/api/results/{ref}", response_model=ResultRead,
+             responses={code: {"model": ErrorResponse} for code in (403, 404, 422, 503)})
+    def result_manifest(request: Request, ref: ResourceId, actor: SessionActor):
+        if request.query_params:
+            raise ResearchOperationError("INVALID_INPUT", "Select a result table to query rows")
+        return _runtime(request).results.read(actor, ResultQuery(result_ref=ref))
+
+    @app.get("/api/results/{ref}/tables/{table}", response_model=ResultRead,
+             responses={code: {"model": ErrorResponse} for code in (403, 404, 413, 422, 503)})
+    def result_table(request: Request, ref: ResourceId, table: str, actor: SessionActor,
+                     select: Annotated[list[str] | None, Query()] = None,
+                     where: Annotated[str | None, Query(description="JSON filter")] = None,
+                     limit: int = 20, cursor: str | None = None):
+        return read_rows(request, actor, ResultQuery, {"result_ref": ref, "table": table},
+                         select, where, limit, cursor)
+
+    @app.get("/api/evidence/{ref}", response_model=ResultRead,
+             responses={code: {"model": ErrorResponse} for code in (403, 404, 413, 422, 503)})
+    def evidence_table(request: Request, ref: ResourceId, actor: SessionActor,
+                       select: Annotated[list[str] | None, Query()] = None,
+                       where: str | None = None, limit: int = 20, cursor: str | None = None):
+        return read_rows(request, actor, EvidenceQuery, {"evidence_ref": ref},
+                         select, where, limit, cursor)
+
+    def read_rows(request, actor, model, identity, select, where, limit, cursor):
+        if set(request.query_params) - {"select", "where", "limit", "cursor"}:
+            raise ResearchOperationError("INVALID_INPUT", "Unknown result query parameter")
+        try:
+            filters = json.loads(where) if where is not None else None
+            if where is not None and not isinstance(filters, dict):
+                raise ValueError("Expected a JSON object")
+        except ValueError as error:
+            raise ResearchOperationError(
+                "INVALID_INPUT", "Invalid result filter", path="/where"
+            ) from error
+        try:
+            query = model.model_validate({
+                **identity, "limit": limit,
+                **{k: v for k, v in (("select", select), ("where", filters), ("cursor", cursor))
+                   if v is not None},
+            })
+        except ValidationError as error:
+            raise ResearchOperationError("INVALID_INPUT", "Invalid result table query") from error
+        return _runtime(request).results.read(actor, query)
+
 
     @app.get("/health/live", include_in_schema=False)
     def liveness() -> dict[str, str]:
@@ -891,500 +1106,116 @@ def create_app(
     def bootstrap_researcher(request: Request) -> ResearcherBootstrapResult:
         return _runtime(request).researchers.bootstrap(_researcher(request))
 
-    @app.get("/api/research-folders", response_model=ResearchFolderList)
-    def list_research_folders(request: Request) -> ResearchFolderList:
-        return _runtime(request).research_folders.list(_researcher_id(request))
-
-    @app.post(
-        "/api/research-folders",
-        response_model=ResearchFolderSummary,
-        status_code=status.HTTP_201_CREATED,
-    )
-    def create_research_folder(
+    @app.get("/api/research-folders", response_model=FolderPage)
+    def list_research_folders(
         request: Request,
-        command: CreateResearchFolder,
-    ) -> ResearchFolderSummary:
-        try:
-            return _runtime(request).research_folders.create(_researcher_id(request), command)
-        except ResearchFolderConflict as error:
-            raise HTTPException(status_code=409, detail={"code": error.code}) from error
+        actor: SessionActor,
+        limit: int = Query(20, ge=1, le=100),
+        cursor: str | None = Query(None, min_length=1, max_length=4096),
+    ):
+        if set(request.query_params) - {"limit", "cursor"}:
+            raise ResearchOperationError("INVALID_INPUT", "Unknown folder list parameter")
+        return _runtime(request).research_folders.list(actor, PageQuery(limit=limit, cursor=cursor))
 
-    @app.patch(
-        "/api/research-folders/{folder_id}",
-        response_model=ResearchFolderSummary,
-    )
-    def rename_research_folder(
+    @app.post("/api/research-folders", status_code=201, response_model=FolderReceipt)
+    def create_folder(request: Request, command: FolderCommand, actor: SessionActor):
+        return _runtime(request).research_folders.create(actor, command)
+
+    @app.patch("/api/research-folders/{id}", response_model=FolderReceipt)
+    def rename_folder(
+        request: Request, id: ResourceId, command: FolderCommand, actor: SessionActor
+    ):
+        return _runtime(request).research_folders.rename(actor, id, command)
+
+    @app.delete("/api/research-folders/{id}", status_code=204)
+    def delete_folder(
         request: Request,
-        folder_id: str,
-        command: RenameResearchFolder,
-    ) -> ResearchFolderSummary:
-        try:
-            folder = _runtime(request).research_folders.rename(
-                _researcher_id(request), folder_id, command
-            )
-        except ResearchFolderConflict as error:
-            raise HTTPException(status_code=409, detail={"code": error.code}) from error
-        if folder is None:
-            raise HTTPException(status_code=404, detail="Research Folder not found")
-        return folder
+        id: ResourceId,
+        actor: SessionActor,
+        key: Annotated[ResourceId, Header(alias="Idempotency-Key")],
+    ) -> None:
+        _runtime(request).research_folders.delete(actor, id, OwnerCommand(request_id=key))
 
-    @app.delete(
-        "/api/research-folders/{folder_id}",
-        status_code=status.HTTP_204_NO_CONTENT,
-    )
-    def delete_research_folder(request: Request, folder_id: str) -> None:
-        try:
-            deleted = _runtime(request).research_folders.delete(_researcher_id(request), folder_id)
-        except ResearchFolderConflict as error:
-            raise HTTPException(status_code=409, detail={"code": error.code}) from error
-        if not deleted:
-            raise HTTPException(status_code=404, detail="Research Folder not found")
+    @app.patch("/api/experiments/{id}", response_model=OrganizationReceipt)
+    def organize_experiment(
+        request: Request, id: ResourceId, command: OrganizeCommand, actor: SessionActor
+    ):
+        return _runtime(request).experiments.organize(actor, id, command)
+
+    @app.delete("/api/experiments/{id}", status_code=204)
+    def delete_experiment(
+        request: Request,
+        id: ResourceId,
+        actor: SessionActor,
+        key: Annotated[ResourceId, Header(alias="Idempotency-Key")],
+    ) -> None:
+        _runtime(request).experiments.delete(actor, id, OwnerCommand(request_id=key))
 
     @app.post(
         "/api/research-batches",
-        response_model=ResearchBatchDetail,
-        status_code=status.HTTP_202_ACCEPTED,
+        status_code=202,
+        response_model=BatchReceipt,
+        responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 429, 503)},
     )
-    def admit_research_batch(
-        request: Request,
-        command: ResearchBatchAdmissionCommand,
-    ) -> ResearchBatchDetail | JSONResponse:
-        try:
-            return _runtime(request).research_batches.admit(_researcher_id(request), command)
-        except ResearchBatchAdmissionConflict as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        except ResearchBatchAdmissionRejected as error:
-            rejection = ResearchBatchAdmissionRejection(issues=error.issues)
-            return JSONResponse(
-                status_code=422,
-                content=rejection.model_dump(mode="json"),
-            )
-        except ResearchBatchTemporarilyUnavailable as error:
-            raise HTTPException(
-                status_code=503,
-                detail="Research Batch admission is temporarily unavailable",
-                headers={"Retry-After": "1"},
-            ) from error
+    def submit_batch(request: Request, command: BatchCommand, actor: SessionActor):
+        return _runtime(request).batches.submit(actor, command)
 
-    @app.get("/api/research-batches", response_model=ResearchBatchList)
-    def list_research_batches(
+    @app.get(
+        "/api/research-batches",
+        response_model=ExperimentPage,
+        responses={code: {"model": ErrorResponse} for code in (403, 410, 413, 422, 503)},
+    )
+    def list_batches(
         request: Request,
+        actor: SessionActor,
+        filters: str | None = None,
+        limit: int = 20,
         cursor: str | None = None,
-        limit: int = Query(default=50, ge=1, le=50),
-        active_only: bool = False,
-    ) -> ResearchBatchList:
+    ):
+        args = list_query_arguments(request, None, limit, cursor, filters=filters)
+        if "select" in request.query_params:
+            raise ResearchOperationError("INVALID_INPUT","Unknown batch list parameter")
         try:
-            return _runtime(request).research_batches.list(
-                _researcher_id(request), cursor=cursor, limit=limit, active_only=active_only
-            )
-        except ResearchBatchInvalidCursor as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
-        except ResearchBatchTemporarilyUnavailable as error:
-            raise HTTPException(
-                status_code=503,
-                detail="Research Batch listing is temporarily unavailable",
-            ) from error
+            query = BatchListQuery.model_validate(args)
+        except ValidationError as error:
+            raise ResearchOperationError("INVALID_INPUT", "Invalid batch filter") from error
+        return _runtime(request).batches.list(actor,query)
 
     @app.get(
-        "/api/research-batches/{batch_id}",
-        response_model=ResearchBatchDetail,
+        "/api/research-batches/{id}",
+        response_model=BatchDetail,
+        responses={code: {"model": ErrorResponse} for code in (403, 404, 422, 503)},
     )
-    def get_research_batch(request: Request, batch_id: str) -> ResearchBatchDetail:
-        try:
-            batch = _runtime(request).research_batches.get(_researcher_id(request), batch_id)
-        except ResearchBatchTemporarilyUnavailable as error:
-            raise HTTPException(
-                status_code=503,
-                detail="Research Batch lookup is temporarily unavailable",
-            ) from error
-        if batch is None:
-            raise HTTPException(status_code=404, detail="Research Batch not found")
-        return batch
+    def batch_detail(request: Request, id: ResourceId, actor: SessionActor):
+        if request.query_params:
+            raise ResearchOperationError("INVALID_INPUT", "Unknown batch detail parameter")
+        return _runtime(request).batches.get(actor,id)
 
     @app.post(
-        "/api/research-batches/{batch_id}/cancel",
-        response_model=ResearchBatchDetail,
+        "/api/research-batches/{id}/cancel",
+        response_model=BatchCancelReceipt,
+        responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 503)},
     )
-    def cancel_research_batch(
-        request: Request,
-        batch_id: str,
-        command: ResearchBatchCancelCommand,
-    ) -> ResearchBatchDetail:
-        try:
-            batch = _runtime(request).research_batches.cancel(
-                _researcher_id(request), batch_id, command
-            )
-        except ResearchBatchCancelConflict as error:
-            raise HTTPException(status_code=409, detail={"code": error.code}) from error
-        except ResearchBatchTemporarilyUnavailable as error:
-            raise HTTPException(
-                status_code=503,
-                detail="Research Batch cancellation is temporarily unavailable",
-            ) from error
-        if batch is None:
-            raise HTTPException(status_code=404, detail="Research Batch not found")
-        return batch
-
-    @app.post("/api/research/diagnostics", response_model=ResearchSpecDiagnostics)
-    def diagnose_research_spec(request: Request, spec: ResearchSpec) -> ResearchSpecDiagnostics:
-        _researcher_id(request)
-        try:
-            return _runtime(request).research_runs.diagnose_research_spec(spec)
-        except ResearchRunTemporarilyUnavailable as error:
-            raise HTTPException(
-                status_code=503,
-                detail="Research specification diagnosis temporarily unavailable",
-                headers={"Retry-After": "1"},
-            ) from error
-
-    @app.post(
-        "/api/research-runs",
-        response_model=ResearchRunSummary,
-        status_code=status.HTTP_202_ACCEPTED,
-    )
-    def admit_research_run(
-        request: Request,
-        command: ResearchRunSubmissionCommand,
-    ) -> ResearchRunSummary | JSONResponse:
-        try:
-            return _runtime(request).research_runs.admit(_researcher_id(request), command)
-        except ResearchRunAdmissionConflict as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        except ResearchRunAdmissionRejected as error:
-            rejection = ResearchRunAdmissionRejection(issues=error.issues)
-            return JSONResponse(
-                status_code=422,
-                content=rejection.model_dump(mode="json"),
-            )
-        except ResearchRunTemporarilyUnavailable as error:
-            raise HTTPException(
-                status_code=503,
-                detail="ResearchRun admission temporarily unavailable",
-                headers={"Retry-After": "1"},
-            ) from error
-
-    @app.get("/api/research-runs", response_model=ResearchRunPage)
-    def list_research_runs(
-        request: Request,
-        folder_id: str | None = None,
-        research_kind: ResearchKind | None = None,
-        page: int = Query(default=1, ge=1),
-        page_size: int = Query(default=20, ge=1, le=50),
-        sort_by: ResearchRunSortKey = "created_at",
-        sort_direction: ResearchRunSortDirection = "descending",
-        metric_filters: str | None = Query(default=None, max_length=4096),
-        search: str | None = Query(default=None, max_length=1024),
-    ) -> ResearchRunPage:
-        try:
-            filters = (
-                TypeAdapter(ResearchRunMetricFilters).validate_json(metric_filters)
-                if metric_filters is not None
-                else []
-            )
-        except ValidationError as error:
-            raise HTTPException(
-                status_code=422, detail="Invalid Research metric filters"
-            ) from error
-        try:
-            return _runtime(request).research_runs.list_page(
-                _researcher_id(request),
-                folder_id=folder_id,
-                research_kind=research_kind,
-                page=page,
-                page_size=page_size,
-                sort_by=sort_by,
-                sort_direction=sort_direction,
-                metric_filters=filters,
-                search=search,
-            )
-        except ResearchRunTemporarilyUnavailable as error:
-            raise HTTPException(
-                status_code=503,
-                detail="ResearchRun history temporarily unavailable",
-            ) from error
-
-    @app.patch(
-        "/api/research-runs/{run_id}",
-        response_model=ResearchRunSummary,
-    )
-    def organize_research_run(
-        request: Request,
-        run_id: str,
-        command: OrganizeResearchRunCommand,
-    ) -> ResearchRunSummary:
-        try:
-            run = _runtime(request).research_runs.organize(_researcher_id(request), run_id, command)
-        except ResearchRunOrganizationConflict as error:
-            raise HTTPException(status_code=409, detail={"code": error.code}) from error
-        if run is None:
-            raise HTTPException(status_code=404, detail="ResearchRun not found")
-        return run
-
-    @app.get(
-        "/api/research-runs/{run_id}",
-        response_model=ResearchRunDetail,
-    )
-    def get_research_run(request: Request, run_id: str) -> ResearchRunDetail:
-        try:
-            run = _runtime(request).research_runs.get_detail(_researcher_id(request), run_id)
-        except ResearchRunResultUnavailable as error:
-            raise HTTPException(
-                status_code=503,
-                detail="ResearchRun Result unavailable",
-            ) from error
-        if run is None:
-            raise HTTPException(status_code=404, detail="ResearchRun not found")
-        return run
-
-    @app.get(
-        "/api/research-runs/{run_id}/factor-periods",
-        response_model=FactorPeriodsResultSection,
-    )
-    def get_run_factor_periods(
-        request: Request,
-        run_id: str,
-        horizon: int = Query(...),
-        granularity: str = Query(...),
-        cursor: str | None = Query(default=None, min_length=1, max_length=1024),
-        limit: int = Query(default=20, ge=1, le=50),
-    ) -> FactorPeriodsResultSection:
-        try:
-            result = _runtime(request).research_runs.get_result_section(
-                _researcher_id(request),
-                FactorPeriodsResultSectionInput(
-                    run_id=run_id,
-                    section="factor_periods",
-                    horizon=horizon,
-                    granularity=granularity,
-                    cursor=cursor,
-                    limit=limit,
-                ),
-            )
-        except ValidationError as error:
-            raise HTTPException(status_code=422, detail="Invalid Factor query") from error
-        except ResearchRunResultSectionIncompatible as error:
-            raise HTTPException(
-                status_code=400, detail="Factor section requires Factor Evaluation"
-            ) from error
-        except ResearchRunInvalidCursor as error:
-            raise HTTPException(status_code=400, detail="Invalid result cursor") from error
-        except ResearchRunResultUnavailable as error:
-            raise HTTPException(
-                status_code=409, detail="ResearchRun result is not available"
-            ) from error
-        except (ResearchRunResultReadFailed, ResearchRunTemporarilyUnavailable) as error:
-            raise HTTPException(
-                status_code=503, detail="ResearchRun result is unavailable"
-            ) from error
-        if result is None:
-            raise HTTPException(status_code=404, detail="ResearchRun not found")
-        return result
-
-    @app.get(
-        "/api/research-runs/{run_id}/factor-observations",
-        response_model=FactorObservationsResultSection,
-    )
-    def get_run_factor_observations(
-        request: Request,
-        run_id: str,
-        horizon: int = Query(...),
-        start_session: str | None = Query(default=None),
-        end_session: str | None = Query(default=None),
-        cursor: str | None = Query(default=None, min_length=1, max_length=1024),
-        limit: int = Query(default=20, ge=1, le=50),
-    ) -> FactorObservationsResultSection:
-        try:
-            result = _runtime(request).research_runs.get_result_section(
-                _researcher_id(request),
-                FactorObservationsResultSectionInput(
-                    run_id=run_id,
-                    section="factor_observations",
-                    horizon=horizon,
-                    start_session=start_session,
-                    end_session=end_session,
-                    cursor=cursor,
-                    limit=limit,
-                ),
-            )
-        except ValidationError as error:
-            raise HTTPException(status_code=422, detail="Invalid Factor query") from error
-        except ResearchRunResultSectionIncompatible as error:
-            raise HTTPException(
-                status_code=400, detail="Factor section requires Factor Evaluation"
-            ) from error
-        except ResearchRunInvalidCursor as error:
-            raise HTTPException(status_code=400, detail="Invalid result cursor") from error
-        except ResearchRunResultUnavailable as error:
-            raise HTTPException(
-                status_code=409, detail="ResearchRun result is not available"
-            ) from error
-        except (ResearchRunResultReadFailed, ResearchRunTemporarilyUnavailable) as error:
-            raise HTTPException(
-                status_code=503, detail="ResearchRun result is unavailable"
-            ) from error
-        if result is None:
-            raise HTTPException(status_code=404, detail="ResearchRun not found")
-        return result
-
-    @app.post(
-        "/api/research-runs/{run_id}/events/query",
-        response_model=StrategyEventPageResponse,
-    )
-    def query_run_events(request: Request, run_id: str, query: StrategyEventQueryInput):
-        owned = TypeAdapter(ResearchRunResultSectionInput).validate_python(
-            {
-                **query.model_dump(),
-                "run_id": run_id,
-            }
+    def cancel_batch(
+        request: Request, id: ResourceId, command: ResearchRunCancelCommand, actor: SessionActor
+    ):
+        return _runtime(request).batches.cancel(
+            actor, BatchCancel(id=id, request_id=command.request_id)
         )
-        try:
-            result = _runtime(request).research_runs.get_result_section(
-                _researcher_id(request),
-                owned,
-            )
-        except ResearchRunResultSectionIncompatible as error:
-            raise HTTPException(
-                status_code=400,
-                detail="Events require Strategy Backtest",
-            ) from error
-        except ResearchRunInvalidCursor as error:
-            raise HTTPException(status_code=400, detail="Invalid result cursor") from error
-        except ResearchRunResultUnavailable as error:
-            raise HTTPException(status_code=409, detail="Result is not available") from error
-        except (ResearchRunResultReadFailed, ResearchRunTemporarilyUnavailable) as error:
-            raise HTTPException(status_code=503, detail="Result is unavailable") from error
-        if result is None:
-            raise HTTPException(status_code=404, detail="ResearchRun not found")
-        return result
+
 
     @app.post(
-        "/api/research-runs/{run_id}/holdings/query",
-        response_model=HoldingPageResponse,
+        "/api/experiments/{id}/cancel",
+        response_model=CancelExperimentReceipt,
+        responses={code: {"model": ErrorResponse} for code in (403, 404, 409, 422, 503)},
     )
-    def query_run_holdings(request: Request, run_id: str, query: HoldingQueryInput):
-        owned = TypeAdapter(ResearchRunResultSectionInput).validate_python(
-            {
-                **query.model_dump(),
-                "run_id": run_id,
-            }
-        )
-        try:
-            result = _runtime(request).research_runs.get_result_section(
-                _researcher_id(request),
-                owned,
-            )
-        except ResearchRunResultSectionIncompatible as error:
-            raise HTTPException(
-                status_code=400,
-                detail="Holdings require Strategy Backtest",
-            ) from error
-        except ResearchRunInvalidCursor as error:
-            raise HTTPException(status_code=400, detail="Invalid result cursor") from error
-        except ResearchRunResultUnavailable as error:
-            raise HTTPException(status_code=409, detail="Result is not available") from error
-        except (ResearchRunResultReadFailed, ResearchRunTemporarilyUnavailable) as error:
-            raise HTTPException(status_code=503, detail="Result is unavailable") from error
-        if result is None:
-            raise HTTPException(status_code=404, detail="ResearchRun not found")
-        return result
-
-    @app.get(
-        "/api/research-runs/{run_id}/common-input-observations",
-        response_model=CommonInputObservationsResultSection,
-    )
-    def get_run_common_inputs(
+    def cancel_experiment(
         request: Request,
-        run_id: str,
-        cursor: str | None = Query(default=None, min_length=1, max_length=1024),
-        limit: int = Query(default=20, ge=1, le=50),
-    ) -> CommonInputObservationsResultSection:
-        try:
-            result = _runtime(request).research_runs.get_result_section(
-                _researcher_id(request),
-                CommonInputObservationsResultSectionInput(
-                    run_id=run_id,
-                    section="common_input_observations",
-                    cursor=cursor,
-                    limit=limit,
-                ),
-            )
-        except ResearchRunInvalidCursor as error:
-            raise HTTPException(status_code=400, detail="Invalid result cursor") from error
-        except ResearchRunResultUnavailable as error:
-            raise HTTPException(
-                status_code=409, detail="ResearchRun result is not available"
-            ) from error
-        except (ResearchRunResultReadFailed, ResearchRunTemporarilyUnavailable) as error:
-            raise HTTPException(
-                status_code=503, detail="ResearchRun result is unavailable"
-            ) from error
-        if result is None:
-            raise HTTPException(status_code=404, detail="ResearchRun not found")
-        return result
-
-    @app.delete(
-        "/api/research-runs/{run_id}",
-        status_code=status.HTTP_204_NO_CONTENT,
-    )
-    def delete_research_run(request: Request, run_id: str) -> None:
-        try:
-            deleted = _runtime(request).research_runs.delete(_researcher_id(request), run_id)
-        except ResearchRunDeleteConflict as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        if not deleted:
-            raise HTTPException(status_code=404, detail="ResearchRun not found")
-
-    @app.post(
-        "/api/research-runs/{run_id}/cancel",
-        response_model=ResearchRunSummary,
-    )
-    def cancel_research_run(
-        request: Request,
-        run_id: str,
+        id: ResearchResourceId,
         command: ResearchRunCancelCommand,
-    ) -> ResearchRunSummary:
-        try:
-            outcome = _runtime(request).research_runs.cancel(
-                _researcher_id(request), run_id, command
-            )
-        except ResearchRunCancelConflict as error:
-            raise HTTPException(status_code=409, detail={"code": error.code}) from error
-        except ResearchRunTemporarilyUnavailable as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
-        except ValueError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
-        if outcome is None:
-            raise HTTPException(status_code=404, detail="ResearchRun not found")
-        return outcome.run
-
-    @app.post(
-        "/api/research-runs/{run_id}/daily-tracks",
-        response_model=DailyTrackSummary,
-        status_code=status.HTTP_201_CREATED,
-    )
-    def start_tracking(
-        request: Request,
-        run_id: str,
-        command: StartTrackingCommand,
-    ) -> DailyTrackSummary:
-        try:
-            track = _runtime(request).research_runs.start_tracking(
-                _researcher_id(request), run_id, command
-            )
-        except ResearchRunStartTrackingConflict as error:
-            raise HTTPException(status_code=409, detail={"code": error.code}) from error
-        except ResearchRunTrackingUnavailable as error:
-            raise HTTPException(
-                status_code=409,
-                detail={"code": error.code, "limit": error.limit},
-            ) from error
-        except ResearchRunTrackingTemporarilyUnavailable as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
-        except ValueError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
-        if track is None:
-            raise HTTPException(status_code=404, detail="ResearchRun not found")
-        return track
+        actor: SessionActor,
+    ) -> CancelExperimentReceipt | JSONResponse:
+        return _runtime(request).experiments.cancel(actor, id, command)
 
     @app.get("/api/billing/usage")
     def billing_usage(request: Request):
@@ -1392,301 +1223,9 @@ def create_app(
         return {**runtime.research_runs.quota_usage(researcher_id),
                 "tracking": runtime.daily_tracks.quota_usage(researcher_id)}
 
-    @app.get("/api/daily-tracks", response_model=DailyTrackList)
-    def list_daily_tracks(
-        request: Request,
-        cursor: str | None = Query(default=None, min_length=1, max_length=1024),
-        limit: int = Query(default=20, ge=1, le=50),
-    ) -> DailyTrackList:
-        try:
-            return _runtime(request).daily_tracks.list(
-                _researcher_id(request),
-                cursor=cursor,
-                limit=limit,
-            )
-        except DailyTrackInvalidCursor as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
-        except DailyTrackTemporarilyUnavailable as error:
-            raise HTTPException(
-                status_code=503,
-                detail="DailyTrack listing is temporarily unavailable",
-            ) from error
 
-    @app.get("/api/daily-tracks/comparison", response_model=DailyTrackComparison)
-    def compare_daily_tracks(
-        request: Request,
-        track_id: Annotated[
-            list[Annotated[str, Field(min_length=1, max_length=128)]],
-            Query(min_length=1, max_length=20),
-        ],
-    ) -> DailyTrackComparison:
-        try:
-            return _runtime(request).daily_tracks.compare(_researcher_id(request), track_id)
-        except ValueError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
-
-    @app.get("/api/daily-tracks/{track_id}", response_model=DailyTrackDetail)
-    def get_daily_track(request: Request, track_id: str) -> DailyTrackDetail:
-        try:
-            track = _runtime(request).daily_tracks.get(_researcher_id(request), track_id)
-        except DailyTrackDetailUnavailable as error:
-            raise HTTPException(
-                status_code=503,
-                detail="DailyTrack detail is unavailable",
-            ) from error
-        if track is None:
-            raise HTTPException(status_code=404, detail="DailyTrack not found")
-        return track
-
-    @app.post(
-        "/api/daily-tracks/{track_id}/events/query",
-        response_model=StrategyEventPageResponse,
-    )
-    def query_track_events(request: Request, track_id: str, query: StrategyEventQueryInput):
-        owned = TypeAdapter(DailyTrackResultSectionInput).validate_python(
-            {
-                **query.model_dump(),
-                "track_id": track_id,
-            }
-        )
-        try:
-            result = _runtime(request).daily_tracks.get_result_section(
-                _researcher_id(request),
-                owned,
-            )
-        except DailyTrackInvalidCursor as error:
-            raise HTTPException(status_code=400, detail="Invalid result cursor") from error
-        except DailyTrackResultUnavailable as error:
-            raise HTTPException(status_code=409, detail="Result is not available") from error
-        except (DailyTrackResultReadFailed, DailyTrackTemporarilyUnavailable) as error:
-            raise HTTPException(status_code=503, detail="Result is unavailable") from error
-        if result is None:
-            raise HTTPException(status_code=404, detail="DailyTrack not found")
-        return result
-
-    @app.post(
-        "/api/daily-tracks/{track_id}/holdings/query",
-        response_model=HoldingPageResponse,
-    )
-    def query_track_holdings(request: Request, track_id: str, query: HoldingQueryInput):
-        owned = TypeAdapter(DailyTrackResultSectionInput).validate_python(
-            {
-                **query.model_dump(),
-                "track_id": track_id,
-            }
-        )
-        try:
-            result = _runtime(request).daily_tracks.get_result_section(
-                _researcher_id(request),
-                owned,
-            )
-        except DailyTrackInvalidCursor as error:
-            raise HTTPException(status_code=400, detail="Invalid result cursor") from error
-        except DailyTrackResultUnavailable as error:
-            raise HTTPException(status_code=409, detail="Result is not available") from error
-        except (DailyTrackResultReadFailed, DailyTrackTemporarilyUnavailable) as error:
-            raise HTTPException(status_code=503, detail="Result is unavailable") from error
-        if result is None:
-            raise HTTPException(status_code=404, detail="DailyTrack not found")
-        return result
-
-    @app.get(
-        "/api/daily-tracks/{track_id}/common-input-observations",
-        response_model=DailyTrackCommonInputObservationsResultSection,
-    )
-    def get_track_common_inputs(
-        request: Request,
-        track_id: str,
-        cursor: str | None = Query(default=None, min_length=1, max_length=1024),
-        limit: int = Query(default=20, ge=1, le=50),
-    ) -> DailyTrackCommonInputObservationsResultSection:
-        try:
-            result = _runtime(request).daily_tracks.get_result_section(
-                _researcher_id(request),
-                DailyTrackCommonInputObservationsResultSectionInput(
-                    track_id=track_id,
-                    section="common_input_observations",
-                    cursor=cursor,
-                    limit=limit,
-                ),
-            )
-        except DailyTrackInvalidCursor as error:
-            raise HTTPException(status_code=400, detail="Invalid or stale result cursor") from error
-        except DailyTrackResultUnavailable as error:
-            raise HTTPException(
-                status_code=409, detail="DailyTrack result is not available"
-            ) from error
-        except (DailyTrackResultReadFailed, DailyTrackTemporarilyUnavailable) as error:
-            raise HTTPException(
-                status_code=503, detail="DailyTrack result is unavailable"
-            ) from error
-        if result is None:
-            raise HTTPException(status_code=404, detail="DailyTrack not found")
-        return result
-
-    @app.delete(
-        "/api/daily-tracks/{track_id}",
-        status_code=status.HTTP_204_NO_CONTENT,
-    )
-    def delete_daily_track(request: Request, track_id: str) -> None:
-        try:
-            deleted = _runtime(request).daily_tracks.delete(_researcher_id(request), track_id)
-        except DailyTrackDeleteConflict as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        if not deleted:
-            raise HTTPException(status_code=404, detail="DailyTrack not found")
-
-    @app.post(
-        "/api/daily-tracks/{track_id}/refresh",
-        response_model=DailyTrackSummary,
-        status_code=status.HTTP_202_ACCEPTED,
-    )
-    def refresh_daily_track(
-        request: Request,
-        track_id: str,
-        command: RefreshDailyTrackCommand,
-    ) -> DailyTrackSummary:
-        try:
-            track = _runtime(request).daily_tracks.refresh(
-                _researcher_id(request), track_id, command
-            )
-        except TrackingSelectionError as error:
-            raise HTTPException(status_code=409, detail={
-                "code": error.code, "limit": error.limit,
-                "selected_track_ids": error.selected,
-            }) from error
-        except DailyTrackRefreshConflict as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        except DailyTrackRefreshUnavailable as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        except DailyTrackTemporarilyUnavailable as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
-        except ValueError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
-        if track is None:
-            raise HTTPException(status_code=404, detail="DailyTrack not found")
-        return track
-
-    @app.post(
-        "/api/daily-tracks/{track_id}/retry",
-        response_model=DailyTrackSummary,
-        status_code=status.HTTP_202_ACCEPTED,
-    )
-    def retry_daily_track(
-        request: Request,
-        track_id: str,
-        command: RetryDailyTrackCommand,
-    ) -> DailyTrackSummary:
-        try:
-            track = _runtime(request).daily_tracks.retry(_researcher_id(request), track_id, command)
-        except TrackingSelectionError as error:
-            raise HTTPException(status_code=409, detail={
-                "code": error.code, "limit": error.limit,
-                "selected_track_ids": error.selected,
-            }) from error
-        except DailyTrackRetryConflict as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        except DailyTrackRetryUnavailable as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        except DailyTrackTemporarilyUnavailable as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
-        except ValueError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
-        if track is None:
-            raise HTTPException(status_code=404, detail="DailyTrack not found")
-        return track
-
-    @app.post(
-        "/api/daily-tracks/{track_id}/stop",
-        response_model=DailyTrackSummary,
-        status_code=status.HTTP_202_ACCEPTED,
-    )
-    def stop_daily_track(
-        request: Request,
-        track_id: str,
-        command: StopDailyTrackCommand,
-    ) -> DailyTrackSummary:
-        try:
-            track = _runtime(request).daily_tracks.stop(_researcher_id(request), track_id, command)
-        except DailyTrackStopConflict as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        except DailyTrackStopUnavailable as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        except DailyTrackTemporarilyUnavailable as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
-        except ValueError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
-        if track is None:
-            raise HTTPException(status_code=404, detail="DailyTrack not found")
-        return track
-
+    install_public_research_schemas(app)
     return app
-
-
-def _batch_admission_validation_issues(
-    error: RequestValidationError,
-) -> list[ResearchBatchAdmissionIssue]:
-    body = error.body if isinstance(error.body, Mapping) else {}
-    return [
-        ResearchBatchAdmissionIssue(
-            code="INVALID_BATCH_INPUT",
-            field=_batch_validation_field(issue.get("loc", ())),
-            item_key=_batch_validation_item_key(body, issue.get("loc", ())),
-            message=str(issue.get("msg", "Research Batch input is invalid")),
-        )
-        for issue in error.errors()
-    ]
-
-
-def _batch_validation_field(location: object) -> str:
-    components = _batch_validation_components(location)
-    field = ""
-    for component in components:
-        if isinstance(component, int):
-            field = f"{field}[{component}]"
-        elif isinstance(component, str):
-            field = f"{field}.{component}" if field else component
-    return field or "batch"
-
-
-def _batch_validation_item_key(
-    body: Mapping[object, object],
-    location: object,
-) -> str | None:
-    components = _batch_validation_components(location)
-    for array_name in ("factors", "strategies"):
-        if array_name not in components:
-            continue
-        position = components.index(array_name)
-        ordinal = (
-            components[position + 1]
-            if position + 1 < len(components) and isinstance(components[position + 1], int)
-            else 20
-        )
-        items = body.get(array_name)
-        if not isinstance(items, list) or not 0 <= ordinal < len(items):
-            return None
-        item = items[ordinal]
-        if not isinstance(item, Mapping):
-            return None
-        item_key = item.get("item_key")
-        if not isinstance(item_key, str) or not item_key.strip():
-            return None
-        return item_key.strip()
-    return None
-
-
-def _batch_validation_components(location: object) -> list[str | int]:
-    if not isinstance(location, Sequence) or isinstance(location, (str, bytes)):
-        return []
-    return [
-        component
-        for component in location
-        if isinstance(component, (str, int))
-        and component not in {
-            "body", "factor_evaluation", "strategy_sweep", "independent_strategies",
-        }
-    ]
 
 
 def _runtime(request: Request) -> CoreRuntime:

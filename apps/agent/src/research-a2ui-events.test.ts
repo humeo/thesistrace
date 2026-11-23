@@ -133,7 +133,7 @@ describe("ResearchA2UIEventProjector", () => {
 
   it("does not forward unknown Activities and leaves ordinary MCP lifecycle intact", () => {
     const projector = new ResearchA2UIEventProjector();
-    const ordinary = toolStart("mcp-call", "get_research_context");
+    const ordinary = toolStart("mcp-call", "list_research_folders");
     expect(projector.project(ordinary)).toEqual({ activities: [], events: [ordinary] });
     expect(projector.project({
       activityType: "unregistered-activity",

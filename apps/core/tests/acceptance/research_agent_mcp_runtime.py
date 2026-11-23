@@ -19,34 +19,7 @@ from thesistrace.fixture import build_minimal_canonical_fixture
 from thesistrace.researcher import ResearcherService
 
 
-def publish_current_data(
-    settings: CoreSettings, *, daily_fields: bool = False, indicator_fields: bool = False,
-) -> tuple[str, ...]:
-    sessions = _weekday_sessions(date(2026, 8, 3), 75)
-    benchmark = PreparedBenchmarkSnapshots(settings.benchmark_mount).prepare(
-        (
-            BenchmarkLevel("2010-01-04", "3500"),
-            *(
-                BenchmarkLevel(session, str(4000 + index))
-                for index, session in enumerate(sessions)
-            ),
-        ),
-        published_at=datetime(2026, 9, 11, 12, tzinfo=UTC),
-    )
-    s3 = boto3.client(
-        "s3",
-        endpoint_url=settings.s3_endpoint_url,
-        aws_access_key_id=settings.s3_access_key_id,
-        aws_secret_access_key=settings.s3_secret_access_key,
-        region_name=settings.s3_region,
-    )
-    try:
-        try:
-            s3.create_bucket(Bucket=settings.s3_bucket)
-        except s3.exceptions.BucketAlreadyOwnedByYou:
-            pass
-    finally:
-        s3.close()
+def canonical_market(sessions: tuple[str, ...], asset_count: int) -> dict:
     template = build_minimal_canonical_fixture()
     instrument_template = template["instruments"][0]
     price = template["prices"][0]
@@ -55,7 +28,7 @@ def publish_current_data(
     industry = template["industry_membership"][0]
     instruments = []
     instrument_ids = []
-    for index in range(1, 52):
+    for index in range(1, asset_count + 1):
         ts_code = f"{index:06d}.SZ"
         instrument_id = f"equity:{ts_code}"
         instrument_ids.append(instrument_id)
@@ -67,7 +40,7 @@ def publish_current_data(
             }
         )
     universe = {"instrument_ids": instrument_ids, "status": "available"}
-    canonical = {
+    return {
         **template,
         "field_catalog": [
             next(
@@ -105,6 +78,49 @@ def publish_current_data(
             for instrument_id in instrument_ids
         ],
     }
+
+
+def omit_market_session(market, session):
+    market["research_calendar"].remove(session)
+    for table in ("prices", "trading_states", "price_limits", "base_pool"):
+        market[table] = [row for row in market[table] if row["session"] != session]
+    for universe, rows in market["liquidity_universes"].items():
+        market["liquidity_universes"][universe] = [row for row in rows if row["session"] != session]
+
+
+def publish_current_data(
+    settings: CoreSettings, *, daily_fields: bool = False, indicator_fields: bool = False,
+    previous: str | None = None, indicator_pending: bool = False, market: dict | None = None,
+    benchmark_closes: dict[str, str] | None = None,
+) -> tuple[str, ...]:
+    if market is None:
+        market = canonical_market(_weekday_sessions(date(2026, 8, 3), 75), 51)
+    canonical = market
+    sessions = tuple(canonical["research_calendar"])
+    benchmark = PreparedBenchmarkSnapshots(settings.benchmark_mount).prepare(
+        (
+            BenchmarkLevel("2010-01-04", "3500"),
+            *(
+                BenchmarkLevel(session, str(4000 + index), (benchmark_closes or {}).get(session))
+                for index, session in enumerate(sessions)
+            ),
+        ),
+        published_at=datetime(2026, 9, 11, 12, tzinfo=UTC),
+    )
+    s3 = boto3.client(
+        "s3",
+        endpoint_url=settings.s3_endpoint_url,
+        aws_access_key_id=settings.s3_access_key_id,
+        aws_secret_access_key=settings.s3_secret_access_key,
+        region_name=settings.s3_region,
+    )
+    try:
+        try:
+            s3.create_bucket(Bucket=settings.s3_bucket)
+        except s3.exceptions.BucketAlreadyOwnedByYou:
+            pass
+    finally:
+        s3.close()
     if daily_fields:
         from thesistrace.data.canonical_mapping import daily_basic_field_catalog
         from thesistrace.data.fields import DAILY_BASIC_FIELDS
@@ -137,7 +153,7 @@ def publish_current_data(
         raw = RawFinancialBatchStore(settings.data_mount)
         observations = FinancialIndicatorObservationStore(raw)
         collections = []
-        identities = {item["ts_code"]: item["instrument_id"] for item in instruments}
+        identities = {item["ts_code"]: item["instrument_id"] for item in canonical["instruments"]}
         end = sessions[-1].replace("-", "")
         for index, (code, instrument) in enumerate(identities.items(), 1):
             values = {
@@ -170,6 +186,9 @@ def publish_current_data(
             })))
         candidate = FinancialIndicatorCandidateStore(settings.data_mount).build(
             collection_evidence_sha256s=collections, instrument_ids=identities, sessions=sessions,
+            unresolved_sources=(
+                {next(iter(identities.values())): "2026-07-31"} if indicator_pending else {}
+            ),
         )
         generation = MountedGenerationStore(settings.data_mount).compose_with_indicator_candidate(
             generation.manifest_sha256, candidate,
@@ -181,14 +200,14 @@ def publish_current_data(
         ResearcherService(database).bootstrap(TEST_RESEARCHER)
         lifecycle = DatasetLifecycle(database, settings.data_mount)
         lifecycle.protect_candidate(
-            operation_id="research-agent-mcp-head",
+            operation_id=f"research-agent-mcp-head-{generation.manifest_sha256}",
             generation_manifest_sha256=generation.manifest_sha256,
             lease_seconds=60,
         )
         lifecycle.compare_and_swap_head(
-            expected_generation_manifest_sha256=None,
+            expected_generation_manifest_sha256=previous,
             candidate_generation_manifest_sha256=generation.manifest_sha256,
-            operation_id="research-agent-mcp-head",
+            operation_id=f"research-agent-mcp-head-{generation.manifest_sha256}",
             benchmark_snapshot_sha256=benchmark.sha256,
         )
     finally:
@@ -196,14 +215,16 @@ def publish_current_data(
     return sessions
 
 
-def run_research_worker_once(settings: CoreSettings) -> subprocess.CompletedProcess[str]:
+def run_research_worker_once(
+    settings: CoreSettings, *, role: str = "research"
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             sys.executable,
             "-m",
             "thesistrace.entrypoints.worker",
             "--role",
-            "research",
+            role,
             "--once",
         ],
         check=False,

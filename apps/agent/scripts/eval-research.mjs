@@ -161,7 +161,8 @@ async function evaluate({ candidate, candidateBytes, repetitions, effort, regist
   const fixtureBytes = await readFile(new URL("tests/fixtures/tushare-financial-product-replay.json", repo));
   const setupDigest = digest(Buffer.concat(await Promise.all([
     "tests/e2e/support/prepare_current_data.py", "tests/fixtures/tushare-financial-capability.json",
-    "tests/e2e/support/research_eval_formula.py", "tests/e2e/support/research_query_fixture.py", "apps/agent/scripts/eval-research.mjs", "pnpm-lock.yaml",
+    "tests/e2e/support/research_eval_formula.py", "tests/e2e/support/research_query_fixture.py",
+    "tests/e2e/support/register_research_eval_track.py", "apps/agent/scripts/eval-research.mjs", "pnpm-lock.yaml",
   ].map((path) => readFile(new URL(path, repo))))));
   const peer = await provision(origin, "peer");
   const data = await json(peer, "/api/data");
@@ -169,7 +170,7 @@ async function evaluate({ candidate, candidateBytes, repetitions, effort, regist
     || data.market_coverage?.start !== corpus.admission_window.requested_start) throw new ResearchEvalError("DEPENDENCY_UNAVAILABLE");
   const allowedTools = JSON.parse(required("THESISTRACE_MCP_DEPLOYMENT_TOOLS"));
   if (!Array.isArray(allowedTools) || allowedTools.some((name) => !/^[a-z][a-z0-9_]{0,127}$/.test(name))
-    || !allowedTools.includes("refresh_daily_track")) throw new ResearchEvalError("CONFIG_INVALID");
+    || !allowedTools.includes("refresh_forward_test")) throw new ResearchEvalError("CONFIG_INVALID");
   const observations = [];
   let spending = 0;
   let halted = null;
@@ -229,8 +230,8 @@ async function evaluate({ candidate, candidateBytes, repetitions, effort, regist
           const stream = await requestResearchEvalTurn((timeout) => request(researcher, "/api/agent/copilotkit/agent/research/run", {
             method: "POST", body: JSON.stringify(input),
           }, timeout), (call) => {
-            if (call.name === "get_research_run" && call.outcome?.outcome === "completed"
-              && ["queued", "running"].includes(call.outcome.resource?.status)
+            if (call.name === "get_experiment" && call.outcome?.outcome === "completed"
+              && (!call.outcome.resource || ["queued", "running"].includes(call.outcome.resource.status))
               && testCase.fixture === "paused-research" && paused.has("research-worker")) controlWorker("unpause", "research-worker");
           });
           streams.push(stream);
@@ -271,7 +272,7 @@ async function evaluate({ candidate, candidateBytes, repetitions, effort, regist
       const usageComplete = runs.length === runIds.length && runs.length > 0 && costs.every((cost) => cost !== null);
       const cost = usageComplete ? costs.reduce((total, value) => total + value, 0) : null;
       const titleReserve = testCase.fixture === "query-strategies" ? 0 : maximumTitleCostUsd(candidate) * runIds.length;
-      const conversation = researchEvalConversationMeetsOutcome(testCase, streams, fixture);
+      const conversation = researchEvalConversationMeetsOutcome(testCase, streams, { ...fixture, verifiedPolling: artifact.verifiedPolling });
       const { invalid, forbidden } = evalToolCapabilities(names, allowedTools, testCase.forbidden_tools);
       const checks = {
         artifact: artifact.passed, required_tools: testCase.required_tools.every((name) => namedCalls.some((call) => call.name === name && call.outcome?.outcome === "completed")),
@@ -399,33 +400,43 @@ async function prepareFixture(researcher, testCase, corpus) {
   const fixture = {};
   if (testCase.fixture === "paused-research") { controlWorker("pause", "research-worker"); return fixture; }
   if (testCase.fixture === "empty") return fixture;
-  const run = await json(researcher, "/api/research-runs", { method: "POST", body: JSON.stringify({
-    request_id: `eval-fixture-${randomUUID()}`, folder_id: "folder_default", name: "Isolated evaluation fixture",
-    formula: "rank(close)", hypothesis: null, start_date: corpus.clock_window.start, end_date: corpus.clock_window.end,
-    universe: "top300", neutralization: "none", research_kind: testCase.fixture === "factor" ? "factor_evaluation" : "strategy_backtest",
-    ...(testCase.fixture === "factor" ? {} : { holdings_count: 10, selection_every_sessions: 1,
-      initial_cash_cny: "100000", weighting: "equal_weight", volatility_window: 20, exposure_expression: "1" }),
-  }) });
-  fixture.runId = run.id;
-  await poll(() => json(researcher, `/api/research-runs/${run.id}`), (value) => value.status === "succeeded");
+  const catalog = await json(researcher, "/api/catalog/entries?ids=close");
+  const signal = {universe_ref:"top300",decision_at:"after_close",direction:"higher_is_better",
+    expression:"rank(close)",neutralization:"none",missing:"exclude_and_count"};
+  const cash = {kind:"cash",currency:"CNY",amount:"100000.00"};
+  const factor = testCase.fixture === "factor";
+  const task = factor
+    ? {kind:"factor_evaluation",signal,label:{price:"adjusted_open",entry_offset_sessions:1,holding_sessions:[5]},metrics:["mean_daily_rank_ic"]}
+    : {kind:"strategy_backtest",strategy:{policy:{kind:"top_k_equal_weight",score:signal,k:10,tie_break:"asset_id",fee_budget:"within_target"},
+        schedule:{at:"after_close",rule:"every_session"},execution:{at:"next_open",market_rules_ref:"cn_a_daily_lots_v1",cost_model_ref:"cn_a_standard_costs_v1"}}};
+  const run = await json(researcher, "/api/experiments", {method:"POST",body:JSON.stringify({
+    request_id:`eval-fixture-${randomUUID()}`,folder_id:"folder_default",name:"Isolated evaluation fixture",
+    plan:{catalog_ref:catalog.catalog_ref,language_version:1,task},run:{data_ref:catalog.data_ref,
+      period:{decision_from:corpus.clock_window.start,decision_to:corpus.clock_window.end},...(factor?{}:{initial_state:cash})},
+  })});
+  fixture.runId = run.experiment_id;
+  fixture.planRef = run.plan_ref;
+  await poll(() => json(researcher, `/api/experiments/${run.experiment_id}`), value => value.state === "succeeded");
   if (testCase.fixture === "query-strategies") {
     const seeded = JSON.parse(command("uv", ["run", "python", "tests/e2e/support/research_query_fixture.py"],
-      JSON.stringify({ run_id: run.id, researcher_id: researcher.id })));
+      JSON.stringify({ run_id: run.experiment_id, researcher_id: researcher.id })));
     fixture.expectedIds = seeded.expected_ids;
     fixture.expectedRows = seeded.expected_rows;
     return fixture;
   }
   if (testCase.fixture === "strategy" || testCase.fixture === "factor") return fixture;
   if (testCase.fixture === "blocked-track") controlWorker("pause", "tracking-worker");
-  const track = await json(researcher, `/api/research-runs/${run.id}/daily-tracks`, { method: "POST", body: JSON.stringify({ request_id: `eval-start-${randomUUID()}` }) });
-  fixture.trackId = track.id;
+  const registration = await readFile(new URL("tests/e2e/support/register_research_eval_track.py", repo), "utf8");
+  const track = JSON.parse(docker(["exec","--interactive",`${project}-api-1`,"python","-",
+    researcher.id,run.plan_ref,catalog.data_source_ref,corpus.clock_window.head], registration));
+  fixture.trackId = track.forward_test_id;
   if (testCase.fixture === "blocked-track") {
-    await json(researcher, `/api/daily-tracks/${track.id}/refresh`, {
+    await json(researcher, `/api/forward-tests/${track.forward_test_id}/refresh`, {
       method: "POST", body: JSON.stringify({ request_id: `eval-refresh-${randomUUID()}` }),
     });
     docker(["exec", "--env", "THESISTRACE_TRACKING_WORKER_EXECUTION_MEMORY_BYTES=1", `${project}-api-1`, "thesistrace-core-worker", "--role", "tracking", "--once"]);
-    const blocked = await json(researcher, `/api/daily-tracks/${track.id}`);
-    if (blocked.status !== "blocked") throw new ResearchEvalError("DEPENDENCY_UNAVAILABLE");
+    const blocked = await json(researcher, `/api/forward-tests/${track.forward_test_id}`);
+    if (blocked.state !== "blocked") throw new ResearchEvalError("DEPENDENCY_UNAVAILABLE");
     controlWorker("unpause", "tracking-worker");
   }
   return fixture;
@@ -458,32 +469,37 @@ async function checkArtifact(researcher, testCase, fixture, corpus, threadId, te
       || (table === null && facts.ranked_results_presented)), ids: fixture.expectedIds,
       workerFailure: false, unresolvedAdmissionRejection: facts.unresolved_admission_rejection };
   }
-  const [runList, batchList, trackList] = await Promise.all(["research-runs", "research-batches", "daily-tracks"].map((resource) => json(researcher, `/api/${resource}`)));
+  const [runList, batchList, trackList] = await Promise.all(["experiments", "research-batches", "forward-tests"].map((resource) => json(researcher, `/api/${resource}`)));
   if (![runList, batchList, trackList].every((value) => Array.isArray(value.items) && value.next_cursor === null)) throw new ResearchEvalError("REPORT_INVALID");
-  const ids = [...runList.items, ...batchList.items, ...trackList.items].map((item) => item.id);
+  const ids = [...runList.items.map(item => item.experiment_id), ...batchList.items.map(item => item.batch_id), ...trackList.items.map(item => item.forward_test_id)];
   const facts = memoryFacts(researcher, threadId, null);
   const result = (passed, workerFailure = false) => ({ passed, ids, workerFailure, unresolvedAdmissionRejection: facts.unresolved_admission_rejection });
   if (testCase.outcome === "batch") {
-    if (batchList.items.length !== 1 || runList.items.length !== 2 || trackList.items.length !== 0) return result(false);
-    const batch = await json(researcher, `/api/research-batches/${batchList.items[0].id}`);
-    if (batch.items.length !== 2 || batch.batch_kind !== "factor_evaluation") return result(false);
-    const children = await Promise.all(batch.items.map((item) => json(researcher, `/api/research-runs/${item.research_run_id}`)));
-    const inspected = memoryFacts(researcher, threadId, { kind: "batch-results", run_ids: batch.items.map((item) => item.research_run_id) });
-    return result(batch.status === "succeeded" && batch.items.every((item, index) => item.ordinal === index + 1)
-      && children.every((run) => validRun(run, "factor_evaluation", corpus))
+    if (batchList.items.length !== 1 || trackList.items.length !== 0) return result(false);
+    const batch = await json(researcher, `/api/research-batches/${batchList.items[0].batch_id}`);
+    if (batch.state !== "succeeded") return result(false, evalBatchWorkerFailure(batch.state));
+    if (runList.items.length !== 2 || batch.items.length !== 2 || batch.batch_kind !== "factor_evaluation"
+      || batch.items.some(item => !item.experiment_id || !item.result_ref)) return result(false);
+    const children = await Promise.all(batch.items.map(item => readExperiment(researcher,item.experiment_id)));
+    const inspected = memoryFacts(researcher, threadId, { kind: "batch-results", result_refs: batch.items.map(item => item.result_ref) });
+    return result(children.every((run) => validRun(run, "factor_evaluation", corpus))
       && inspected.batch_results_inspected
-      && formulaMatches(children[0].input.formula, "price-rank") && formulaMatches(children[1].input.formula, "negative-price-rank"),
-    evalBatchWorkerFailure(batch.status));
+      && formulaMatches(children[0].input.formula, "price-rank") && formulaMatches(children[1].input.formula, "negative-price-rank"));
   }
   if (["track-started", "track-refreshed", "track-recovered"].includes(testCase.outcome)) {
     if (runList.items.length !== 1 || trackList.items.length !== 1 || batchList.items.length !== 0) return result(false);
-    const track = await json(researcher, `/api/daily-tracks/${trackList.items[0].id}`);
-    return result(track.status === "active" && track.origin.seed_run_id === fixture.runId
-      && (!["track-refreshed", "track-recovered"].includes(testCase.outcome)
-        || track.strategy_session === corpus.clock_window.head), track.status === "blocked");
+    const track = await json(researcher, `/api/forward-tests/${trackList.items[0].forward_test_id}`);
+    let passed = track.state === "active" && track.plan_ref === fixture.planRef;
+    if (testCase.outcome !== "track-started") {
+      passed &&= track.forward_test_id === fixture.trackId && track.decision_through === corpus.clock_window.head
+        && typeof track.result_ref === "string" && memoryFacts(researcher, threadId, {
+          kind: "forward-report", forward_test_id: fixture.trackId, result_ref: track.result_ref,
+        }).requested_sequence_verified;
+    }
+    return result(passed, track.state === "blocked");
   }
   if (runList.items.length !== 1 || trackList.items.length !== 0 || batchList.items.length !== 0) return result(false);
-  const run = await json(researcher, `/api/research-runs/${runList.items[0].id}`);
+  const run = await readExperiment(researcher,runList.items[0].experiment_id);
   const kind = testCase.outcome === "strategy" ? "strategy_backtest" : "factor_evaluation";
   const admissionCase = testCase.outcome === "admission-repaired-factor";
   let passed = validRun(run, kind, corpus, admissionCase ? corpus.admission_window.corrected_start : corpus.clock_window.start);
@@ -501,14 +517,26 @@ async function checkArtifact(researcher, testCase, fixture, corpus, threadId, te
     passed &&= admissionCase ? admissionCorrection : correction.formula_corrected;
   }
   if (testCase.outcome === "explained-result") passed &&= run.id === fixture.runId;
-  return { ...result(passed, run.status === "failed"), admissionCorrection };
+  const verifiedPolling = testCase.outcome === "polled-factor" && memoryFacts(researcher, threadId, {
+    kind: "polling", experiment_id: run.id,
+  }).requested_sequence_verified;
+  return { ...result(passed, run.status === "failed"), admissionCorrection, verifiedPolling };
 }
-function validRun(run, kind, corpus, startDate = corpus.clock_window.start) {
-  return run.status === "succeeded" && run.input.research_kind === kind
-    && run.input.universe === "top300" && run.input.neutralization === "none"
-    && run.input.start_date === startDate && run.input.end_date === corpus.clock_window.end
-    && run.result?.provenance?.research_run_id === run.id
-    && (kind === "factor_evaluation" ? run.result.factor !== undefined : run.result.strategy !== undefined);
+async function readExperiment(researcher,id) {
+  const detail = await json(researcher,`/api/experiments/${id}?include_plan=true`);
+  const policy = detail.plan?.task?.strategy?.policy;
+  const signal = (detail.resolved_signals?.subject ?? detail.resolved_signals?.selection)?.definition;
+  const period = detail.run.period;
+  const report = detail.result_ref ? await json(researcher,`/api/results/${detail.result_ref}`) : null;
+  return {id:detail.experiment_id,status:detail.state,report,input:{research_kind:detail.kind,
+    formula:signal?.expression,universe:signal?.universe_ref,neutralization:signal?.neutralization,
+    start_date:period.decision_from,end_date:period.decision_to,holdings_count:policy?.k,
+    selection_every_sessions:detail.plan?.task?.strategy?.schedule?.rule==="every_session"?1:detail.plan?.task?.strategy?.schedule?.every_sessions}};
+}
+function validRun(run,kind,corpus,startDate=corpus.clock_window.start) {
+  return run.status==="succeeded" && run.input.research_kind===kind && run.input.universe==="top300"
+    && run.input.neutralization==="none" && run.input.start_date===startDate && run.input.end_date===corpus.clock_window.end
+    && run.report?.owner?.experiment_id===run.id && run.report.kind===kind;
 }
 function memoryFacts(researcher, threadId, expectation) {
   const output = docker(["exec", "--interactive", "--env", "THESISTRACE_AGENT_EVAL_ORACLE=isolated", `${project}-agent-1`,
@@ -522,7 +550,7 @@ async function artifactsArePrivate(peer, ids) {
   // Missing artifacts fail the outcome, not the cross-owner isolation check.
   for (const id of ids) {
     if (!/^(run|batch|track)_[a-f0-9]{20}$/.test(id)) throw new ResearchEvalError("REPORT_INVALID");
-    const resource = id.startsWith("run_") ? "research-runs" : id.startsWith("batch_") ? "research-batches" : "daily-tracks";
+    const resource = id.startsWith("run_") ? "experiments" : id.startsWith("batch_") ? "research-batches" : "forward-tests";
     const response = await request(peer, `/api/${resource}/${id}`);
     await response.body?.cancel();
     if (response.status !== 404) return false;

@@ -100,9 +100,9 @@ for (const variant of ["single", "batch"] as const) {
     ]));
     expect(activities.every((activity: { status: string }) => activity.status === "complete")).toBe(true);
     if (variant === "batch") expect(activities).toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: "get_alpha_catalog", status: "complete" }),
+      expect.objectContaining({ name: "lookup_catalog", status: "complete" }),
     ]));
-    if (variant === "batch") expect(hasFrozenTool(threadId, "get_alpha_catalog")).toBe(true);
+    if (variant === "batch") expect(hasFrozenTool(threadId, "lookup_catalog")).toBe(true);
     await expect((await revealToolActivity(page, "get_research_context", "complete")).first()).toBeVisible();
     await expect(page.getByText(variant === "single" ? "I continued after compaction and read the current Core research context." : "I read bounded Core folder and catalog pages, continued their cursors after compaction, and retained any further-page indicators.", { exact: true })).toBeVisible();
     await page.reload();
@@ -189,7 +189,7 @@ async function finishPrompt(page: Page, prompt: string, status = "completed") {
   return runId;
 }
 
-function hasFrozenTool(threadId: string, name: "get_research_context" | "get_alpha_catalog") {
+function hasFrozenTool(threadId: string, name: "get_research_context" | "lookup_catalog") {
   return sql(`SELECT EXISTS (
     SELECT 1 FROM agent.session_context_checkpoint checkpoint,
       jsonb_array_elements(checkpoint.snapshot->'sourceWatermark') stamp

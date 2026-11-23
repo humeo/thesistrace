@@ -16,12 +16,12 @@ describe("browser-safe chat timeline projection", () => {
     const projector = new ChatTimelineProjector({ persistToolActivity } as unknown as ResearchSessionRepository, THREAD_ID, RUN_ID);
     for (const status of ["running", "complete"] as const) {
       await projector.project(event({ type: EventType.CUSTOM, name: "research_code_mode_activity",
-        value: { toolCallId: "outer:external:1", name: "get_research_context", status } }));
+        value: { toolCallId: "outer:external:1", name: "list_research_folders", status } }));
     }
-    expect(persistToolActivity).toHaveBeenLastCalledWith(THREAD_ID, RUN_ID, "outer:external:1", "get_research_context", "complete");
+    expect(persistToolActivity).toHaveBeenLastCalledWith(THREAD_ID, RUN_ID, "outer:external:1", "list_research_folders", "complete");
     expect(projector.revision).toBe(2);
     await projector.project(event({ type: EventType.CUSTOM, name: "research_code_mode_activity",
-      value: { toolCallId: "outer:external:2", name: "get_research_context", status: "running", args: "private-canary" } }));
+      value: { toolCallId: "outer:external:2", name: "list_research_folders", status: "running", args: "private-canary" } }));
     expect(projector.revision).toBe(2);
   });
   it("keeps framework rendering calls out of persisted public tool activity", async () => {
@@ -75,7 +75,7 @@ describe("browser-safe chat timeline projection", () => {
       await projector.project(event({ type: EventType.TEXT_MESSAGE_CONTENT, messageId: "reused-agui-text", delta: text }));
       await projector.project(event({ type: EventType.TEXT_MESSAGE_END, messageId: "reused-agui-text" }));
       if (index < 2) {
-        await projector.project(event({ type: EventType.TOOL_CALL_START, toolCallId: `call-${index}`, toolCallName: "get_research_context" }));
+        await projector.project(event({ type: EventType.TOOL_CALL_START, toolCallId: `call-${index}`, toolCallName: "list_research_folders" }));
         await projector.project(event({ type: EventType.TOOL_CALL_RESULT, toolCallId: `call-${index}`, content: SAFE_TOOL_COMPLETED }));
       }
     }
@@ -106,7 +106,7 @@ describe("browser-safe chat timeline projection", () => {
     await projector.project(event({
       parentMessageId: "assistant-1",
       toolCallId: "tool-1",
-      toolCallName: "get_research_context",
+      toolCallName: "list_research_folders",
       type: EventType.TOOL_CALL_START,
     }));
     expect(persistAssistantMessage).toHaveBeenCalledWith(
@@ -119,7 +119,7 @@ describe("browser-safe chat timeline projection", () => {
       THREAD_ID,
       RUN_ID,
       "tool-1",
-      "get_research_context",
+      "list_research_folders",
       "running",
     );
     expect(JSON.stringify(persistToolActivity.mock.calls)).not.toContain("private-argument");
@@ -135,7 +135,7 @@ describe("browser-safe chat timeline projection", () => {
       THREAD_ID,
       RUN_ID,
       "tool-1",
-      "get_research_context",
+      "list_research_folders",
       "failed",
     );
     expect(JSON.stringify(persistToolActivity.mock.calls)).not.toContain(SAFE_TOOL_FAILED);
@@ -143,7 +143,7 @@ describe("browser-safe chat timeline projection", () => {
     await projector.project(event({
       parentMessageId: "assistant-1",
       toolCallId: "tool-2",
-      toolCallName: "list_research_runs",
+      toolCallName: "list_experiments",
       type: EventType.TOOL_CALL_START,
     }));
     await projector.project(event({
@@ -157,7 +157,7 @@ describe("browser-safe chat timeline projection", () => {
       THREAD_ID,
       RUN_ID,
       "tool-2",
-      "list_research_runs",
+      "list_experiments",
       "complete",
     );
   });

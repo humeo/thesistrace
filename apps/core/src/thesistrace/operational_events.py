@@ -283,6 +283,10 @@ def _safe_numeric_mapping(value: object) -> dict[str, int | float] | None:
     return safe
 
 
+def is_safe_event_identifier(value: str) -> bool:
+    return _SAFE_ID_PATTERN.fullmatch(value) is not None
+
+
 def _is_safe_string(name: str, value: object) -> bool:
     if (
         not isinstance(value, str)
@@ -293,7 +297,7 @@ def _is_safe_string(name: str, value: object) -> bool:
     if name == "operation_id":
         return _SAFE_OPERATION_ID_PATTERN.fullmatch(value) is not None
     if name in _ID_FIELDS:
-        return _SAFE_ID_PATTERN.fullmatch(value) is not None
+        return is_safe_event_identifier(value)
     if name == "pool":
         return value in {"research", "batch-research"}
     if name == "worker_role":

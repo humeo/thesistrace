@@ -33,7 +33,7 @@ compose() {
     grep -F '"type":"RUN_STARTED"' "$evidence_root/run.sse" >/dev/null
     grep -F '"type":"TOOL_CALL_START"' "$evidence_root/run.sse" >/dev/null
     grep -F '"toolCallName":"execute_typescript"' "$evidence_root/run.sse" >/dev/null
-    grep -F '"name":"get_research_context"' "$evidence_root/run.sse" >/dev/null
+    grep -F '"name":"list_research_folders"' "$evidence_root/run.sse" >/dev/null
     node "$agent_root/scripts/assert-safe-tool-sse.mjs" "$evidence_root/run.sse"
     grep -F '"type":"TEXT_MESSAGE_CONTENT"' "$evidence_root/run.sse" >/dev/null
     grep -F '"type":"RUN_FINISHED"' "$evidence_root/run.sse" >/dev/null

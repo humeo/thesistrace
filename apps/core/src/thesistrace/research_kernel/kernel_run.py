@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -23,9 +22,11 @@ from thesistrace.research_kernel.common_observations import (
     merge_common_input_sessions,
     record_common_input,
 )
+from thesistrace.research_kernel.daily_strategy import strategy_contract_checksum
 from thesistrace.research_kernel.direct_strategy import PythonProgram
 from thesistrace.research_kernel.exposure import validate_exposure
 from thesistrace.research_kernel.factor import build_forward_labels, evaluate_factor
+from thesistrace.research_kernel.factor_evidence import DEFAULT_FACTOR_LABELS, FactorLabels
 from thesistrace.research_kernel.framework_strategy import FrameworkModules
 from thesistrace.research_kernel.portfolio_weighting import PortfolioWeighting
 from thesistrace.research_kernel.serialization import canonical_json_bytes
@@ -174,15 +175,26 @@ class DirectStrategyRunInput:
         }
 
 
+@dataclass(frozen=True)
+class PolicyStrategyRunInput:
+    """An admitted built-in policy with its decision schedule and settlement terms."""
+    config_json: bytes
+
+    def contract_snapshot(self):
+        return json.loads(self.config_json)
+
+
 def strategy_input_from_snapshot(
     value: Mapping[str, object],
-) -> StrategyRunInput | DirectStrategyRunInput:
+) -> StrategyRunInput | DirectStrategyRunInput | PolicyStrategyRunInput:
     """Restore exactly one current strategy definition, without authoring defaults."""
     cost_names = {
         "initial_cash_cny", "commission_rate_all_in", "commission_min_cny",
         "stamp_duty_sell_rate", "transfer_fee_rate", "slippage_bps",
     }
     costs = {name: value[name] for name in cost_names}
+    if value.get("mode") == "policy":
+        return PolicyStrategyRunInput(canonical_json_bytes(value))
     if value.get("mode") == "direct":
         if set(value) != cost_names | {"mode", "program", "environment"}:
             raise KernelRunError("Direct Strategy snapshot fields are invalid")
@@ -216,10 +228,12 @@ class RunInput:
     _alpha_expression_json: bytes | None = field(repr=False)
     _field_bindings: tuple[tuple[str, str], ...] = field(repr=False)
     _effective_lookback: int = field(repr=False)
+    _program_terms: bytes | None = field(repr=False)
+    factor_labels: FactorLabels
     universe: str
     neutralization: str | None
     research_kind: Literal["factor_evaluation", "strategy_backtest"]
-    strategy: StrategyRunInput | DirectStrategyRunInput | None
+    strategy: StrategyRunInput | DirectStrategyRunInput | PolicyStrategyRunInput | None
     research_start_session: str | None
     research_end_session: str | None
 
@@ -233,11 +247,14 @@ class RunInput:
         universe: str,
         neutralization: str | None,
         research_kind: Literal["factor_evaluation", "strategy_backtest"],
-        strategy: StrategyRunInput | DirectStrategyRunInput | None,
+        strategy: StrategyRunInput | DirectStrategyRunInput | PolicyStrategyRunInput | None,
+        program_terms: Mapping | None = None,
+        factor_labels: FactorLabels = DEFAULT_FACTOR_LABELS,
         research_start_session: str | None = None,
         research_end_session: str | None = None,
     ) -> None:
-        direct = isinstance(strategy, DirectStrategyRunInput)
+        direct = (isinstance(strategy, DirectStrategyRunInput)
+                  or isinstance(strategy, PolicyStrategyRunInput) and alpha_expression is None)
         custom_signal = (isinstance(strategy, StrategyRunInput)
                          and "alpha" in strategy.modules_snapshot().programs())
         if (direct or custom_signal) and (
@@ -266,7 +283,10 @@ class RunInput:
             tuple(sorted((str(key), str(value)) for key, value in field_bindings.items())),
         )
         object.__setattr__(self, "_effective_lookback", effective_lookback)
+        object.__setattr__(self, "factor_labels", factor_labels)
         object.__setattr__(self, "strategy", strategy)
+        terms = canonical_json_bytes(program_terms) if program_terms else None
+        object.__setattr__(self, "_program_terms", terms)
         if direct:
             required_fields = set()
         else:
@@ -311,9 +331,15 @@ class RunInput:
     def validate_strategy_continuation(self, state: Mapping[str, object]) -> None:
         """Bind resumable decisions to the frozen implementation before restoring it."""
         decision = DECISION_STATE_ADAPTER.validate_python(state["decision_state"])
-        checksum = hashlib.sha256(canonical_json_bytes(calculation_definition(self))).hexdigest()
+        checksum = strategy_contract_checksum(calculation_definition(self))
         if state["contract_checksum"] != checksum:
             raise KernelRunError("Strategy continuation differs from the frozen contract")
+        if decision.mode == "awaiting_decision" and "schedule" in self.strategy_contract_snapshot():
+            return
+        if isinstance(self.strategy, PolicyStrategyRunInput):
+            if decision.mode != "policy":
+                raise KernelRunError("Unexpected built-in policy decision state")
+            return
         if isinstance(self.strategy, DirectStrategyRunInput):
             if (not isinstance(decision, DirectDecisionState)
                     or decision.program_sha256 != self.strategy.program_snapshot().source_sha256):
@@ -400,7 +426,10 @@ class RunInput:
     def strategy_contract_snapshot(self) -> dict[str, object]:
         if self.research_kind != "strategy_backtest" or self.strategy is None:
             raise KernelRunError("Strategy Backtest input is incomplete")
-        return self.strategy.contract_snapshot()
+        contract = self.strategy.contract_snapshot()
+        if self._program_terms is not None:
+            contract.update(json.loads(self._program_terms))
+        return contract
 
     def with_research_data(
         self,
@@ -417,6 +446,8 @@ class RunInput:
             neutralization=self.neutralization,
             research_kind=self.research_kind,
             strategy=self.strategy,
+            program_terms=json.loads(self._program_terms) if self._program_terms else None,
+            factor_labels=self.factor_labels,
             research_start_session=self.research_start_session,
             research_end_session=(
                 self.research_end_session if research_end_session is None else research_end_session
@@ -674,6 +705,8 @@ def _calculate_from_matrix(
             research_data,
             matrix,
             signal_sessions=period_sessions,
+            horizons=run_input.factor_labels.holding_sessions,
+            entry_offset=run_input.factor_labels.entry_offset_sessions,
             cancellation_check=cancellation_check,
         )
         if cancellation_check is not None:
@@ -746,7 +779,7 @@ def calculation_definition(
     strategy = run_input.strategy
     if run_input.research_kind != "strategy_backtest" or strategy is None:
         raise KernelRunError("Strategy calculation requires Strategy Backtest input")
-    strategy_contract = strategy.contract_snapshot()
+    strategy_contract = run_input.strategy_contract_snapshot()
     costs = {name: strategy_contract.pop(name) for name in (
         "commission_rate_all_in", "commission_min_cny", "stamp_duty_sell_rate", "transfer_fee_rate",
         "slippage_bps",

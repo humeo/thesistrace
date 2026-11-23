@@ -1,0 +1,278 @@
+"""Describe and query the immutable factor summaries published by the worker."""
+
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from decimal import Decimal
+from functools import cache
+from importlib.resources import files
+
+from thesistrace.publication import JsonPayload
+from thesistrace.research_kernel.strategy import strategy_event_id
+from thesistrace.research_run.models import FrozenResearchPlan
+
+
+@cache
+def report_tables() -> dict[str, dict]:
+    return json.loads(files(__package__).joinpath("report-tables.json").read_bytes())
+
+
+def published_metric_values(report):
+    """The query index and the report use the same published scalar observations."""
+    values = []
+    for row in report["summary"]:
+        if row["reason"] == "grouped_result":
+            continue
+        key = {
+            "id": row["metric_id"], "version": row["metric_version"],
+            "period": {"from": row["period_from"], "to": row["period_to"]},
+        }
+        if "horizon_sessions" in row:
+            key["horizon_sessions"] = row["horizon_sessions"]
+        values.append(
+            {"key": key, "unit": row["unit"], "value": row["value"], "reason": row["reason"]}
+        )
+    return values
+
+
+def factor_report(frozen: FrozenResearchPlan, periods: list[dict]) -> JsonPayload:
+    task = frozen.definition["task"]
+    horizons = task["label"]["holding_sessions"]
+    selection = task["metrics"]
+    window = {
+        "from": frozen.run["period"]["decision_from"],
+        "to": frozen.run["period"]["decision_to"],
+    }
+    full = {p["horizon"]: p for p in periods if p["granularity"] == "all"}
+    coverage = full[horizons[0]]["coverage"]
+    algorithms = {
+        "mean_daily_rank_ic": (
+            "Daily Spearman rank correlation, averaged across valid sessions.",
+            "factor_summary",
+        ),
+        "quintile_returns": (
+            "Daily equal-weight forward returns by average rank in five groups.",
+            "factor_quantile_returns",
+        ),
+    }
+    metrics = [
+        {
+            "key": {"id": name, "version": "1"},
+            "unit": "ratio",
+            "minimum_pairs": 30,
+            "method": algorithms[name][0],
+            "result_table": algorithms[name][1],
+        }
+        for name in selection
+    ]
+    rows = []
+    for name in selection:
+        for horizon in horizons:
+            observation = full[horizon]
+            grouped = name == "quintile_returns"
+            count_key = "quantile_valid_session_count" if grouped else "rank_ic_valid_session_count"
+            value = None if grouped else observation["summary"]["rank_ic"]["mean"]
+            rows.append(
+                {
+                    "metric_id": name,
+                    "metric_version": "1",
+                    "horizon_sessions": horizon,
+                    "period_from": window["from"],
+                    "period_to": window["to"],
+                    "value": value,
+                    "unit": "ratio",
+                    "valid_sessions": observation["coverage"][count_key],
+                    "reason": "grouped_result"
+                    if grouped
+                    else ("no_valid_sessions" if value is None else None),
+                }
+            )
+    tables = []
+    for name in (
+        "factor_summary",
+        "factor_daily_stats",
+        "factor_missing_counts",
+        "factor_quantile_returns",
+        "factor_samples",
+    ):
+        if name == "factor_quantile_returns" and "quintile_returns" not in selection:
+            continue
+        descriptor = deepcopy(report_tables()[name])
+        if name == "factor_daily_stats" and "mean_daily_rank_ic" not in selection:
+            descriptor["columns"] = [
+                column
+                for column in descriptor["columns"]
+                if column["name"] not in ("rank_ic", "reason")
+            ]
+            descriptor["default_select"] = [column["name"] for column in descriptor["columns"]]
+        tables.append(
+            {
+                **descriptor,
+                "window": window,
+                "availability": "available",
+                "evidence_ref": None,
+                "expires_at": None,
+            }
+        )
+    return JsonPayload(
+        {
+            "metrics": metrics,
+            "tables": tables,
+            "summary": rows,
+            "coverage": {
+                "window": window,
+                "eligible": coverage["alpha_candidate_count"],
+                "paired": coverage["sample_count"] if len(horizons) == 1 else None,
+                "valid_sessions": rows[0]["valid_sessions"] if len(rows) == 1 else None,
+            },
+        }
+    )
+
+
+def portfolio_report(
+    frozen, final_values, sessions, buys_on, config, closing_nav, drawdown
+):
+    benchmark_levels = config.get("benchmark_levels", {})
+    partial = config.get("settled_at")
+    terminal = final_values["terminal_strategy_state"]
+    summary = final_values["strategy_summary"]
+    metrics = summary["metrics"]
+    end = sessions[-2] if partial else terminal["session"]
+    last_valued = end + "T15:00:00+08:00"
+    at = partial or last_valued
+    account_day = terminal["last_daily_observation"]
+    if config.get("dynamic_cutoff"):
+        at = account_day.get("open_as_of") or last_valued
+    start = sessions[0]
+    window = {"from": start, "to": at[:10]}
+    valuation_window = {"from": start, "to": end}
+    table_windows = {
+        "terminal_holdings": {"from": at[:10], "to": at[:10]},
+        "portfolio_daily_account": valuation_window,
+    }
+    initial = Decimal(summary["initial_cash_cny"])
+    baseline_at = config.get("starting_portfolio", {}).get("as_of")
+    benchmark_at = baseline_at or start + "T15:00:00+08:00"
+    basis = benchmark_levels.get(benchmark_at[:10])
+    last = benchmark_levels.get(end)
+    benchmark_reason = "benchmark_close_unavailable" if basis is None or last is None else None
+    values = {
+        "total_return": (
+            "1",
+            "ratio",
+            float(closing_nav / initial - 1),
+            "Last closing net assets divided by initial equity, minus one.",
+        ),
+        "max_drawdown": (
+            "1",
+            "ratio",
+            float(drawdown),
+            "Maximum decline from a previous closing equity peak.",
+        ),
+        "turnover": (
+            "1",
+            "ratio",
+            metrics["turnover"]["average_rebalance"],
+            "Mean one-way turnover per rebalance.",
+        ),
+        "total_fees": (
+            "1",
+            "CNY",
+            metrics["transaction_costs"]["cumulative_amount"],
+            "Total settled transaction fees.",
+        ),
+        "benchmark_return": (
+            "close-1",
+            "ratio",
+            float(Decimal(last) / Decimal(basis) - 1) if not benchmark_reason else None,
+            "CSI 300 closing index return from the fixed benchmark baseline.",
+        ),
+    }
+    return JsonPayload(
+        {
+            "tables": [
+                {
+                    **report_tables()[item["table"]],
+                    "window": table_windows.get(item["table"], window),
+                    "availability": "available",
+                    "expires_at": None,
+                    "evidence_ref": None,
+                }
+                for item in frozen.evidence_policy["tables"]
+            ],
+            "metrics": [
+                {
+                    "key": {"id": key, "version": version},
+                    "unit": unit,
+                    "minimum_pairs": None,
+                    "method": method,
+                    "result_table": "portfolio_summary",
+                }
+                for key, (version, unit, _, method) in values.items()
+            ],
+            "summary": [
+                {
+                    "metric_id": key,
+                    "metric_version": version,
+                    "period_from": start,
+                    "period_to": at[:10] if key in {"total_fees", "turnover"} else end,
+                    "value": value,
+                    "unit": unit,
+                    "reason": benchmark_reason
+                    if key == "benchmark_return"
+                    else "no_rebalance"
+                    if value is None
+                    else None,
+                }
+                for key, (version, unit, value, _) in sorted(values.items())
+            ],
+            "coverage": {
+                "window": window,
+                "eligible": None,
+                "paired": None,
+                "valid_sessions": None,
+            },
+            "account_snapshot": {
+                "currency": "CNY",
+                "as_of": at,
+                "cash": format(Decimal(terminal["net_cash"]), ".2f"),
+            },
+            "last_valued_at": last_valued,
+            "valuation_basis": "session_close",
+            "return_baseline": {"as_of": baseline_at, "net_asset_value": format(initial, ".2f")},
+            "benchmark_baseline": {
+                "id": "csi300-price-index-close",
+                "as_of": benchmark_at,
+                "level": float(basis) if basis is not None else None,
+                "reason": None if basis is not None else "benchmark_close_unavailable",
+            },
+            "benchmark_levels": benchmark_levels,
+            "locked_shares": buys_on(at[:10]),
+            "pending_assets": pending_assets(terminal),
+            "pending_target_id": (
+                strategy_event_id(
+                    "target",
+                    terminal["contract_checksum"],
+                    terminal["pending_target"]["decision_session"],
+                )
+                if terminal["pending_target"] is not None
+                else None
+            ),
+        }
+    )
+
+def pending_assets(terminal):
+    target = terminal["pending_target"]
+    if target is None:
+        return []
+    observed = terminal["last_daily_observation"]
+    if "pending_open_assets" in observed:
+        return observed["pending_open_assets"]
+    allocation = target["allocation"] or {}
+    assets = set(allocation.get("instrument_ids", ())) | set(target["position_limits"])
+    if allocation.get("mode") == "rebalance":
+        retained = set(allocation.get("retained_instrument_ids", ()))
+        assets.update(p["instrument_id"] for p in terminal["positions"]
+                      if p["instrument_id"] not in retained)
+    return sorted(assets)

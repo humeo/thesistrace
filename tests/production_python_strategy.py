@@ -12,7 +12,6 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
-
 from thesistrace.research_kernel.batch_program import PreparedProgramBlock
 from thesistrace.research_kernel.daily_strategy import prepare_daily_strategy
 from thesistrace.research_kernel.direct_strategy import PythonProgram
@@ -207,7 +206,7 @@ def compute(data, state):
     )
 '''
     prepared = PreparedProgramBlock(data, PythonProgram(source=source), PythonStrategyRuntime(),
-                                    sessions, 0)
+                                    {day: i for i, day in enumerate(sessions)})
     dates, instruments, output, result = prepared.compute(sessions[0], {}, {"positions": []})
     assert dates == sessions[:128] and instruments == (stock,)
     np.testing.assert_array_equal(output["weights"], np.ones((1, 128), dtype=bool))

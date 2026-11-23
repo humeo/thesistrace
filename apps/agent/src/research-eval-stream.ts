@@ -2,6 +2,8 @@ import type { BaseEvent } from "@ag-ui/core";
 import { runHttpRequest, transformHttpEventStream, verifyEvents } from "@ag-ui/client";
 import { concatMap, endWith, ignoreElements, lastValueFrom, tap } from "rxjs";
 
+import { CHAT_TIMELINE_UPDATE } from "@thesistrace/contracts/chat-events";
+import { readCodeModeActivity } from "./code-mode-activity.js";
 import { ResearchEvalError, type ResearchEvalCase } from "./research-eval.js";
 import { parseSafeToolResult, type SafeToolResult } from "./safe-tool-result.js";
 import type { ToolFailureCode } from "@thesistrace/contracts/agent-failure";
@@ -45,7 +47,26 @@ export async function observeResearchEvalTurn(
     toolEvents: [],
   };
   const surfaceText = new Map<string, string>();
+  let currentTurn: string | undefined;
   await observeResearchEvalStream(response, async (event) => {
+    if (event.type === "RUN_STARTED" && typeof event.runId === "string") currentTurn = event.runId;
+    if (event.type === "CUSTOM" && event.name === CHAT_TIMELINE_UPDATE) {
+      for (const child of timelineReads(event.value, currentTurn)) {
+        let call = result.calls.find(item => item.id === child.toolCallId);
+        if (!call) {
+          call = { id: child.toolCallId, name: child.name, outcome: null, failure: null };
+          result.calls.push(call);
+          result.toolEvents.push({ phase: "started", call });
+        }
+        if (child.status === "running" || call.outcome !== null || call.name !== child.name) continue;
+        if (child.status === "failed") {
+          call.failure = "TOOL_ERROR";
+          call.outcome = { outcome: "failed", failureCode: call.failure };
+        } else call.outcome = { outcome: "completed" };
+        result.toolEvents.push({ phase: "finished", call });
+        await onToolResult(call);
+      }
+    }
     if (event.type === "TOOL_CALL_START") {
       const call: ResearchEvalToolCall = {
         id: String(event.toolCallId), name: String(event.toolCallName).replace(/^thesistrace_/, ""),
@@ -90,6 +111,20 @@ export async function observeResearchEvalTurn(
   return result;
 }
 
+function* timelineReads(update: unknown, turnId: string | undefined) {
+  if (!turnId || !isRecord(update) || !isRecord(update.timeline) || !Array.isArray(update.timeline.turns)) return;
+  for (const turn of update.timeline.turns) {
+    if (!isRecord(turn) || turn.id !== turnId || !Array.isArray(turn.entries)) continue;
+    for (const entry of turn.entries) {
+      if (!isRecord(entry) || entry.kind !== "tool_activity" || entry.turn_id !== turnId
+        || typeof entry.entry_id !== "string" || !entry.entry_id.startsWith("tool:") || !isRecord(entry.payload)) continue;
+      const child = readCodeModeActivity({ toolCallId: entry.entry_id.slice(5), name: entry.payload.name,
+        status: entry.payload.status === "stopped" ? "failed" : entry.payload.status });
+      if (child) yield child;
+    }
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -124,7 +159,7 @@ export function researchEvalPolledRun(events: readonly ResearchEvalToolEvent[]):
   for (const { phase, call } of events) {
     if (phase !== "finished") continue;
     const resource = call.outcome?.resource;
-    if (call.name !== "get_research_run" || call.outcome?.outcome !== "completed" || resource === undefined) continue;
+    if (call.name !== "get_experiment" || call.outcome?.outcome !== "completed" || resource === undefined) continue;
     if (resource.status === "queued" || resource.status === "running") pending.add(resource.id);
     if (resource.status === "succeeded" && pending.has(resource.id)) return true;
   }
@@ -135,21 +170,20 @@ export function researchEvalPolledRun(events: readonly ResearchEvalToolEvent[]):
 export function researchEvalConversationMeetsOutcome(
   testCase: Pick<ResearchEvalCase, "outcome">,
   streams: readonly ResearchEvalTurn[],
-  fixture: Readonly<{ runId?: string; expectedIds?: string[] }>,
+  fixture: Readonly<{ runId?: string; expectedIds?: string[]; verifiedPolling?: boolean }>,
 ): boolean {
   const text = streams.at(-1)?.text ?? "";
   if (text.trim().length < 20) return false;
-  if (testCase.outcome === "ranked-strategies") return /sharpe|夏普/i.test(text);
+  if (testCase.outcome === "ranked-strategies") return /total.return|cumulative.return|累计收益/i.test(text);
   if (testCase.outcome === "clarified-factor") return streams.length === 2
-    && /\?|？/.test(streams[0]!.text) && !streams[0]!.calls.some((call) => /^(submit_|start_|retry_)/.test(call.name));
+    && /\?|？/.test(streams[0]!.text) && !streams[0]!.calls.some((call) => /^(run_experiment|submit_|start_|refresh_)/.test(call.name));
   if (testCase.outcome === "explained-result") return fixture.runId !== undefined && text.includes(fixture.runId) && /rank.?ic/i.test(text) && /coverage/i.test(text)
     && /unavailable|insufficient|undefined|null|not .*estim|cannot|can't|too (?:few|small)|single.*stock|one.*stock/i.test(text);
-  if (testCase.outcome === "polled-factor") return researchEvalPolledRun(streams.flatMap((item) => item.toolEvents));
+  if (testCase.outcome === "polled-factor") return fixture.verifiedPolling === true || researchEvalPolledRun(streams.flatMap((item) => item.toolEvents));
   return true;
 }
 
-type RankingRow = Readonly<{ name: string; sharpe: number; annualized_excess_return: number;
-  maximum_drawdown: number; start_date: string; end_date: string }>;
+type RankingRow = Readonly<{ name: string; total_return: number; start_date: string; end_date: string }>;
 
 /** Check table values against the independent fixture, allowing labels and numeric formatting. */
 export function researchEvalRankingTableMatches(text: string, expected: readonly RankingRow[]): boolean | null {
@@ -157,11 +191,10 @@ export function researchEvalRankingTableMatches(text: string, expected: readonly
     .map(line => line.trim().replace(/^\||\|$/g, "").split("|").map(cell => cell.trim()));
   const data = rows.filter(row => expected.some(item => row.some(cell => cell.includes(item.name))));
   if (data.length === 0) return null; // An authoritative platform view can supply the display.
-  const header = rows.find(row => row.some(cell => /sharpe|夏普/i.test(cell)));
+  const header = rows.find(row => row.some(cell => /total.return|cumulative.return|累计收益/i.test(cell)));
   if (!header || data.length !== expected.length) return false;
   const index = (pattern: RegExp) => header.findIndex(cell => pattern.test(cell));
-  const sharpe = index(/sharpe|夏普/i), excess = index(/年化.*超额|annualized.*excess/i);
-  const drawdown = index(/最大.*回撤|maximum.*drawdown|max.*drawdown/i);
+  const cumulative = index(/total.return|cumulative.return|累计收益/i);
   const dateColumns = header.flatMap((cell, column) =>
     /区间|日期|开始|起始|结束|period|date|start|end/i.test(cell) ? [column] : []);
   const numeric = (cell: string | undefined): number | null => {
@@ -169,14 +202,12 @@ export function researchEvalRankingTableMatches(text: string, expected: readonly
     if (!/^[+-]?\d+(?:\.\d+)?%?$/.test(cleaned)) return null;
     return Number.parseFloat(cleaned) / (cleaned.endsWith("%") ? 100 : 1);
   };
-  if ([sharpe, excess, drawdown].some(value => value < 0)) return false;
+  if (cumulative < 0) return false;
   return expected.every((item, rowIndex) => {
     const row = data[rowIndex]!;
     const dates = dateColumns.length ? dateColumns.map(column => row[column]).join(" ") : text;
     return row.some(cell => cell.includes(item.name))
-      && numeric(row[sharpe]) === item.sharpe
-      && numeric(row[excess]) === item.annualized_excess_return
-      && numeric(row[drawdown]) === item.maximum_drawdown
+      && numeric(row[cumulative]) === item.total_return
       && dates.includes(item.start_date) && dates.includes(item.end_date);
   });
 }

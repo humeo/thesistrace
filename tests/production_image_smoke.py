@@ -539,32 +539,53 @@ def _qualify_operator_receipt_cleanup(
 
 
 def _verify_startup(api_origin: str) -> dict[str, object]:
-    factor_accepted = _request_json(
-        api_origin,
-        "POST",
-        "/api/research-runs",
-        {
-            "request_id": "production-image-startup-factor-run",
-            "folder_id": "folder_default",
-            "name": "Production Image Smoke Factor Evaluation",
-            "hypothesis": "Factor evidence remains executable offline.",
-            "start_date": "2026-08-03",
-            "end_date": "2026-08-05",
-            "formula": "rank(close) + rank(revenue)",
-            "universe": "top300",
-            "neutralization": "none",
-            "research_kind": "factor_evaluation",
+    catalog = _request_json(api_origin, "GET", "/api/catalog/entries?ids=close&ids=revenue")
+    assert {item["id"] for item in catalog["items"]} == {"close", "revenue"}
+    plan = {
+        "catalog_ref": catalog["catalog_ref"], "language_version": 1,
+        "task": {
+            "kind": "factor_evaluation",
+            "signal": {
+                "expression": "rank(close) + rank(revenue)", "universe_ref": "top300",
+                "decision_at": "after_close", "direction": "higher_is_better",
+                "missing": "exclude_and_count", "neutralization": "none",
+            },
+            "label": {"price": "adjusted_open", "entry_offset_sessions": 1, "holding_sessions": [1]},
+            "metrics": ["mean_daily_rank_ic"],
         },
-    )
-    assert factor_accepted["status"] == "queued"
-    assert factor_accepted["research_kind"] == "factor_evaluation"
-    factor_run_id = str(factor_accepted["id"])
-    factor_detail = _wait_for_run(
-        api_origin,
-        factor_run_id,
-        research_kind="factor_evaluation",
-    )
-    return {"run_id": factor_run_id, "status": factor_detail["status"]}
+    }
+    run = {
+        "data_ref": catalog["data_ref"],
+        "period": {"decision_from": "2026-08-03", "decision_to": "2026-08-05"},
+    }
+    preview = _request_json(api_origin, "POST", "/api/research-plans/validate", {
+        "plan": plan, "context": {"mode": "historical", "run": run},
+    })
+    assert preview["valid"], preview
+    receipt = _request_json(api_origin, "POST", "/api/experiments", {
+        "request_id": "production-image-startup-factor-run",
+        "folder_id": "folder_default", "name": "Production Image Smoke Factor Evaluation",
+        "hypothesis": "Factor evidence remains executable offline.",
+        "plan": plan, "run": run, "expected_compile_hash": preview["compile_hash"],
+    })
+    assert receipt["state"] == "queued"
+    experiment_id = receipt["experiment_id"]
+    deadline = time.monotonic() + 60
+    until_next_poll = Event()
+    while time.monotonic() < deadline:
+        detail = _request_json_for_polling(api_origin, f"/api/experiments/{experiment_id}")
+        if detail is not None:
+            assert detail["state"] not in {"failed", "cancelled"}, detail
+            if detail["state"] == "succeeded":
+                break
+        until_next_poll.wait(0.1)
+    else:
+        raise AssertionError(f"Worker did not publish experiment {experiment_id}")
+    report = _request_json(api_origin, "GET", f"/api/results/{detail['result_ref']}")
+    assert report["owner"] == {"kind": "experiment", "experiment_id": experiment_id}
+    rows = _request_json(api_origin, "GET", f"/api/results/{detail['result_ref']}/tables/factor_summary")
+    assert rows["rows"][0]["values"]["metric_id"] == "mean_daily_rank_ic", rows
+    return {"experiment_id": experiment_id, "result_ref": detail["result_ref"], "state": detail["state"]}
 
 
 def _before_restart(
@@ -579,8 +600,6 @@ def _before_restart(
     overview = _request_json(api_origin, "GET", "/api/data")
     _assert_expected_overview(overview)
     _request_with_secret_canary(api_origin)
-    catalog = _request_json(api_origin, "GET", "/api/alpha/catalog")
-    identifiers = {field["identifier"] for field in catalog["fields"]}
     expected_identifiers = {
         "open",
         "high",
@@ -595,27 +614,17 @@ def _before_restart(
         "liabilities",
         "equity",
     }
-    assert identifiers >= expected_identifiers, {
-        "missing": sorted(expected_identifiers - identifiers),
-        "actual": sorted(identifiers),
-        "overview_generation": overview.get("generation_manifest_sha256"),
-        "catalog_generation": catalog.get("generation_manifest_sha256"),
-    }
-    assert identifiers.isdisjoint(
-        {
-            "open_adj",
-            "high_adj",
-            "low_adj",
-            "close_adj",
-            "volume_shares",
-            "turnover_amount_cny",
-        }
-    )
-    assert {builtin["identifier"] for builtin in catalog["builtins"]} >= {
-        "rank",
-        "lag",
-        "ts_mean",
-    }
+    aliases = {"open_adj", "high_adj", "low_adj", "close_adj", "volume_shares", "turnover_amount_cny"}
+    operators = {"rank", "lag", "ts_mean"}
+    query = urlencode({"ids": sorted(expected_identifiers | aliases | operators), "limit": 50},
+                      doseq=True)
+    catalog = _request_json(api_origin, "GET", f"/api/catalog/entries?{query}")
+    assert catalog["data_ref"] == overview["generation_manifest_sha256"]
+    fields = {item["id"] for item in catalog["items"]
+              if item["kind"] == "field" and item["detail"]["coverage"] is not None}
+    assert expected_identifiers <= fields
+    assert aliases.isdisjoint(item["id"] for item in catalog["items"])
+    assert operators == {item["id"] for item in catalog["items"] if item["kind"] == "operator"}
     _assert_private_operator_installed()
     folders = _request_json(api_origin, "GET", "/api/research-folders")
     assert folders["items"] == [
@@ -1720,10 +1729,10 @@ def _after_worker_loss(
     cancelled = _request_json(
         api_origin,
         "POST",
-        f"/api/research-runs/{cancel_run_id}/cancel",
+        f"/api/experiments/{cancel_run_id}/cancel",
         {"request_id": "production-image-smoke-cancel-command"},
     )
-    assert cancelled["status"] in {"cancelling", "cancelled"}
+    assert cancelled["state"] in {"cancelling", "cancelled"}
     terminal = _wait_for_run_status(api_origin, cancel_run_id, "cancelled", timeout=5)
     cancellation_latency_ms = round((time.monotonic() - cancel_started) * 1000, 3)
     assert cancellation_latency_ms <= 5_000

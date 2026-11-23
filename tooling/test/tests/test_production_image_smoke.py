@@ -268,12 +268,12 @@ def test_mcp_image_smoke_requires_graceful_restart_order(tmp_path: Path) -> None
     log.write_text(
         "\n".join(
             (
-                '{"component":"research_agent_mcp","tool_name":"submit_research_run"}',
+                '{"component":"research_agent_mcp","tool_name":"run_experiment"}',
                 "INFO:     Shutting down",
                 "INFO:     Application shutdown complete.",
                 "INFO:     Finished server process [6]",
                 "INFO:     Started server process [6]",
-                '{"component":"research_agent_mcp","tool_name":"get_research_run"}',
+                '{"component":"research_agent_mcp","tool_name":"get_experiment"}',
             )
         )
     )
@@ -283,10 +283,10 @@ def test_mcp_image_smoke_requires_graceful_restart_order(tmp_path: Path) -> None
     log.write_text(
         "\n".join(
             (
-                '{"component":"research_agent_mcp","tool_name":"submit_research_run"}',
+                '{"component":"research_agent_mcp","tool_name":"run_experiment"}',
                 "INFO:     Shutting down",
                 "INFO:     Started server process [6]",
-                '{"component":"research_agent_mcp","tool_name":"get_research_run"}',
+                '{"component":"research_agent_mcp","tool_name":"get_experiment"}',
             )
         )
     )
@@ -329,7 +329,7 @@ def test_mcp_image_smoke_reads_stopped_state_without_passed_phase_status(
         smoke._read_json(stopped)
 
 
-def test_mcp_image_smoke_retry_guidance_cannot_exceed_total_deadline(
+def test_mcp_image_smoke_polling_cannot_exceed_total_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     smoke = _load_mcp_smoke_module()
@@ -340,13 +340,13 @@ def test_mcp_image_smoke_retry_guidance_cannot_exceed_total_deadline(
             name: str,
             arguments: dict[str, object],
         ) -> object:
-            assert name == "get_research_run"
-            assert arguments == {"run_id": "run_deadline"}
+            assert name == "get_experiment"
+            assert arguments == {"id": "run_deadline"}
             return SimpleNamespace(
                 is_error=False,
                 structured_content={
-                    "status": "running",
-                    "retry_after_seconds": 86_400,
+                    "state": "running",
+                    "result_ref": None,
                 },
             )
 
@@ -363,16 +363,16 @@ def test_mcp_image_smoke_retry_guidance_cannot_exceed_total_deadline(
     anyio.run(exercise)
 
 
-def test_mcp_image_stdio_probe_requires_unique_order_and_clean_process_exit() -> None:
+def test_mcp_image_stdio_probe_requires_scoped_tools_and_clean_process_exit() -> None:
     smoke = _load_mcp_smoke_module()
     source = (
         Path(__file__).resolve().parents[3] / "tests" / "production_mcp_image_smoke.py"
     ).read_text()
 
-    assert len(smoke.SAFE_STDIO_TOOL_ORDER) == 18
-    assert len(set(smoke.SAFE_STDIO_TOOL_ORDER)) == 18
-    assert "tuple(names) == SAFE_STDIO_TOOL_ORDER" in source
-    assert "len(set(names)) == len(SAFE_STDIO_TOOL_ORDER)" in source
+    contract = json.loads((Path(__file__).resolve().parents[3] / "docs/research-api.schema.json").read_text())
+    assert smoke.SAFE_STDIO_TOOLS == set(contract["x-tools"]) - smoke.DANGEROUS_TOOLS
+    assert "set(names) == SAFE_STDIO_TOOLS" in source
+    assert "len(names) == len(SAFE_STDIO_TOOLS)" in source
     assert 'returncode == 0 and stdout_tail == b""' in source
     assert "process.stdin.close()" in source
 
@@ -432,13 +432,13 @@ def test_mcp_protocol_envelopes_are_incremental_closed_set_metadata(
         transport="streamable_http",
         direction="request",
         method="tools/call",
-        tool_name="submit_research_run",
+        tool_name="run_experiment",
     )
     smoke._record_protocol_envelope(
         transport="streamable_http",
         direction="response",
         method="tools/call",
-        tool_name="submit_research_run",
+        tool_name="run_experiment",
         outcome="succeeded",
     )
 
@@ -450,14 +450,14 @@ def test_mcp_protocol_envelopes_are_incremental_closed_set_metadata(
         {
             "direction": "request",
             "method": "tools/call",
-            "tool_name": "submit_research_run",
+            "tool_name": "run_experiment",
             "transport": "streamable_http",
         },
         {
             "direction": "response",
             "method": "tools/call",
             "outcome": "succeeded",
-            "tool_name": "submit_research_run",
+            "tool_name": "run_experiment",
             "transport": "streamable_http",
         },
     ]

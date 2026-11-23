@@ -112,8 +112,8 @@ def test_composite_formula_runs_and_starts_a_daily_track(tmp_path: Path) -> None
 
     with TestClient(create_app(settings)) as client:
         runtime = client.app.state.core_runtime
-        catalog = client.get("/api/alpha/catalog").json()
-        assert "rank" in {item["identifier"] for item in catalog["builtins"]}
+        catalog = client.get("/api/catalog/entries", params={"ids": "rank"}).json()
+        assert "rank" in {item["id"] for item in catalog["items"]}
         accepted = client.post(
             "/api/research-runs",
             json=_run_command(
@@ -515,11 +515,11 @@ def test_research_cancellation_event_follows_confirmation(tmp_path: Path) -> Non
             )
             assert child_ready.wait(timeout=20)
             cancelled = client.post(
-                f"/api/research-runs/{run_id}/cancel",
+                f"/api/experiments/{run_id}/cancel",
                 json={"request_id": "observability-cancellation-request"},
             )
             assert cancelled.status_code == 200
-            assert cancelled.json()["status"] == "cancelling"
+            assert cancelled.json()["state"] == "cancelling"
             assert "research_run_cancelled" not in {event["event"] for event in events}
             release_child.set()
             assert future.result(timeout=10) is True
@@ -585,7 +585,7 @@ def test_immediate_research_cancellation_event_follows_commit_without_attempt(
         )
 
         assert outcome is not None
-        assert outcome.run.status == "cancelled"
+        assert outcome.state == "cancelled"
         assert events == [
             {
                 "component": "core_api",
@@ -970,7 +970,7 @@ def test_2010_to_latest_market_financial_and_composite_runs_commit_multiple_chun
                     release_execution.set()
                     if worker.is_alive():
                         cancelled = client.post(
-                            f"/api/research-runs/{run_id}/cancel",
+                            f"/api/experiments/{run_id}/cancel",
                             json={"request_id": f"long-research-cleanup-{index}"},
                         )
                         assert cancelled.status_code == 200, cancelled.text
@@ -3287,7 +3287,7 @@ def test_delete_races_linearize_with_cancel_and_stop(tmp_path: Path) -> None:
         def cancel_run():
             run_barrier.wait(timeout=10)
             return client.post(
-                f"/api/research-runs/{run_id}/cancel",
+                f"/api/experiments/{run_id}/cancel",
                 json={"request_id": "delete-cancel-race-cancel"},
             )
 

@@ -88,13 +88,15 @@ def test_http_discovery_reports_real_pool_pressure_and_recovers(
                         with anyio.fail_after(0.5):
                             assert (await http.get("/health/live")).status_code == 200
                         assert not discovery_finished.is_set()
-                    discovery_results.append(await client.call_tool("get_alpha_catalog", {}))
+                    discovery_results.append(await client.call_tool("lookup_catalog", {}))
                     for result in discovery_results:
                         assert result.is_error is True
-                        assert result.structured_content["code"] == "TEMPORARILY_UNAVAILABLE"
-                        assert result.structured_content["retryable"] is True
-                        assert result.structured_content["retry_after_seconds"] == 2
-                    for path in ("/api/data", "/api/alpha/catalog", "/api/research-folders"):
+                        assert result.structured_content["error"]["code"] == (
+                            "TEMPORARILY_UNAVAILABLE"
+                        )
+                        assert result.structured_content["error"]["retryable"] is True
+                        assert result.structured_content["error"]["retry_after_ms"] == 2000
+                    for path in ("/api/data", "/api/catalog/entries", "/api/research-folders"):
                         response = await http.get(path)
                         assert response.status_code == 503, (path, response.text)
                         assert "pool" not in response.text.lower()
@@ -169,7 +171,7 @@ def test_maximum_framework_batch_reaches_authorization_over_chunked_real_http(tm
                         assert response.status_code == 200, response.text
                         result = response.json()["result"]
                         assert result["isError"] is True
-                        assert result["structuredContent"]["code"] == "FORBIDDEN"
+                        assert result["structuredContent"]["error"]["code"] == "FORBIDDEN"
                     finally:
                         server.should_exit = True
     try:

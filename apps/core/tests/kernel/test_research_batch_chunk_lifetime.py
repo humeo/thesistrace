@@ -10,6 +10,7 @@ from thesistrace.research_batch.execution import (
     ResearchBatchExecutionItem,
     _ResearchWindow,
 )
+from thesistrace.research_kernel.factor_evidence import DEFAULT_FACTOR_LABELS
 
 
 class _ChunkPayload:
@@ -33,6 +34,7 @@ def test_factor_batch_prepares_one_shared_chunk_and_releases_it_before_yield(
         ),
     )
     immutable = SimpleNamespace(
+        factor_labels=DEFAULT_FACTOR_LABELS, collect_factor_samples=False,
         execution_plan=plan,
         data_admission=SimpleNamespace(
             first_research_session=date(2026, 8, 10),
@@ -70,8 +72,8 @@ def test_factor_batch_prepares_one_shared_chunk_and_releases_it_before_yield(
     monkeypatch.setattr(execution, "_read_shared_window", read_window)
     monkeypatch.setattr(
         execution,
-        "_factor_run_input",
-        lambda immutable_input, research_data: SimpleNamespace(
+        "kernel_input",
+        lambda immutable_input, research_data, **_period: SimpleNamespace(
             immutable_input=immutable_input,
             research_data=research_data,
         ),

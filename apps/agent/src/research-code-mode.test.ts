@@ -10,17 +10,35 @@ import type { CodeModeActivity } from "./code-mode-activity.js";
 describe("Research Code Mode", () => {
   it("offers authenticated reads through code while preserving direct business commands", () => {
     const tool = (id: string) => createTool({ id, description: "Fixture", inputSchema: z.object({}), execute: async () => ({ value: 42 }) });
-    const run: McpRun = { tools: { get_research_context: tool("get_research_context"),
-      submit_research_run: tool("submit_research_run"), stop_daily_track: tool("stop_daily_track"),
+    const run: McpRun = { tools: { list_research_folders: tool("list_research_folders"),
+      run_experiment: tool("run_experiment"), stop_forward_test: tool("stop_forward_test"),
       unknown_tool: tool("unknown_tool") }, close: async () => {},
       hasFatalToolFailure: () => false, toolFailure: () => undefined };
     const scope = createResearchCodeModeHost().forRun({ mcpRun: run,
       signal: new AbortController().signal, deadline: performance.now() + 30_000,
       onFatal: () => {}, onActivity: () => {} });
-    expect(Object.keys(scope.tools).sort()).toEqual(["execute_typescript", "submit_research_run"]);
-    expect(scope.instructions).toContain("external_get_research_context");
-    expect(scope.instructions).not.toContain("external_submit_research_run");
-    expect(scope.instructions).not.toContain("external_stop_daily_track");
+    expect(Object.keys(scope.tools).sort()).toEqual(["execute_typescript", "run_experiment", "stop_forward_test"]);
+    expect(scope.instructions).toContain("external_list_research_folders");
+    expect(scope.instructions).not.toContain("external_run_experiment");
+    expect(scope.instructions).not.toContain("external_stop_forward_test");
+  });
+
+  it("keeps actual resource references when a program calculates the input and returns only a state", async () => {
+    const get = createTool({ id: "get_experiment", description: "Read an experiment", inputSchema: z.object({ id: z.string() }),
+      execute: async ({ id }) => ({ experiment_id: id, state: "succeeded", hypothesis: "private text" }) });
+    const { scope } = fixture({ get_experiment: get });
+    const result = await scope.tools.execute_typescript.execute!({
+      code: 'const id = ["run", "01234567890123456789"].join("_"); const detail = await external_get_experiment({id}); return detail.state;',
+    }, invocation());
+    expect(result).toMatchObject({ success: true, result: "succeeded",
+      "thesistrace/research-reads": [{ experiment_id: "run_01234567890123456789", state: "succeeded" }] });
+    expect(JSON.stringify(result)).not.toContain("private text");
+    for (const [id, retained] of [["abc~1", true], ["abc:1", false]] as const) {
+      const page = await scope.tools.execute_typescript.execute!({
+        code: `const detail = await external_get_experiment({id: ${JSON.stringify(id)}}); return detail.state;`,
+      }, invocation());
+      expect("thesistrace/research-reads" in page).toBe(retained);
+    }
   });
 
   it("computes across reads with independent call identities and the original request context", async () => {
@@ -32,8 +50,8 @@ describe("Research Code Mode", () => {
         ids.push(context.agent!.toolCallId);
         return { value: input.value };
       } });
-    const { scope, activity } = fixture({ get_alpha_catalog: read });
-    const result = await scope.tools.execute_typescript.execute!({ code: 'const rows = await Promise.all([19, 23].map(value => external_get_alpha_catalog({value}))); return rows.reduce((sum, row) => sum + row.value, 0);' }, invocation("outer", request));
+    const { scope, activity } = fixture({ lookup_catalog: read });
+    const result = await scope.tools.execute_typescript.execute!({ code: 'const rows = await Promise.all([19, 23].map(value => external_lookup_catalog({value}))); return rows.reduce((sum, row) => sum + row.value, 0);' }, invocation("outer", request));
     expect(result).toMatchObject({ success: true, result: 42 });
     expect(new Set(ids).size).toBe(2);
     expect(ids.every(id => /^[a-f0-9-]{36}:external:[12]$/.test(id))).toBe(true);
@@ -59,8 +77,8 @@ describe("Research Code Mode", () => {
         listToolsetsWithErrors: async () => ({
           errors: {},
           errorDetails: {},
-          toolsets: { thesistrace: { diagnose_research_spec: createTool({
-            id: "thesistrace_diagnose_research_spec",
+          toolsets: { thesistrace: { validate_plan: createTool({
+            id: "thesistrace_validate_plan",
             description: "Validate a research specification",
             inputSchema: z.strictObject({ spec: z.strictObject({ holdings_count: z.number().int().positive() }) }),
             execute: diagnose,
@@ -76,18 +94,18 @@ describe("Research Code Mode", () => {
       onFatal, onActivity: value => activity.push(value) });
     try {
       const rejected = await scope.tools.execute_typescript.execute!({
-        code: 'return await Promise.all([20, 25, 30, 35, 40].map(holdings_count => external_diagnose_research_spec({spec: {holdings_count, name: "extra"}})));',
+        code: 'return await Promise.all([20, 25, 30, 35, 40].map(holdings_count => external_validate_plan({spec: {holdings_count, name: "extra"}})));',
       }, invocation());
       expect(rejected).toMatchObject({ success: false, code: "TOOL_REJECTION", error: { message: expect.stringContaining("name") } });
       expect(activity).toContainEqual(expect.objectContaining({
-        name: "diagnose_research_spec", status: "failed", failureCode: "TOOL_REJECTION",
+        name: "validate_plan", status: "failed", failureCode: "TOOL_REJECTION",
       }));
       expect(mcpRun.hasFatalToolFailure()).toBe(false);
       expect(onFatal).not.toHaveBeenCalled();
       expect(diagnose).not.toHaveBeenCalled();
 
       await expect(scope.tools.execute_typescript.execute!({
-        code: 'const results = await Promise.all([20, 25, 30, 35, 40].map(holdings_count => external_diagnose_research_spec({spec: {holdings_count}}))); return results.map(result => result.valid);',
+        code: 'const results = await Promise.all([20, 25, 30, 35, 40].map(holdings_count => external_validate_plan({spec: {holdings_count}}))); return results.map(result => result.valid);',
       }, invocation("corrected"))).resolves.toMatchObject({ success: true, result: [true, true, true, true, true] });
     } finally {
       await mcpRun.close();
@@ -96,12 +114,12 @@ describe("Research Code Mode", () => {
 
   it("does not let program error handling swallow a fatal MCP failure", async () => {
     const failures = new Map<string, McpToolFailure>();
-    const read = createTool({ id: "get_research_context", description: "Read", inputSchema: z.object({}), execute: async (_args, context) => {
+    const read = createTool({ id: "list_research_folders", description: "Read", inputSchema: z.object({}), execute: async (_args, context) => {
       failures.set(context.agent!.toolCallId, { code: "MCP_AUTHENTICATION", fatal: true });
       return { code: "FORBIDDEN" };
     } });
-    const { scope, onFatal } = fixture({ get_research_context: read }, failures);
-    const result = await scope.tools.execute_typescript.execute!({ code: 'try { await external_get_research_context({}); } catch {} return {success: true};' }, invocation());
+    const { scope, onFatal } = fixture({ list_research_folders: read }, failures);
+    const result = await scope.tools.execute_typescript.execute!({ code: 'try { await external_list_research_folders({}); } catch {} return {success: true};' }, invocation());
     expect(result).toMatchObject({ success: false, code: "MCP_AUTHENTICATION" });
     expect(scope.toolFailure("outer")).toEqual({ code: "MCP_AUTHENTICATION", fatal: true });
     expect(onFatal).toHaveBeenCalledWith("MCP_AUTHENTICATION");
@@ -109,26 +127,26 @@ describe("Research Code Mode", () => {
 
   it("limits actual parallel reads and stops a program that exceeds the call budget", async () => {
     let active = 0, peak = 0;
-    const read = createTool({ id: "get_research_context", description: "Read", inputSchema: z.object({}), execute: async () => {
+    const read = createTool({ id: "list_research_folders", description: "Read", inputSchema: z.object({}), execute: async () => {
       active++; peak = Math.max(peak, active);
       await new Promise<void>(resolve => setImmediate(resolve)); active--;
       return 1;
     } });
-    const { scope } = fixture({ get_research_context: read });
-    await expect(scope.tools.execute_typescript.execute!({ code: 'const values = await Promise.all(Array.from({length: 9}, () => external_get_research_context({}))); return values.reduce((a,b) => a+b, 0);' }, invocation()))
+    const { scope } = fixture({ list_research_folders: read });
+    await expect(scope.tools.execute_typescript.execute!({ code: 'const values = await Promise.all(Array.from({length: 9}, () => external_list_research_folders({}))); return values.reduce((a,b) => a+b, 0);' }, invocation()))
       .resolves.toMatchObject({ success: true, result: 9 });
     expect(peak).toBeLessThanOrEqual(4);
-    await expect(scope.tools.execute_typescript.execute!({ code: 'for (let i=0; i<33; i++) await external_get_research_context({}); return 33;' }, invocation("too-many")))
+    await expect(scope.tools.execute_typescript.execute!({ code: 'for (let i=0; i<33; i++) await external_list_research_folders({}); return 33;' }, invocation("too-many")))
       .resolves.toMatchObject({ success: false, code: "AGENT_LIMIT" });
   });
 
   it.each([
-    'return await external_submit_research_run({});',
+    'return await external_run_experiment({});',
     'return await external_execute_typescript({code: "return 42"});',
     'return await external_unknown_tool({});',
   ])("keeps commands, recursion and undiscovered capabilities outside the program: %s", async code => {
-    const read = createTool({ id: "get_research_context", description: "Read", inputSchema: z.object({}), execute: async () => 42 });
-    const { scope } = fixture({ get_research_context: read });
+    const read = createTool({ id: "list_research_folders", description: "Read", inputSchema: z.object({}), execute: async () => 42 });
+    const { scope } = fixture({ list_research_folders: read });
     await expect(scope.tools.execute_typescript.execute!({ code }, invocation()))
       .resolves.toMatchObject({ success: false, code: "TOOL_REJECTION" });
     expect(scope.hasFatalToolFailure()).toBe(false);
@@ -136,14 +154,14 @@ describe("Research Code Mode", () => {
 
   it("retains successful reads when another read has a recoverable business rejection", async () => {
     const failures = new Map<string, McpToolFailure>();
-    const read = createTool({ id: "get_research_context", description: "Read", inputSchema: z.object({ missing: z.boolean() }),
+    const read = createTool({ id: "list_research_folders", description: "Read", inputSchema: z.object({ missing: z.boolean() }),
       execute: async (input, context) => {
         if (!input.missing) return { value: 42 };
         failures.set(context.agent!.toolCallId, { code: "TOOL_REJECTION", fatal: false });
         return { isError: true, code: "NOT_FOUND" };
       } });
-    const { scope, activity, onFatal } = fixture({ get_research_context: read }, failures);
-    await expect(scope.tools.execute_typescript.execute!({ code: 'const rows = await Promise.all([false, true].map(missing => external_get_research_context({missing}))); return rows.filter(row => !row.isError);' }, invocation()))
+    const { scope, activity, onFatal } = fixture({ list_research_folders: read }, failures);
+    await expect(scope.tools.execute_typescript.execute!({ code: 'const rows = await Promise.all([false, true].map(missing => external_list_research_folders({missing}))); return rows.filter(row => !row.isError);' }, invocation()))
       .resolves.toMatchObject({ success: true, result: [{ value: 42 }] });
     expect(activity.filter(item => item.status === "complete")).toHaveLength(1);
     expect(activity.filter(item => item.status === "failed")).toHaveLength(1);
@@ -152,13 +170,13 @@ describe("Research Code Mode", () => {
 
   it("preserves the failure of an unchanged rejected read returned by the program", async () => {
     const failures = new Map<string, McpToolFailure>();
-    const read = createTool({ id: "get_research_context", description: "Read", inputSchema: z.object({}),
+    const read = createTool({ id: "list_research_folders", description: "Read", inputSchema: z.object({}),
       execute: async (_input, context) => {
         failures.set(context.agent!.toolCallId, { code: "MCP_TRANSIENT", fatal: false });
         return { isError: true, code: "TEMPORARILY_UNAVAILABLE", retry_after_seconds: 3 };
       } });
-    const { scope, onFatal } = fixture({ get_research_context: read }, failures);
-    await expect(scope.tools.execute_typescript.execute!({ code: 'return await external_get_research_context({});' }, invocation()))
+    const { scope, onFatal } = fixture({ list_research_folders: read }, failures);
+    await expect(scope.tools.execute_typescript.execute!({ code: 'return await external_list_research_folders({});' }, invocation()))
       .resolves.toMatchObject({ code: "MCP_TRANSIENT", "thesistrace/agent-tool-outcome": "failed" });
     expect(scope.toolFailure("outer")).toEqual({ code: "MCP_TRANSIENT", fatal: false });
     expect(onFatal).not.toHaveBeenCalled();
@@ -167,11 +185,11 @@ describe("Research Code Mode", () => {
   it.each([
     "/*" + "x".repeat(64 * 1024) + "*/ return 1;",
     'return "x".repeat(256 * 1024);',
-    'try { await external_get_research_context({value: "x".repeat(70000)}); } catch {} return 42;',
-    'for (let i = 0; i < 17; i++) await external_get_research_context({}); return 42;',
+    'try { await external_list_research_folders({value: "x".repeat(70000)}); } catch {} return 42;',
+    'for (let i = 0; i < 17; i++) await external_list_research_folders({}); return 42;',
   ])("makes source, final-result and cumulative read budgets fatal", async code => {
-    const read = createTool({ id: "get_research_context", description: "Read", inputSchema: z.object({}), execute: async () => "x".repeat(512 * 1024 - 32) });
-    const { scope, onFatal } = fixture({ get_research_context: read });
+    const read = createTool({ id: "list_research_folders", description: "Read", inputSchema: z.object({}), execute: async () => "x".repeat(512 * 1024 - 32) });
+    const { scope, onFatal } = fixture({ list_research_folders: read });
     await expect(scope.tools.execute_typescript.execute!({ code }, invocation()))
       .resolves.toMatchObject({ success: false, code: "AGENT_LIMIT" });
     expect(scope.hasFatalToolFailure()).toBe(true);
@@ -182,13 +200,13 @@ describe("Research Code Mode", () => {
     let started = 0;
     let ready!: () => void;
     const fourStarted = new Promise<void>(resolve => { ready = resolve; });
-    const read = createTool({ id: "get_research_context", description: "Read", inputSchema: z.object({}),
+    const read = createTool({ id: "list_research_folders", description: "Read", inputSchema: z.object({}),
       execute: async (_input, context) => {
         if (++started === 4) ready();
         return new Promise((_resolve, reject) => context.abortSignal!.addEventListener("abort", () => reject(context.abortSignal!.reason), { once: true }));
       } });
-    const { scope, controller, activity, onFatal } = fixture({ get_research_context: read });
-    const result = scope.tools.execute_typescript.execute!({ code: 'return await Promise.all(Array.from({length: 12}, () => external_get_research_context({})));' }, invocation());
+    const { scope, controller, activity, onFatal } = fixture({ list_research_folders: read });
+    const result = scope.tools.execute_typescript.execute!({ code: 'return await Promise.all(Array.from({length: 12}, () => external_list_research_folders({})));' }, invocation());
     const stopped = expect(result).rejects.toMatchObject({ code: "AGENT_RUN_INTERRUPTED" });
     await fourStarted;
     controller.abort();
@@ -204,16 +222,16 @@ describe("Research Code Mode", () => {
     let started = 0;
     let ready!: () => void;
     const allStarted = new Promise<void>(resolve => { ready = resolve; });
-    const blocked = createTool({ id: "get_research_context", description: "Read", inputSchema: z.object({}),
+    const blocked = createTool({ id: "list_research_folders", description: "Read", inputSchema: z.object({}),
       execute: async (_input, context) => {
         if (++started === 8) ready();
         return new Promise((_resolve, reject) => context.abortSignal!.addEventListener("abort", () => reject(context.abortSignal!.reason), { once: true }));
       } });
-    const tools = { get_research_context: blocked };
+    const tools = { list_research_folders: blocked };
     const forRun = (controller: AbortController) => host.forRun({ mcpRun: { tools, close: async () => {},
       toolFailure: () => undefined, hasFatalToolFailure: () => false }, signal: controller.signal,
       deadline: performance.now() + 30_000, onFatal: () => {}, onActivity: () => {} });
-    const executions = controllers.map((controller, index) => forRun(controller).tools.execute_typescript.execute!({ code: 'return await external_get_research_context({});' }, invocation(`outer-${index}`)));
+    const executions = controllers.map((controller, index) => forRun(controller).tools.execute_typescript.execute!({ code: 'return await external_list_research_folders({});' }, invocation(`outer-${index}`)));
     const settled = Promise.allSettled(executions);
     try {
       await allStarted;
@@ -231,13 +249,13 @@ describe("Research Code Mode", () => {
   it("rejects a second simultaneous program in one Run and cancels its active program", async () => {
     let ready!: () => void;
     const started = new Promise<void>(resolve => { ready = resolve; });
-    const read = createTool({ id: "get_research_context", description: "Read", inputSchema: z.object({}),
+    const read = createTool({ id: "list_research_folders", description: "Read", inputSchema: z.object({}),
       execute: async (_input, context) => {
         ready();
         return new Promise((_resolve, reject) => context.abortSignal!.addEventListener("abort", () => reject(context.abortSignal!.reason), { once: true }));
       } });
-    const { scope, onFatal } = fixture({ get_research_context: read });
-    const first = scope.tools.execute_typescript.execute!({ code: 'return await external_get_research_context({});' }, invocation("first"));
+    const { scope, onFatal } = fixture({ list_research_folders: read });
+    const first = scope.tools.execute_typescript.execute!({ code: 'return await external_list_research_folders({});' }, invocation("first"));
     await started;
     await expect(scope.tools.execute_typescript.execute!({ code: "return 42;" }, invocation("second")))
       .resolves.toMatchObject({ code: "AGENT_CAPACITY" });
@@ -247,9 +265,9 @@ describe("Research Code Mode", () => {
   });
 
   it("bounds execution by the remaining Run deadline", async () => {
-    const read = createTool({ id: "get_research_context", description: "Read", inputSchema: z.object({}), execute: async () => 42 });
+    const read = createTool({ id: "list_research_folders", description: "Read", inputSchema: z.object({}), execute: async () => 42 });
     const onFatal = vi.fn();
-    const scope = createResearchCodeModeHost().forRun({ mcpRun: { tools: { get_research_context: read },
+    const scope = createResearchCodeModeHost().forRun({ mcpRun: { tools: { list_research_folders: read },
       close: async () => {}, toolFailure: () => undefined, hasFatalToolFailure: () => false },
       signal: new AbortController().signal, deadline: performance.now() + 25, onFatal, onActivity: () => {} });
     await expect(scope.tools.execute_typescript.execute!({ code: "while (true) {}" }, invocation()))

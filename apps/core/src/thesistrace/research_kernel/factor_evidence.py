@@ -21,18 +21,42 @@ Number = StrictFloat | StrictInt
 Quantile = Literal["q1", "q2", "q3", "q4", "q5"]
 
 
+class FactorLabels(BaseModel):
+    """Entry offset and holding periods attached to this experiment and its checkpoints."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    entry_offset_sessions: PositiveCount = 1
+    holding_sessions: tuple[PositiveCount, ...] = (1, 5, 20)
+
+    @model_validator(mode="after")
+    def ordered_unique_periods(self):
+        if (
+            not self.holding_sessions
+            or tuple(sorted(set(self.holding_sessions))) != self.holding_sessions
+        ):
+            raise ValueError("Label periods must be positive, unique and ordered")
+        return self
+
+    @property
+    def lookahead(self) -> int:
+        return self.entry_offset_sessions + max(self.holding_sessions)
+
+
+DEFAULT_FACTOR_LABELS = FactorLabels()
+
+
 class FactorDailyObservation(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     session: Annotated[StrictStr, Field(min_length=1, max_length=32)]
-    horizon: Literal[1, 5, 20]
+    horizon: PositiveCount
     label_entry_session: StrictStr | None
     label_exit_session: StrictStr | None
     label_status: Literal["within_research_period", "right_censored_by_research_period_end"]
     alpha_candidate_count: Count
     alpha_sample_count: Count
     alpha_exclusions: dict[
-        Literal["missing_expression", "missing_industry", "industry_group_too_small"], PositiveCount
+        Literal["missing_expression", "missing_industry", "industry_group_too_small",
+                "missing_price", "insufficient_history"], PositiveCount
     ]
     sample_count: Count
     label_exclusions: dict[
@@ -42,6 +66,10 @@ class FactorDailyObservation(BaseModel):
             "right_censored_by_research_period_end",
         ],
         PositiveCount,
+    ]
+    unscored_label_exclusions: dict[
+        Literal["right_censored_by_research_period_end", "confirmed_market_open_unavailable",
+                "data_unavailable", "invalid_market_open"], PositiveCount
     ]
     ic: Number | None
     rank_ic: Number | None
@@ -60,6 +88,8 @@ class FactorDailyObservation(BaseModel):
             self.alpha_exclusions.values()
         ):
             raise ValueError("Factor Alpha coverage is inconsistent")
+        if sum(self.unscored_label_exclusions.values()) > sum(self.alpha_exclusions.values()):
+            raise ValueError("Unscored label exclusions exceed the unscored population")
         if self.alpha_sample_count != self.sample_count + sum(self.label_exclusions.values()):
             raise ValueError("Factor label coverage is inconsistent")
         censored = self.label_status == "right_censored_by_research_period_end"
@@ -111,6 +141,7 @@ def validate_factor_observations(rows: list[dict[str, object]]) -> list[dict[str
 
 def factor_resolution_coordinates(
     sessions: tuple[str, ...], *, before: int, after: int, final: bool,
+    labels: FactorLabels = DEFAULT_FACTOR_LABELS,
 ) -> list[tuple[int, str]]:
     """Exactly the signals whose labels this Chunk resolves, including terminal censoring."""
     if (
@@ -121,9 +152,9 @@ def factor_resolution_coordinates(
         raise ValueError("Factor resolution boundary is invalid")
     return [
         (horizon, session)
-        for horizon in (1, 5, 20)
+        for horizon in labels.holding_sessions
         for session in sessions[
-            max(0, before - horizon - 1):
-            (len(sessions) if final else max(0, after - horizon - 1))
+            max(0, before - horizon - labels.entry_offset_sessions):
+            (len(sessions) if final else max(0, after - horizon - labels.entry_offset_sessions))
         ]
     ]

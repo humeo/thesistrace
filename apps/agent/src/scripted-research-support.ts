@@ -1,5 +1,7 @@
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider";
 
+import { coreBusinessError } from "./tool-outcome.js";
+
 export type JsonRecord = Record<string, unknown>;
 export type ToolObservation = Readonly<{
   input: JsonRecord;
@@ -20,6 +22,14 @@ export type ScriptedResearchDecision =
       kind: "text";
       text: string;
     }>;
+
+export function catalogHasInputs(catalog: JsonRecord, required: readonly string[]): boolean {
+  if (!Array.isArray(catalog.items)) return false;
+  const available = new Set(catalog.items.filter(isRecord).filter(item =>
+    item.kind === "operator" || (item.kind === "field" && isRecord(item.detail) && isRecord(item.detail.coverage)),
+  ).map(item => item.id));
+  return required.every(id => available.has(id));
+}
 
 export function latestUserText(
   options: LanguageModelV3CallOptions,
@@ -93,7 +103,7 @@ export function toolObservations(
       observations.push({
         input: call.input,
         name,
-        output,
+        output: coreBusinessError(output) ?? output,
         promptIndex,
         toolCallId: part.toolCallId,
       });
@@ -197,46 +207,6 @@ function strictIsoDate(value: string): Date | null {
     : parsed;
 }
 
-export function preferredEnum(
-  context: JsonRecord,
-  key: string,
-  preferred: string,
-): string | null {
-  const constraints = isRecord(context.authoring_constraints)
-    ? context.authoring_constraints
-    : undefined;
-  const values = constraints?.[key];
-  if (
-    !Array.isArray(values)
-    || values.length === 0
-    || values.some((value) => typeof value !== "string" || value.length === 0)
-  ) return null;
-  if (values.includes(preferred)) return preferred;
-  return values[0] as string;
-}
-
-export function boundedConstraintDefault(
-  context: JsonRecord,
-  key: string,
-  preferred: number,
-): number | null {
-  const constraints = isRecord(context.authoring_constraints)
-    ? context.authoring_constraints
-    : undefined;
-  const bounds = isRecord(constraints?.[key]) ? constraints[key] : undefined;
-  const minimum = bounds?.minimum;
-  const maximum = bounds?.maximum;
-  if (
-    typeof minimum !== "number"
-    || typeof maximum !== "number"
-    || !Number.isSafeInteger(minimum)
-    || !Number.isSafeInteger(maximum)
-    || minimum < 1
-    || maximum < minimum
-  ) return null;
-  return Math.min(maximum, Math.max(minimum, preferred));
-}
-
 export function effectRequestId(
   options: LanguageModelV3CallOptions,
   operation: string,
@@ -253,60 +223,16 @@ export function effectRequestId(
 }
 
 export function readRetryAfter(output: JsonRecord): number | undefined {
-  const value = output.retry_after_seconds;
-  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 60
-    ? value
+  if (output.code === "TEMPORARILY_UNAVAILABLE") {
+    const delay = output.retry_after_ms;
+    return typeof delay === "number" && Number.isSafeInteger(delay) && delay > 0
+      ? Math.ceil(delay / 1000)
+      : undefined;
+  }
+  const value = output.poll_after_ms;
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 60000
+    ? Math.ceil(value / 1000)
     : undefined;
-}
-
-export function factorSurfaceMetrics(result: JsonRecord): readonly JsonRecord[] | null {
-  const factor = isRecord(result.factor) ? result.factor : undefined;
-  const horizons = isRecord(factor?.horizons) ? factor.horizons : undefined;
-  const five = isRecord(horizons?.["5"]) ? horizons["5"] : undefined;
-  const summary = isRecord(five?.summary) ? five.summary : undefined;
-  const rankIc = isRecord(summary?.rank_ic) ? summary.rank_ic : undefined;
-  if (
-    !hasFiniteNumberOrNull(rankIc, "mean")
-    || !hasFiniteNumberOrNull(summary, "top_bottom_return")
-  ) return null;
-  return [
-    { label: "5-session Rank IC", value: formatMetric(rankIc.mean) },
-    { label: "5-session top-bottom return", value: formatPercent(summary.top_bottom_return) },
-  ];
-}
-
-export function strategySurfaceMetrics(result: JsonRecord): readonly JsonRecord[] | null {
-  const metrics = isRecord(result.metrics) ? result.metrics : undefined;
-  const drawdown = isRecord(metrics?.maximum_drawdown)
-    ? metrics.maximum_drawdown
-    : undefined;
-  if (
-    !hasFiniteNumberOrNull(metrics, "sharpe")
-    || !hasFiniteNumberOrNull(metrics, "net_cumulative_return")
-    || !hasFiniteNumberOrNull(drawdown, "value")
-  ) return null;
-  return [
-    { label: "Sharpe", value: formatMetric(metrics.sharpe) },
-    { label: "Net cumulative return", value: formatPercent(metrics.net_cumulative_return) },
-    { label: "Maximum drawdown", value: formatPercent(drawdown.value) },
-  ];
-}
-
-function hasFiniteNumberOrNull(
-  record: JsonRecord | undefined,
-  key: string,
-): record is JsonRecord & Record<string, number | null> {
-  if (record === undefined || !Object.hasOwn(record, key)) return false;
-  const value = record[key];
-  return value === null || (typeof value === "number" && Number.isFinite(value));
-}
-
-function formatMetric(value: number | null): string {
-  return value === null ? "Unavailable" : value.toFixed(4);
-}
-
-function formatPercent(value: number | null): string {
-  return value === null ? "Unavailable" : `${(value * 100).toFixed(2)}%`;
 }
 
 function canonicalJson(value: JsonRecord): string {

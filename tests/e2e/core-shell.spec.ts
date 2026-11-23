@@ -1085,7 +1085,7 @@ test("Complete field catalog composes one Formula and starts its DailyTrack", { 
       });
       await cleanup(async () => {
         if (runId === undefined || (runStatus !== "queued" && runStatus !== "running")) return;
-        const cancel = await page.request.post(`/api/research-runs/${runId}/cancel`, {
+        const cancel = await page.request.post(`/api/experiments/${runId}/cancel`, {
           data: { request_id: `financial-e2e-cancel-${runId}` },
           headers: sameOriginHeaders(),
         });

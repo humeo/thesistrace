@@ -11,6 +11,7 @@ import {
   McpRunPreparationError,
 } from "./mcp-token-exchanger.js";
 import {
+  coreBusinessError,
   DURABLE_TOOL_FAILURE,
   DURABLE_TOOL_OUTCOME_FIELD,
 } from "./tool-outcome.js";
@@ -194,11 +195,7 @@ function safeFatalToolResult(code: AgentFailureCode) {
 }
 
 function coreToolFailureCode(result: unknown): AgentFailureCode {
-  if (result !== null && typeof result === "object" && "outcome" in result && result.outcome === "rejected") {
-    return "TOOL_REJECTION";
-  }
-  const code = result !== null && typeof result === "object" && "code" in result ? result.code : undefined;
-  return toolFailureCode(code);
+  return toolFailureCode(coreBusinessError(result)?.code);
 }
 
 /** The MCP SDK may wrap HTTP errors; inspect bounded typed status fields only. */

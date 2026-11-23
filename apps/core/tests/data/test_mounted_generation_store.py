@@ -28,6 +28,7 @@ from thesistrace.data.generation_store import (
     GenerationStoreError,
     MountedFamilyGenerationDescriptor,
     MountedGenerationStore,
+    SettlementBasisUnavailable,
 )
 from thesistrace.data.source import (
     CanonicalBootstrapStream,
@@ -35,6 +36,65 @@ from thesistrace.data.source import (
     CanonicalSessionPartition,
 )
 from thesistrace.publication.serialization import ParquetWriterContract, canonical_json_bytes
+
+
+def test_refresh_preserves_first_trade_before_window_and_replaces_within_it(tmp_path):
+    store = MountedGenerationStore(tmp_path)
+    market = _canonical(5)
+    days = market["research_calendar"]
+
+    def first(day, clock):
+        return {"session": day, "instrument_id": "equity:A.SH",
+                "first_trade_at": f"{day}T{clock}:00+08:00"}
+
+    market["first_trades"] = [first(days[0], "10:30"), first(days[2], "10:00")]
+    args = dict(prepared_at=datetime(2026, 8, 9, tzinfo=UTC), source_name="test", source_lineage={})
+    original = store.materialize(market, **args)
+    market["first_trades"] = [first(days[0], "14:00"), first(days[4], "11:00")]
+    changed = store.materialize_refresh(predecessor_manifest_sha256=original.manifest_sha256,
+        replacement_canonical=market, replace_from_session=days[2], **args)
+    assert store.validate_generation(changed.manifest_sha256) == changed
+    assert [store.first_trade(changed.manifest_sha256, "equity:A.SH", d)
+            for d in (days[0], days[2], days[4])] == [
+        first(days[0], "10:30")["first_trade_at"], None, first(days[4], "11:00")["first_trade_at"]
+    ]
+
+    for market_slice in (
+        store.read_market_slice(changed.manifest_sha256, sessions=days, universe_name="top300",
+            neutralization="none", field_bindings={}).research_data,
+        store.read_columnar_slice(changed.manifest_sha256, sessions=days, universe_name="top300",
+            neutralization="none", field_bindings={}, fact_instrument_ids=frozenset()),
+    ):
+        assert market_slice.first_trade_times(days[0], {"equity:A.SH"}) == {
+            "equity:A.SH": first(days[0], "10:30")["first_trade_at"]
+        }
+    market["first_trades"] = []
+    cleared = store.materialize_refresh(predecessor_manifest_sha256=changed.manifest_sha256,
+        replacement_canonical=market, replace_from_session=days[0], **args)
+    assert store.validate_generation(cleared.manifest_sha256) == cleared
+    assert store.validate_refresh_candidate(cleared.manifest_sha256,
+        predecessor_manifest_sha256=changed.manifest_sha256) == cleared
+    assert store.first_trade(cleared.manifest_sha256, "equity:A.SH", days[0]) is None
+    assert store.first_trade(original.manifest_sha256, "equity:A.SH", days[0]) == (
+        first(days[0], "10:30")["first_trade_at"]
+    )
+
+
+def test_streaming_first_trade_rejects_cross_date_timestamp(tmp_path):
+    store = MountedGenerationStore(tmp_path)
+    market = _canonical(3)
+    days = market["research_calendar"]
+    static = {k: market[k] for k in ("schema_version", "research_calendar", "instruments",
+                                     "field_catalog")}
+    static["first_trades"] = [{"session": days[2], "instrument_id": "equity:A.SH",
+                             "first_trade_at": f"{days[0]}T02:30:00+08:00"}]
+    stream = CanonicalBootstrapStream(source_name="test", source_lineage={}, static=static,
+        covered_session_range=(days[0], days[-1]), partitions=lambda: iter([
+            CanonicalSessionPartition(sessions=tuple(days), canonical={
+                k: market[k] for k in ("prices", "trading_states", "price_limits", "base_pool",
+                                       "liquidity_universes")})]))
+    with pytest.raises(GenerationStoreError, match="First trade"):
+        store.materialize_bootstrap_stream(stream, prepared_at=datetime(2026, 8, 9, tzinfo=UTC))
 
 
 @pytest.mark.parametrize("include_industry", (True, False))
@@ -309,6 +369,65 @@ def test_generation_preserves_data_unavailable_without_price_or_limit(
         missing_instrument not in rows[0]["instrument_ids"]
         for rows in reopened["liquidity_universes"].values()
     )
+
+
+def test_baseline_closes_cross_a_partition_only_for_suspended_holdings(tmp_path):
+    market = _canonical(GENERATION_SESSION_PARTITION_COUNT + 2)
+    sessions = market["research_calendar"]
+    suspended_asset, quoted_asset = "equity:A.SH", "equity:B.SZ"
+    for table in ("prices", "price_limits"):
+        market[table] = [
+            row for row in market[table]
+            if row["instrument_id"] != suspended_asset or row["session"] < sessions[-2]
+        ]
+    for row in market["trading_states"]:
+        if row["instrument_id"] == suspended_asset and row["session"] >= sessions[-2]:
+            row["state"] = "full_session_suspension"
+
+    store = MountedGenerationStore(tmp_path)
+    generation = store.materialize(
+        market, prepared_at=datetime(2026, 8, 9, tzinfo=UTC),
+        source_name="deterministic-test", source_lineage={"snapshot": "two-holdings"},
+    )
+    closes = store.position_closes(generation.manifest_sha256, sessions[-1],
+                                  {suspended_asset, quoted_asset})
+    # A last traded on the final day of the previous partition; B traded on the baseline.
+    assert closes == {
+        suspended_asset: Decimal("10.5") + len(sessions) - 3,
+        quoted_asset: Decimal("11.5") + len(sessions) - 1,
+    }
+
+
+def test_suspension_cannot_bridge_an_unpublished_exchange_session(tmp_path):
+    tuesday, thursday = "2025-09-02", "2025-09-04"
+    market = _canonical(sessions=[tuesday, thursday])
+    suspended, quoted = "equity:A.SH", "equity:B.SZ"
+    for table in ("prices", "price_limits"):
+        market[table] = [
+            row for row in market[table]
+            if (row["session"], row["instrument_id"]) != (thursday, suspended)
+        ]
+    for row in market["trading_states"]:
+        if (row["session"], row["instrument_id"]) == (thursday, suspended):
+            row["state"] = "full_session_suspension"
+    store = MountedGenerationStore(tmp_path)
+
+    def freeze(label):
+        return store.materialize(
+            market, prepared_at=datetime(2026, 8, 9, tzinfo=UTC),
+            source_name="deterministic-test", source_lineage={"snapshot": label},
+        ).manifest_sha256
+
+    old = freeze("missing-wednesday")
+    assert store.position_closes(old, thursday, {suspended, quoted}) == {quoted: Decimal("12.5")}
+    for row in market["prices"]:
+        if row["instrument_id"] == suspended:
+            row["adjustment_factor"] = "2.000000"
+            for field in ("open", "high", "low", "close"):
+                row[field + "_adj"] = f"{2 * Decimal(row[field + '_raw']):.8f}"
+    revised = freeze("changed-quote-basis")
+    with pytest.raises(SettlementBasisUnavailable):
+        store.position_scale_changes(old, revised, thursday, {suspended})
 
 
 def test_generation_preserves_price_with_unavailable_execution_state(
@@ -1145,7 +1264,9 @@ def test_market_slice_projects_only_required_auxiliary_and_field_columns(
         field_bindings={"price.close.adjusted": "close"},
     )
 
-    assert tuple(sorted(("instrument_id", "board", "listed_to"))) in projected_columns
+    assert (
+        tuple(sorted(("instrument_id", "board", "listed_from", "listed_to"))) in projected_columns
+    )
     assert (
         tuple(sorted(("instrument_id", "active_from", "active_to", "sw2021_l1")))
         in projected_columns
@@ -1159,6 +1280,7 @@ def test_market_slice_projects_only_required_auxiliary_and_field_columns(
                     "open_raw",
                     "open_adj",
                     "turnover_amount_cny",
+                    "close_raw",
                     "close_adj",
                 )
             )
@@ -2271,8 +2393,10 @@ def _open_all(store: MountedGenerationStore, manifest_sha256: str) -> dict[str, 
 
 def _canonical(
     session_count: int = GENERATION_SESSION_PARTITION_COUNT + 1,
+    *, sessions: list[str] | None = None,
 ) -> dict[str, object]:
-    sessions = _research_sessions(session_count)
+    if sessions is None:
+        sessions = _research_sessions(session_count)
     instruments = (
         {
             "instrument_id": "equity:A.SH",

@@ -53,6 +53,7 @@ def align_market_research_data(
     field_bindings: Mapping[str, str],
     neutralization: str,
     require_industry: bool = False,
+    fact_instrument_ids: frozenset[str] = frozenset(),
 ) -> AlignedResearchData:
     aligned_sessions = tuple(str(value) for value in sessions)
     ranked_universe_members = {
@@ -63,11 +64,12 @@ def align_market_research_data(
         raise MarketSeriesError("Market Universe is incomplete")
     instrument_ids = {
         instrument_id for members in ranked_universe_members.values() for instrument_id in members
-    }
+    } | fact_instrument_ids
     instruments = {
         str(row["instrument_id"]): InstrumentProfile(
             board=str(row["board"]),
             listed_to=str(row.get("listed_to", "")),
+            listed_from=str(row.get("listed_from", "")),
         )
         for row in instruments
         if str(row["instrument_id"]) in instrument_ids
@@ -148,6 +150,11 @@ def align_market_research_data(
         historical_universe_members=ranked_universe_members,
         industries=industries,
         execution_prices=execution_prices,
+        close_execution_prices={
+            coord: ExecutionPrice(str(row["close_raw"]), str(row["close_adj"]))
+            for coord, row in prices.items()
+            if row.get("close_raw") is not None and row.get("close_adj") is not None
+        },
         trading_states=trading_states,
         price_limits=price_limits,
     )

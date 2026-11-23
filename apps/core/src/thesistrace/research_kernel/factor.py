@@ -1,12 +1,13 @@
 import hashlib
 import math
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from statistics import stdev
 
 import numpy as np
 
+from thesistrace.research_kernel.factor_evidence import DEFAULT_FACTOR_LABELS, FactorLabels
 from thesistrace.research_kernel.serialization import canonical_json_bytes
 from thesistrace.research_series import (
     AlignedResearchData,
@@ -14,7 +15,7 @@ from thesistrace.research_series import (
     InstrumentProfile,
 )
 
-HORIZONS = (1, 5, 20)
+HORIZONS = DEFAULT_FACTOR_LABELS.holding_sessions
 
 
 class FactorDataError(RuntimeError):
@@ -36,12 +37,15 @@ class PreparedColumnarForwardLabels:
     instrument_ids: tuple[str, ...]
     labels_by_horizon: dict[int, np.ndarray]
     states_by_horizon: dict[int, np.ndarray]
+    universe_members: Mapping[str, tuple[str, ...]]
+    entry_offset: int
 
     def factor_days_by_horizon(
         self,
         alpha_matrix: dict[str, object],
         *,
         signal_sessions_by_horizon: dict[int, Sequence[str]],
+        collect_samples: Callable | None = None,
         cancellation_check: Callable[[], None],
     ) -> dict[str, list[dict[str, object]]]:
         session_positions = {session: index for index, session in enumerate(self.sessions)}
@@ -76,31 +80,46 @@ class PreparedColumnarForwardLabels:
                     instrument_ids=instrument_ids,
                     signal_session=signal_session,
                     entry_session=(
-                        self.sessions[signal_index + 1]
-                        if signal_index + 1 < len(self.sessions)
+                        self.sessions[signal_index + self.entry_offset]
+                        if signal_index + self.entry_offset < len(self.sessions)
                         else signal_session
                     ),
                     exit_session=(
-                        self.sessions[signal_index + 1 + horizon]
-                        if signal_index + 1 + horizon < len(self.sessions)
+                        self.sessions[signal_index + self.entry_offset + horizon]
+                        if signal_index + self.entry_offset + horizon < len(self.sessions)
                         else signal_session
                     ),
                 )
                 included = selected_states == 0
                 selected_labels = labels[positions, signal_index][included]
                 included_alpha = alpha_array[included]
+                unscored = set(self.universe_members[signal_session]).difference(instrument_ids)
+                unscored_states = states[
+                    [instrument_positions[item] for item in unscored], signal_index
+                ]
+                unscored_reasons = Counter(
+                    _label_exclusion_reason(int(code)) for code in unscored_states if code
+                )
+                if collect_samples is not None:
+                    scores = dict(zip(instrument_ids, alpha_array.tolist(), strict=True))
+                    collect_samples(_sample_rows(
+                        signal_session, horizon, self.universe_members[signal_session],
+                        scores, instrument_positions, states[:, signal_index],
+                        labels[:, signal_index],
+                        alpha_by_session[signal_session].get("score_loss_by_asset", {}),
+                    ))
                 days.append(
                     _factor_observation(
                         session=signal_session,
                         horizon=horizon,
                         entry_session=(
-                            self.sessions[signal_index + 1]
-                            if signal_index + 1 < len(self.sessions)
+                            self.sessions[signal_index + self.entry_offset]
+                            if signal_index + self.entry_offset < len(self.sessions)
                             else None
                         ),
                         exit_session=(
-                            self.sessions[signal_index + 1 + horizon]
-                            if signal_index + 1 + horizon < len(self.sessions)
+                            self.sessions[signal_index + self.entry_offset + horizon]
+                            if signal_index + self.entry_offset + horizon < len(self.sessions)
                             else None
                         ),
                         alpha_count=len(alpha_values),
@@ -116,6 +135,7 @@ class PreparedColumnarForwardLabels:
                             )
                             if np.any(selected_states == code)
                         },
+                        unscored_label_exclusions=dict(unscored_reasons),
                         sample_count=len(included_alpha),
                         metrics=_factor_array_values(included_alpha, selected_labels),
                     )
@@ -129,6 +149,7 @@ def prepare_columnar_forward_labels(
     research_data: ColumnarResearchSeries,
     *,
     cancellation_check: Callable[[], None],
+    rules: FactorLabels = DEFAULT_FACTOR_LABELS,
 ) -> PreparedColumnarForwardLabels:
     sessions = tuple(research_data.sessions)
     instrument_ids = tuple(sorted(research_data.instruments))
@@ -156,17 +177,18 @@ def prepare_columnar_forward_labels(
                 missing_reason[position, index] = data_unavailable
     labels_by_horizon: dict[int, np.ndarray] = {}
     states_by_horizon: dict[int, np.ndarray] = {}
-    for horizon in HORIZONS:
+    entry = rules.entry_offset_sessions
+    for horizon in rules.holding_sessions:
         cancellation_check()
         labels = np.full(adjusted_opens.shape, np.nan, dtype=np.float64)
         states = np.full(adjusted_opens.shape, _LABEL_CENSORED, dtype=np.uint8)
-        width = max(0, len(sessions) - horizon - 1)
-        entry_opens = adjusted_opens[:, 1 : 1 + width]
-        exit_opens = adjusted_opens[:, 1 + horizon : 1 + horizon + width]
-        valid_entry = finite[:, 1 : 1 + width]
-        valid_exit = finite[:, 1 + horizon : 1 + horizon + width]
-        entry_reason = missing_reason[:, 1 : 1 + width]
-        exit_reason = missing_reason[:, 1 + horizon : 1 + horizon + width]
+        width = max(0, len(sessions) - horizon - entry)
+        entry_opens = adjusted_opens[:, entry : entry + width]
+        exit_opens = adjusted_opens[:, entry + horizon : entry + horizon + width]
+        valid_entry = finite[:, entry : entry + width]
+        valid_exit = finite[:, entry + horizon : entry + horizon + width]
+        entry_reason = missing_reason[:, entry : entry + width]
+        exit_reason = missing_reason[:, entry + horizon : entry + horizon + width]
         projected_labels = labels[:, :width]
         projected_states = states[:, :width]
         projected_states[:] = _LABEL_UNAVAILABLE
@@ -195,7 +217,34 @@ def prepare_columnar_forward_labels(
         instrument_ids=instrument_ids,
         labels_by_horizon=labels_by_horizon,
         states_by_horizon=states_by_horizon,
+        universe_members=research_data.universe_members,
+        entry_offset=entry,
     )
+
+
+def _sample_rows(session, horizon, members, scores, positions, states, labels, score_losses):
+    for asset in sorted(members):
+        position = positions[asset]
+        code = int(states[position])
+        reason = _label_exclusion_reason(code) if code else None
+        yield {
+            "session": session, "asset": asset.removeprefix("equity:"),
+            "horizon_sessions": horizon, "score": scores.get(asset),
+            "forward_return": None if code else float(labels[position]),
+            "label_status": ("unmatured" if code == _LABEL_CENSORED
+                             else "unavailable" if code else "matured"),
+            "reason": score_losses.get(asset) or reason,
+        }
+
+
+def _label_exclusion_reason(code: int) -> str:
+    if code == _LABEL_UNAVAILABLE:
+        return "confirmed_market_open_unavailable"
+    if code == _LABEL_CENSORED:
+        return "right_censored_by_research_period_end"
+    if code == _LABEL_DATA_UNAVAILABLE:
+        return "data_unavailable"
+    return "invalid_market_open"
 
 
 def _raise_selected_label_error(
@@ -246,6 +295,7 @@ def build_forward_labels(
     *,
     signal_sessions: Sequence[str],
     horizons: Sequence[int] = HORIZONS,
+    entry_offset: int = 1,
     cancellation_check: Callable[[], None] | None = None,
 ) -> dict[str, object]:
     calendar = list(research_data.sessions)
@@ -265,8 +315,8 @@ def build_forward_labels(
             samples: list[dict[str, object]] = []
             resolutions: list[dict[str, object]] = []
             unavailable: Counter[str] = Counter()
-            entry_index = signal_index + 1
-            exit_index = signal_index + 1 + horizon
+            entry_index = signal_index + entry_offset
+            exit_index = signal_index + entry_offset + horizon
             for alpha in alpha_values:
                 instrument_id = str(alpha["instrument_id"])
                 if exit_index >= len(calendar):
@@ -352,6 +402,27 @@ def build_forward_labels(
                 samples.append(
                     {key: resolution[key] for key in ("instrument_id", "alpha", "label")}
                 )
+            missed_labels = Counter()
+            unscored = set(research_data.universe_members[signal_session]).difference(
+                item["instrument_id"] for item in alpha_values
+            )
+            for instrument_id in unscored:
+                if exit_index >= len(calendar):
+                    missed_labels["right_censored_by_research_period_end"] += 1
+                    continue
+                for index in (entry_index, exit_index):
+                    quote = prices.get((calendar[index], instrument_id))
+                    price = float(quote.adjusted_open) if quote is not None else math.nan
+                    if math.isfinite(price) and price > 0:
+                        continue
+                    reason = unavailable_reason(states.get((calendar[index], instrument_id)),
+                                                instruments[instrument_id], calendar[index],
+                                                valid_entry=index == exit_index)
+                    if reason != "terminal_delisting":
+                        if reason == "unexplained_missing_or_invalid_data":
+                            reason = "invalid_market_open"
+                        missed_labels[reason] += 1
+                    break
             samples.sort(key=lambda row: str(row["instrument_id"]))
             resolutions.sort(key=lambda row: str(row["instrument_id"]))
             sessions.append(
@@ -367,6 +438,7 @@ def build_forward_labels(
                     "samples": samples,
                     "resolutions": resolutions,
                     "unavailable": dict(sorted(unavailable.items())),
+                    "unscored_label_exclusions": dict(sorted(missed_labels.items())),
                 }
             )
             if cancellation_check is not None:
@@ -405,11 +477,13 @@ def prepared_forward_factor_days_by_horizon(
     alpha_matrix: dict[str, object],
     *,
     signal_sessions_by_horizon: dict[int, Sequence[str]],
+    collect_samples: Callable | None = None,
     cancellation_check: Callable[[], None],
 ) -> dict[str, list[dict[str, object]]]:
     return forward_labels.factor_days_by_horizon(
         alpha_matrix,
         signal_sessions_by_horizon=signal_sessions_by_horizon,
+        collect_samples=collect_samples,
         cancellation_check=cancellation_check,
     )
 
@@ -438,6 +512,7 @@ def factor_observation_from_labels(item: dict[str, object], *, horizon: int) -> 
         alpha_count=len(item["alpha_values"]),
         alpha_exclusions=dict(item["alpha_coverage_loss"]),
         label_exclusions=dict(item["unavailable"]),
+        unscored_label_exclusions=item["unscored_label_exclusions"],
         sample_count=len(item["samples"]),
         metrics=factor_day(item["samples"]),
     )
@@ -452,6 +527,7 @@ def _factor_observation(
     alpha_count: int,
     alpha_exclusions: dict[str, int],
     label_exclusions: dict[str, int],
+    unscored_label_exclusions: dict[str, int],
     sample_count: int,
     metrics: dict[str, object],
 ) -> dict[str, object]:
@@ -472,6 +548,7 @@ def _factor_observation(
         "alpha_exclusions": dict(sorted(alpha_exclusions.items())),
         "sample_count": sample_count,
         "label_exclusions": dict(sorted(label_exclusions.items())),
+        "unscored_label_exclusions": dict(sorted(unscored_label_exclusions.items())),
         **metrics,
     }
 

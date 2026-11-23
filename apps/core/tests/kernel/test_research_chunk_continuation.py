@@ -83,6 +83,7 @@ def _label_session(session: str, offset: float) -> dict[str, object]:
         "samples": samples,
         "resolutions": [],
         "unavailable": {},
+        "unscored_label_exclusions": {},
     }
 
 
@@ -181,6 +182,9 @@ class _ColumnarFixture:
     @property
     def historical_universe_members(self):
         return self.universe_members
+
+    def first_trade_times(self, session, assets):
+        return {}
 
     def snapshot(self) -> _ColumnarFixture:
         return self
@@ -1480,3 +1484,84 @@ def test_shared_signal_artifact_keeps_strategy_exposure_evidence_private(source)
             assert tuple(row['session'] for row in outcome.common_input_sessions) == sessions
             assert all(len(row['common_inputs']) == 1 for row in outcome.common_input_sessions)
         assert shared.compact_for_reuse() == before
+
+
+def test_factor_daily_coverage_uses_observed_price_and_history_losses():
+    from thesistrace.research_kernel.alpha import evaluate_columnar_alpha_sessions
+    from thesistrace.research_kernel.factor_evidence import FactorLabels
+
+    fixture, run_input = _minimal_alpha_factor_case(formula="rank(pct_change(close, 20))")
+    close = fixture.matrices["price.close.adjusted"]
+    for asset in list(fixture.instruments)[:6]:
+        fixture.instruments[asset] = InstrumentProfile("main", "", fixture.sessions[1])
+    close[:6, 0] = np.nan
+    close[6:10, 20] = np.nan
+    close[12:, 21] = np.nan
+    matrix = evaluate_columnar_alpha_sessions(
+        fixture, compiled_alpha=run_input.compiled_alpha_snapshot(), neutralization="none",
+        cancellation_check=lambda: None, collect_score_losses=True,
+    )
+    first, second = matrix["sessions"][20:22]
+    assert first["coverage_loss"] == {"insufficient_history": 6, "missing_price": 4}
+    assert second["coverage_loss"] == {"missing_price": 28}
+    labels = prepare_columnar_forward_labels(
+        fixture.slice_sessions(fixture.sessions[:27]),
+        rules=FactorLabels(holding_sessions=(5,)), cancellation_check=lambda: None,
+    )
+    days = labels.factor_days_by_horizon(
+        matrix, signal_sessions_by_horizon={5: fixture.sessions[20:22]},
+        cancellation_check=lambda: None,
+    )["5"]
+    assert [(d["alpha_candidate_count"], d["alpha_sample_count"], d["sample_count"])
+            for d in days] == [(40, 30, 30), (40, 12, 0)]
+    assert days[1]["unscored_label_exclusions"] == {"right_censored_by_research_period_end": 28}
+
+def test_momentum_missing_lag_is_the_same_on_every_worker_slice():
+    from thesistrace.research_kernel.alpha import evaluate_columnar_alpha_sessions
+
+    data, inp = _minimal_alpha_factor_case(formula="rank(pct_change(close, 20))")
+    data.matrices["price.close.adjusted"][0, 6:8] = np.nan
+    for source in (data, data.slice_sessions(data.sessions[6:])):
+        observed = evaluate_columnar_alpha_sessions(
+            source, compiled_alpha=inp.compiled_alpha_snapshot(), neutralization="none",
+            cancellation_check=lambda: None, collect_score_losses=True,
+        )
+        row = next(r for r in observed["sessions"] if r["session"] == "s27")
+        assert row["coverage_loss"] == {"missing_price": 1}
+        assert row["score_loss_by_asset"] == {"equity:000.SH": "missing_price"}
+
+
+def test_unreferenced_midwindow_quote_does_not_explain_division_by_zero():
+    from thesistrace.research_kernel.alpha import evaluate_columnar_alpha_sessions
+
+    data, inp = _minimal_alpha_factor_case(formula="1 / pct_change(close, 20)")
+    prices = data.matrices["price.close.adjusted"]
+    prices[:, :] = 100
+    for middle in (100, np.nan):
+        prices[0, 7] = middle
+        matrix = evaluate_columnar_alpha_sessions(
+            data, compiled_alpha=inp.compiled_alpha_snapshot(), neutralization="none",
+            cancellation_check=lambda: None, collect_score_losses=True,
+        )
+        losses = matrix["sessions"][20]["score_loss_by_asset"]
+        assert losses["equity:000.SH"] == "missing_expression"
+
+
+@pytest.mark.parametrize(("formula", "missing_day", "warmup"), [
+    ("abs(close)", 3, False),
+    ("lag(close, 1)", 4, True),
+    ("ts_mean(close, 3)", 5, True),
+])
+def test_strict_price_functions_report_required_missing_input(formula, missing_day, warmup):
+    from thesistrace.research_kernel.alpha import evaluate_columnar_alpha_sessions
+
+    data, inp = _minimal_alpha_factor_case(formula=formula)
+    asset = "equity:000.SH"
+    data.matrices["price.close.adjusted"][0, 3] = np.nan
+    rows = evaluate_columnar_alpha_sessions(
+        data, compiled_alpha=inp.compiled_alpha_snapshot(), neutralization="none",
+        cancellation_check=lambda: None, collect_score_losses=True,
+    )["sessions"]
+    assert rows[missing_day]["score_loss_by_asset"][asset] == "missing_price"
+    if warmup:
+        assert rows[0]["score_loss_by_asset"][asset] == "insufficient_history"

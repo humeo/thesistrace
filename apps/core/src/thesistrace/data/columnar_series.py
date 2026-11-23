@@ -146,6 +146,7 @@ class _InstrumentProfiles(Mapping[str, InstrumentProfile]):
             raise KeyError(instrument_id)
         result = InstrumentProfile(
             board=str(self._table["board"][position].as_py()),
+            listed_from=str(self._table["listed_from"][position].as_py() or ""),
             listed_to=str(self._table["listed_to"][position].as_py() or ""),
         )
         self._cache[instrument_id] = result
@@ -252,6 +253,7 @@ class ColumnarResearchData:
     _industries: pa.Table
     _family_values: pa.Table | None
     _field_columns: Mapping[str, str]
+    first_trade_loader: Callable | None = field(default=None, repr=False, compare=False)
     strategy_history_loader: Callable | None = field(default=None, repr=False, compare=False)
     strategy_common_loader: Callable | None = field(default=None, repr=False, compare=False)
 
@@ -352,6 +354,13 @@ class ColumnarResearchData:
         )
 
     @cached_property
+    def close_execution_prices(self) -> Mapping[tuple[str, str], ExecutionPrice]:
+        return _CoordinateValues(
+            self._eod_index, value_columns=("close_raw", "close_adj"),
+            convert=lambda raw, adjusted: ExecutionPrice(str(raw), str(adjusted)),
+        )
+
+    @cached_property
     def trading_states(self) -> Mapping[tuple[str, str], str]:
         return _CoordinateValues(
             self._trading_state_index,
@@ -370,6 +379,9 @@ class ColumnarResearchData:
     @cached_property
     def industries(self) -> Mapping[tuple[str, str], str]:
         return _IndustryMembership(self._industries)
+
+    def first_trade_times(self, session, assets):
+        return self.first_trade_loader(session, assets) if self.first_trade_loader else {}
 
     def snapshot(self) -> ColumnarResearchData:
         return self
@@ -468,6 +480,7 @@ class ColumnarResearchData:
             _industries=self._industries,
             _family_values=family_values,
             _field_columns=self._field_columns,
+            first_trade_loader=self.first_trade_loader,
             strategy_history_loader=self.strategy_history_loader,
             strategy_common_loader=self.strategy_common_loader,
         )

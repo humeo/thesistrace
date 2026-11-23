@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
@@ -23,6 +24,30 @@ _OWNER_KINDS = {
     "research_run_attempt",
     "tracking_advance_attempt",
 }
+
+
+def _data_ref(tx, generation, benchmark):
+    first = tx.execute(
+        "SELECT benchmark_snapshot_sha256 FROM data.published_generations WHERE manifest_sha256=%s",
+        (generation,),
+    ).fetchone()
+    if first is None or first["benchmark_snapshot_sha256"] == benchmark:
+        return generation
+    # A benchmark-only publication creates a distinct research snapshot of the same market data.
+    return sha256(f"{generation}.{benchmark or 'none'}".encode("ascii")).hexdigest()
+
+
+def record_publication(tx, former_ref, published):
+    generation = published.generation_manifest_sha256
+    if former_ref and former_ref != generation:
+        tx.execute("INSERT INTO data.published_generations(manifest_sha256) VALUES (%s) "
+                   "ON CONFLICT DO NOTHING", (former_ref,))
+    ref = _data_ref(tx, generation, published.benchmark_snapshot_sha256)
+    tx.execute(
+        "INSERT INTO data.published_generations(manifest_sha256,source_market_sha256,"
+        "benchmark_snapshot_sha256) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
+        (ref, generation if ref != generation else None, published.benchmark_snapshot_sha256),
+    )
 
 
 class DataLifecycleError(RuntimeError):
@@ -107,6 +132,44 @@ class DatasetLifecycle:
                 if self._heads.current_pointer() == pointer:
                     return pointer
         raise DataLifecycleError("Dataset Head changed repeatedly during inspection")
+
+    def snapshot_publication(self, ref=None):
+        with self._database.transaction() as tx:
+            return self.snapshot_publication_in_transaction(tx, ref)
+
+    def snapshot_publication_in_transaction(self, tx, ref=None):
+        lock_data_lifecycle(tx)
+        if ref is not None:
+            row = tx.execute(
+                "SELECT COALESCE(source_market_sha256,manifest_sha256) AS market, "
+                "benchmark_snapshot_sha256 AS benchmark FROM data.published_generations "
+                "WHERE manifest_sha256=%s",
+                (ref,),
+            ).fetchone()
+            if row is not None:
+                return ref, row["market"], row["benchmark"]
+        head = self._heads.current_pointer()
+        if head is None:
+            return None
+        market, benchmark = head.generation_manifest_sha256, head.benchmark_snapshot_sha256
+        current = _data_ref(tx, market, benchmark)
+        return (current, market, benchmark) if ref in (None, current) else None
+
+    def published_through(self, generation_ref: str, ids: list[str] | None) -> list[str]:
+        with self._database.transaction() as tx:
+            rows = tx.execute(
+                "SELECT manifest_sha256 FROM data.published_generations WHERE ordinal <= "
+                "(SELECT ordinal FROM data.published_generations WHERE manifest_sha256 = %s) "
+                "AND (%s::text[] IS NULL OR manifest_sha256 = ANY(%s))", (generation_ref, ids, ids),
+            ).fetchall()
+        refs = {row["manifest_sha256"] for row in rows}
+        if ids is None or generation_ref in ids:
+            refs.add(generation_ref)
+        return sorted(refs)
+
+    def _is_current(self, generation_ref: str) -> bool:
+        head = self._heads.current_pointer()
+        return head is not None and head.generation_manifest_sha256 == generation_ref
 
     def current_admission_in_transaction(
         self,
@@ -332,6 +395,7 @@ class DatasetLifecycle:
                     prepared_at=prepared_at,
                     benchmark_snapshot_sha256=benchmark_snapshot_sha256,
                 )
+                record_publication(transaction, expected_generation_manifest_sha256, head)
                 transaction.execute(
                     """
                     UPDATE data.generation_candidates
@@ -390,6 +454,7 @@ class DatasetLifecycle:
                         prepared_at=prepared_at,
                         benchmark_snapshot_sha256=benchmark_snapshot_sha256,
                     )
+                    record_publication(transaction, expected_generation_manifest_sha256, head)
                     if financial_publication_key is not None:
                         receipt = transaction.execute(
                             """
@@ -686,6 +751,17 @@ class DatasetLifecycle:
                 FROM data.generation_candidates
                 WHERE status = 'live'
                 """
+            ).fetchall()
+        )
+        # A manually accepted target survives head replacement, capacity blocks
+        # and worker restarts until it is published or explicitly cancelled.
+        roots.update(
+            row["planning_data_generation_id"]
+            for row in transaction.execute(
+                "SELECT DISTINCT planning_data_generation_id FROM "
+                "daily_tracks.session_progressions "
+                "WHERE status IN ('queued','running','blocked','stopping') "
+                "AND provenance ? 'target'"
             ).fetchall()
         )
         return tuple(sorted(roots))

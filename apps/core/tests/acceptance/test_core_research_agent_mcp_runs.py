@@ -15,7 +15,13 @@ from pathlib import Path
 
 import anyio
 import pytest
-from core_runtime import TEST_RESEARCHER, drop_product_schemas, isolated_core_settings
+from core_runtime import (
+    TEST_RESEARCHER,
+    create_initialized_test_app,
+    drop_product_schemas,
+    isolated_core_settings,
+)
+from fastapi.testclient import TestClient
 from mcp.client import Client
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from pydantic import TypeAdapter
@@ -88,7 +94,7 @@ async def _exercise_research_runs(
         assert {"list_research_runs", "get_research_run", "submit_research_run"} <= (
             tool_names
         )
-        assert "cancel_research_run" not in tool_names
+        assert "cancel_experiment" not in tool_names
         assert "retry_research_run" not in tool_names
         assert all("delete" not in name for name in tool_names)
 
@@ -132,7 +138,7 @@ async def _exercise_research_runs(
             {"run_id": factor.structured_content["run_id"], "section": "factor"},
         )
         assert unavailable_result.is_error is True
-        assert unavailable_result.structured_content["code"] == "STATE_CONFLICT"
+        assert unavailable_result.structured_content["error"]["code"] == "STATE_CONFLICT"
 
     first_worker = await anyio.to_thread.run_sync(run_research_worker_once, settings)
     second_worker = await anyio.to_thread.run_sync(run_research_worker_once, settings)
@@ -149,20 +155,15 @@ async def _exercise_research_runs(
             {**rejected_command, "formula": "close"},
         )
 
-        assert factor_replay.structured_content["run_id"] == factor.structured_content["run_id"]
-        assert strategy_replay.structured_content["run_id"] == (
-            strategy.structured_content["run_id"]
-        )
-        assert factor_replay.structured_content["status"] == "succeeded"
-        assert strategy_replay.structured_content["status"] == "succeeded"
-        assert factor_replay.structured_content["replayed"] is True
-        assert strategy_replay.structured_content["replayed"] is True
-        assert factor_replay.structured_content["retry_after_seconds"] is None
+        assert factor_replay.structured_content == {**factor.structured_content, "replayed": True}
+        assert strategy_replay.structured_content == {
+            **strategy.structured_content, "replayed": True,
+        }
         assert rejected_replay.structured_content["outcome"] == "rejected"
         assert rejected_replay.structured_content["replayed"] is True
         assert conflict.is_error is True
-        assert conflict.structured_content["code"] == "IDEMPOTENCY_CONFLICT"
-        assert conflict.structured_content["retryable"] is False
+        assert conflict.structured_content["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+        assert conflict.structured_content["error"]["retryable"] is False
 
         factor_detail = await _poll_terminal(
             client,
@@ -233,14 +234,14 @@ async def _exercise_research_runs(
             },
         )
         assert wrong_filter.is_error is True
-        assert wrong_filter.structured_content["code"] == "INVALID_INPUT"
+        assert wrong_filter.structured_content["error"]["code"] == "INVALID_INPUT"
 
         missing = await client.call_tool(
             "get_research_run",
             {"run_id": "run_missing"},
         )
         assert missing.is_error is True
-        assert missing.structured_content["code"] == "NOT_FOUND"
+        assert missing.structured_content["error"]["code"] == "NOT_FOUND"
 
         recovery = await client.call_tool(
             "submit_research_run",
@@ -344,7 +345,7 @@ async def _exercise_research_runs(
             },
         )
         assert wrong_section_cursor.is_error is True
-        assert wrong_section_cursor.structured_content["code"] == "INVALID_INPUT"
+        assert wrong_section_cursor.structured_content["error"]["code"] == "INVALID_INPUT"
         wrong_run_cursor = await client.call_tool(
             "get_research_run_result",
             {
@@ -354,7 +355,7 @@ async def _exercise_research_runs(
             },
         )
         assert wrong_run_cursor.is_error is True
-        assert wrong_run_cursor.structured_content["code"] == "INVALID_INPUT"
+        assert wrong_run_cursor.structured_content["error"]["code"] == "INVALID_INPUT"
         tampered_result_cursor = await client.call_tool(
             "get_research_run_result",
             {
@@ -364,7 +365,7 @@ async def _exercise_research_runs(
             },
         )
         assert tampered_result_cursor.is_error is True
-        assert tampered_result_cursor.structured_content["code"] == "INVALID_INPUT"
+        assert tampered_result_cursor.structured_content["error"]["code"] == "INVALID_INPUT"
 
         default_page = await client.call_tool("list_research_runs", {})
         assert default_page.is_error is False
@@ -393,14 +394,14 @@ async def _exercise_research_runs(
 
         invalid_limit = await client.call_tool("list_research_runs", {"limit": 51})
         assert invalid_limit.is_error is True
-        assert invalid_limit.structured_content["code"] == "INVALID_INPUT"
+        assert invalid_limit.structured_content["error"]["code"] == "INVALID_INPUT"
         tampered_cursor = _tamper_cursor(stable_cursor)
         tampered = await client.call_tool(
             "list_research_runs",
             {"limit": 50, "cursor": tampered_cursor},
         )
         assert tampered.is_error is True
-        assert tampered.structured_content["code"] == "INVALID_INPUT"
+        assert tampered.structured_content["error"]["code"] == "INVALID_INPUT"
 
     fourth_log = tmp_path / "mcp-fourth.stderr.log"
     async with _mcp_client(settings, fourth_log) as client:
@@ -432,7 +433,7 @@ async def _exercise_research_runs(
             },
         )
         assert wrong_filter_after_restart.is_error is True
-        assert wrong_filter_after_restart.structured_content["code"] == "INVALID_INPUT"
+        assert wrong_filter_after_restart.structured_content["error"]["code"] == "INVALID_INPUT"
 
         cancel_target = await client.call_tool(
             "submit_research_run",
@@ -443,14 +444,14 @@ async def _exercise_research_runs(
             _command("mcp-cancel-conflict-target", research_kind="factor_evaluation"),
         )
         denied_cancel = await client.call_tool(
-            "cancel_research_run",
+            "cancel_experiment",
             {
-                "run_id": cancel_target.structured_content["run_id"],
-                "request_id": "mcp-cancel-request",
+                "id": cancel_target.structured_content["run_id"],
+                "request_id": "mcp.~cancel-request",
             },
         )
         assert denied_cancel.is_error is True
-        assert denied_cancel.structured_content["code"] == "FORBIDDEN"
+        assert denied_cancel.structured_content["error"]["code"] == "FORBIDDEN"
         still_queued = await client.call_tool(
             "get_research_run",
             {"run_id": cancel_target.structured_content["run_id"]},
@@ -479,7 +480,7 @@ async def _exercise_research_runs(
             enable_research_cancel=True,
         ) as client:
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-            cancel_tool = tools["cancel_research_run"]
+            cancel_tool = tools["cancel_experiment"]
             assert cancel_tool.annotations is not None
             assert cancel_tool.annotations.read_only_hint is False
             assert cancel_tool.annotations.destructive_hint is True
@@ -487,85 +488,96 @@ async def _exercise_research_runs(
             assert cancel_tool.annotations.open_world_hint is False
 
             rejected_confirmation = await client.call_tool(
-                "cancel_research_run",
+                "cancel_experiment",
                 {
-                    "run_id": cancel_target.structured_content["run_id"],
-                    "request_id": "mcp-cancel-request",
+                    "id": cancel_target.structured_content["run_id"],
+                    "request_id": "mcp.~cancel-request",
                     "confirmation_token": "host-confirmation-is-not-authority",
                 },
             )
             assert rejected_confirmation.is_error is True
-            assert rejected_confirmation.structured_content["code"] == "INVALID_INPUT"
+            assert rejected_confirmation.structured_content["error"]["code"] == "INVALID_INPUT"
 
             missing_cancel = await client.call_tool(
-                "cancel_research_run",
-                {"run_id": "run_missing", "request_id": "mcp-cancel-missing"},
+                "cancel_experiment",
+                {"id": "run_missing", "request_id": "mcp-cancel-missing"},
             )
             assert missing_cancel.is_error is True
-            assert missing_cancel.structured_content["code"] == "NOT_FOUND"
+            assert missing_cancel.structured_content["error"]["code"] == "NOT_FOUND"
+
+            for bad_key in (" space", "x" * 129):
+                invalid = await client.call_tool("cancel_experiment", {
+                    "id": cancel_target.structured_content["run_id"], "request_id": bad_key,
+                })
+                assert invalid.is_error
+                assert invalid.structured_content["error"]["code"] == "INVALID_INPUT"
+                assert invalid.structured_content["error"]["path"] == "/request_id"
 
             cancelled = await client.call_tool(
-                "cancel_research_run",
+                "cancel_experiment",
                 {
-                    "run_id": cancel_target.structured_content["run_id"],
-                    "request_id": "mcp-cancel-request",
+                    "id": cancel_target.structured_content["run_id"],
+                    "request_id": "mcp.~cancel-request",
                 },
             )
             assert cancelled.is_error is False
-            assert cancelled.structured_content["outcome"] == "accepted"
-            assert cancelled.structured_content["status"] == "cancelling"
-            assert cancelled.structured_content["replayed"] is False
-            assert cancelled.structured_content["retry_after_seconds"] == 2
+            expected = {
+                "experiment_id": cancel_target.structured_content["run_id"],
+                "request_id": "mcp.~cancel-request",
+                "state": "cancelling",
+                "replayed": False,
+            }
+            assert cancelled.structured_content == expected
+            with TestClient(create_initialized_test_app(settings)) as rest:
+                replay = rest.post(
+                    f"/api/experiments/{expected['experiment_id']}/cancel",
+                    json={"request_id": expected["request_id"]},
+                )
+            assert replay.status_code == 200
+            assert replay.json() == {**expected, "replayed": True}
 
             concurrent_replays = await _concurrent_stdio_cancel_replays(
                 settings,
                 tmp_path,
                 run_id=str(cancel_target.structured_content["run_id"]),
-                request_id="mcp-cancel-request",
+                request_id="mcp.~cancel-request",
             )
             assert all(not result.is_error for result in concurrent_replays)
             assert all(
-                (result.structured_content["run_id"], result.structured_content["status"])
-                == (cancelled.structured_content["run_id"], cancelled.structured_content["status"])
-                for result in concurrent_replays
-            )
-            assert all(
-                result.structured_content["replayed"] is True
+                result.structured_content == {**expected, "replayed": True}
                 for result in concurrent_replays
             )
 
             idempotency_conflict = await client.call_tool(
-                "cancel_research_run",
+                "cancel_experiment",
                 {
-                    "run_id": conflict_target.structured_content["run_id"],
-                    "request_id": "mcp-cancel-request",
+                    "id": conflict_target.structured_content["run_id"],
+                    "request_id": "mcp.~cancel-request",
                 },
             )
             assert idempotency_conflict.is_error is True
-            assert idempotency_conflict.structured_content["code"] == (
+            assert idempotency_conflict.structured_content["error"]["code"] == (
                 "IDEMPOTENCY_CONFLICT"
             )
 
             _install_transient_cancel_failure(settings)
             try:
                 temporarily_unavailable = await client.call_tool(
-                    "cancel_research_run",
+                    "cancel_experiment",
                     {
-                        "run_id": conflict_target.structured_content["run_id"],
+                        "id": conflict_target.structured_content["run_id"],
                         "request_id": "mcp-cancel-temporary",
                     },
                 )
             finally:
                 _remove_transient_cancel_failure(settings)
             assert temporarily_unavailable.is_error is True
-            assert temporarily_unavailable.structured_content["code"] == (
+            assert temporarily_unavailable.structured_content["error"]["code"] == (
                 "TEMPORARILY_UNAVAILABLE"
             )
-            assert temporarily_unavailable.structured_content["retryable"] is True
-            assert temporarily_unavailable.structured_content[
-                "retry_after_seconds"
-            ] == 2
-            assert temporarily_unavailable.structured_content["trace_id"]
+            assert temporarily_unavailable.structured_content["error"]["retryable"] is True
+            assert temporarily_unavailable.structured_content["error"]["retry_after_ms"] == 2000
+            assert temporarily_unavailable.structured_content["error"]["trace_id"]
 
             conflict_target_detail = await client.call_tool(
                 "get_research_run",
@@ -573,15 +585,15 @@ async def _exercise_research_runs(
             )
             assert conflict_target_detail.structured_content["status"] == "queued"
 
-            terminal_conflict = await client.call_tool(
-                "cancel_research_run",
+            published_receipt = await client.call_tool(
+                "cancel_experiment",
                 {
-                    "run_id": factor.structured_content["run_id"],
+                    "id": factor.structured_content["run_id"],
                     "request_id": "mcp-cancel-terminal",
                 },
             )
-            assert terminal_conflict.is_error is True
-            assert terminal_conflict.structured_content["code"] == "STATE_CONFLICT"
+            assert published_receipt.is_error is False
+            assert published_receipt.structured_content["state"] == "succeeded"
     finally:
         release_worker.set()
         await _join_or_stop_worker_process(worker_process)
@@ -594,17 +606,14 @@ async def _exercise_research_runs(
         enable_research_cancel=True,
     ) as client:
         replay = await client.call_tool(
-            "cancel_research_run",
+            "cancel_experiment",
             {
-                "run_id": cancel_target.structured_content["run_id"],
-                "request_id": "mcp-cancel-request",
+                "id": cancel_target.structured_content["run_id"],
+                "request_id": "mcp.~cancel-request",
             },
         )
         assert replay.is_error is False
-        assert replay.structured_content["run_id"] == cancelled.structured_content["run_id"]
-        assert replay.structured_content["status"] == cancelled.structured_content["status"]
-        assert replay.structured_content["replayed"] is True
-        assert replay.structured_content["retry_after_seconds"] == 2
+        assert replay.structured_content == {**expected, "replayed": True}
         stable_cancelled = await client.call_tool(
             "get_research_run",
             {"run_id": cancel_target.structured_content["run_id"]},
@@ -660,14 +669,14 @@ async def _assert_first_semantic_result_pages(
         {"run_id": factor_run_id, "section": "strategy_summary"},
     )
     assert incompatible.is_error is True
-    assert incompatible.structured_content["code"] == "STATE_CONFLICT"
+    assert incompatible.structured_content["error"]["code"] == "STATE_CONFLICT"
 
     strategy_factor = await client.call_tool(
         "get_research_run_result",
         {"run_id": strategy_run_id, "section": "factor"},
     )
     assert strategy_factor.is_error is True
-    assert strategy_factor.structured_content["code"] == "STATE_CONFLICT"
+    assert strategy_factor.structured_content["error"]["code"] == "STATE_CONFLICT"
 
     summary = await client.call_tool(
         "get_research_run_result",
@@ -750,13 +759,13 @@ async def _assert_first_semantic_result_pages(
         {"run_id": strategy_run_id, "section": "strategy_summary", "limit": 20},
     )
     assert malformed.is_error is True
-    assert malformed.structured_content["code"] == "INVALID_INPUT"
+    assert malformed.structured_content["error"]["code"] == "INVALID_INPUT"
     missing = await client.call_tool(
         "get_research_run_result",
         {"run_id": "run_missing", "section": "factor"},
     )
     assert missing.is_error is True
-    assert missing.structured_content["code"] == "NOT_FOUND"
+    assert missing.structured_content["error"]["code"] == "NOT_FOUND"
     return (
         observations.structured_content,
         positions.structured_content,
@@ -1020,8 +1029,8 @@ async def _concurrent_stdio_cancel_replays(
         ) as client:
             results.append(
                 await client.call_tool(
-                    "cancel_research_run",
-                    {"run_id": run_id, "request_id": request_id},
+                    "cancel_experiment",
+                    {"id": run_id, "request_id": request_id},
                 )
             )
 
@@ -1147,11 +1156,12 @@ def test_mcp_daily_field_catalog_and_submission_complete_through_real_worker(
 
 async def _exercise_daily_fields(settings: CoreSettings, tmp_path: Path) -> None:
     async with _mcp_client(settings, tmp_path / "mcp-daily.stderr.log") as client:
-        catalog = await client.call_tool("get_alpha_catalog", {
-            "identifiers": ["close_raw", "pe", "turnover_rate"],
+        catalog = await client.call_tool("lookup_catalog", {
+            "ids": ["close_raw", "pe", "turnover_rate"],
         })
         assert catalog.is_error is False
-        assert {field["identifier"] for field in catalog.structured_content["fields"]} == {
+        assert {field["id"] for field in catalog.structured_content["items"]
+                if field["detail"]["coverage"] is not None} == {
             "close_raw", "pe", "turnover_rate",
         }
         accepted = await client.call_tool("submit_research_run", {
@@ -1210,21 +1220,14 @@ async def _exercise_statement_fields(settings: CoreSettings, tmp_path: Path, ttm
     formula = ("rank(operating_cash_flow_ttm - cash_paid_capex_ttm)" if ttm else
                "rank((monetary_funds + cash_equivalents) / assets)")
     async with _mcp_client(settings, tmp_path / "mcp-stocks.stderr.log") as client:
-        catalog = await client.call_tool("get_alpha_catalog", {
-            "identifiers": identifiers,
+        catalog = await client.call_tool("lookup_catalog", {
+            "ids": identifiers,
         })
         assert catalog.is_error is False
-        fields = {field["identifier"]: field for field in catalog.structured_content["fields"]}
+        fields = {field["id"]: field["detail"] for field in catalog.structured_content["items"]}
         assert set(fields) == set(identifiers)
         assert all(field["unit"] == "CNY" for field in fields.values())
-        if ttm:
-            assert all(field["report_period_selection"] == "latest_visible_ttm"
-                       for field in fields.values())
-        else:
-            assert fields["cash_equivalents"]["report_period_selection"] == (
-                "latest_visible_quarterly_or_annual"
-            )
-            assert fields["contract_liabilities"]["applicable_company_types"] == ["1", "2", "4"]
+        assert all(field["coverage"] and field["known_at"] for field in fields.values())
         accepted = await client.call_tool("submit_research_run", {
             **_command("mcp-statement-stocks"),
             "formula": formula,
@@ -1265,18 +1268,15 @@ async def _exercise_indicator_fields(settings: CoreSettings, tmp_path: Path) -> 
         "gross_profit", "fcff", "ebit_to_interest",
     ]
     async with _mcp_client(settings, tmp_path / "mcp-indicators.stderr.log") as client:
-        response = await client.call_tool("get_alpha_catalog", {"identifiers": identifiers})
+        response = await client.call_tool("lookup_catalog", {"ids": identifiers})
         assert response.is_error is False
-        fields = {item["identifier"]: item for item in response.structured_content["fields"]}
+        fields = {item["id"]: item["detail"] for item in response.structured_content["items"]}
         assert set(fields) == set(identifiers)
         assert fields["roe"]["unit"] == "ratio"
         assert fields["eps"]["unit"] == "CNY/share"
         assert fields["current_ratio"]["unit"] == "multiple"
-        assert fields["gross_profit"]["source_column"] == "gross_margin"
         assert fields["fcff"]["unit"] == "CNY"
-        assert fields["equity_parent_ytd_growth"]["source_column"] == "eqt_yoy"
         assert fields["ebit_to_interest"]["unit"] == "multiple"
-        assert all(item["family_id"] == "equity.financial_indicator" for item in fields.values())
         accepted = await client.call_tool("submit_research_run", {
             **_command("mcp-indicator-pilot"),
             "formula": "rank(roe + debt_to_assets + q_ocf_to_sales + equity_parent_ytd_growth)",

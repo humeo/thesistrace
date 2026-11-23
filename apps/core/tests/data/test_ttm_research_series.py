@@ -39,7 +39,8 @@ def test_ttm_windows_survive_data_slices_and_control_alpha_missing_coverage() ->
     columnar = ColumnarResearchData(
         sessions=sessions,
         _instruments=pa.table({
-            "instrument_id": [instrument], "board": ["main"], "listed_to": [""],
+            "instrument_id": [instrument], "board": ["main"],
+            "listed_from": [""], "listed_to": [""],
         }),
         _eod_prices=pa.table({"session_date": sessions, "instrument_id": [instrument] * 2,
                              "open_raw": [1.0, 1.0], "open_adj": [1.0, 1.0],

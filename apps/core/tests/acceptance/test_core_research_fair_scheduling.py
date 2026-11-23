@@ -271,7 +271,7 @@ def test_effective_occupancy_precedes_history_and_counts_cancellation(fair_runti
     if state == "cancelling":
         verifier.identity = IDENTITIES[0]
         response = client.post(
-            f"/api/research-runs/{a}/cancel",
+            f"/api/experiments/{a}/cancel",
             headers={"origin": TEST_PUBLIC_ORIGIN},
             json={"request_id": "cancel-a"},
         )

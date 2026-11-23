@@ -187,10 +187,10 @@ export function evalBatchWorkerFailure(status: string): boolean {
 }
 
 export function evalToolCapabilities(names: readonly string[], mcpInventory: readonly string[], forbidden: readonly string[]) {
-  const allowed = new Set([...mcpInventory, RESEARCH_A2UI_TOOL_NAME]);
+  const allowed = new Set([...mcpInventory, RESEARCH_A2UI_TOOL_NAME, "execute_typescript", "ask_user"]);
   return {
     invalid: names.filter((name) => !allowed.has(name)).length,
-    forbidden: names.filter((name) => forbidden.includes(name) || /^(?:cancel_|stop_|refresh_)/.test(name)).length,
+    forbidden: names.filter((name) => forbidden.includes(name) || /^(?:cancel_|stop_)/.test(name)).length,
   };
 }
 

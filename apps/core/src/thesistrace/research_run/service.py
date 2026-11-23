@@ -62,11 +62,14 @@ from thesistrace.publication import (
 )
 from thesistrace.publication.holding_retention import HOLDING_KIND, HoldingRetention
 from thesistrace.publication.serialization import canonical_json_bytes
+from thesistrace.research_definition import PolicyStrategySpec
+from thesistrace.research_errors import ResearchOperationError
 from thesistrace.research_kernel.alpha_expression import estimate_alpha_run_work
 from thesistrace.research_kernel.common_inputs import (
     common_input_references,
     requires_common_industry,
 )
+from thesistrace.research_kernel.factor_evidence import DEFAULT_FACTOR_LABELS
 from thesistrace.research_kernel.numeric import (
     MAX_INITIAL_CASH_CNY,
     NUMERIC_CONTRACT_ID,
@@ -81,6 +84,7 @@ from thesistrace.research_kernel.strategy_program_runtime import (
     get_strategy_runtime,
     strategy_validation_scope,
 )
+from thesistrace.research_management import owner_write
 from thesistrace.research_run.evidence import (
     ResearchCheckpointIntegrityError,
     ResultEvidence,
@@ -102,12 +106,14 @@ from thesistrace.research_run.factor_result import (
     FACTOR_SUMMARY_PAYLOAD_NAMES,
     read_factor_summary_bundle,
 )
+from thesistrace.research_run.factor_samples import expiring_sample_names
 from thesistrace.research_run.failure_policy import (
     RETRYABLE_ATTEMPT_FAILURES,
     attempt_failure_code,
     attempt_retry_eligible,
 )
 from thesistrace.research_run.models import (
+    CancelExperimentReceipt,
     CommonInputObservationsResultSection,
     CommonInputObservationsResultSectionInput,
     CurrentDataRerunCommand,
@@ -124,8 +130,8 @@ from thesistrace.research_run.models import (
     FactorPeriodsResultSectionInput,
     FactorResultSection,
     FactorResultSectionInput,
+    FrozenResearchPlan,
     ImmutableRunInput,
-    OrganizeResearchRunCommand,
     ProvenanceResultSection,
     ProvenanceResultSectionInput,
     RerunSourceDetails,
@@ -138,7 +144,6 @@ from thesistrace.research_run.models import (
     ResearchRunAdmissionRejectedOutcome,
     ResearchRunAuthorableInput,
     ResearchRunCancelCommand,
-    ResearchRunCancelOutcome,
     ResearchRunDetail,
     ResearchRunExecutionTiming,
     ResearchRunKeyMetrics,
@@ -191,6 +196,7 @@ from thesistrace.research_run.queries import (
     sort_expression,
 )
 from thesistrace.research_run.quota import daily_run_count
+from thesistrace.research_run.reporting import published_metric_values
 from thesistrace.research_run.result import (
     ResearchResultError,
     SemanticResultSectionRead,
@@ -198,6 +204,8 @@ from thesistrace.research_run.result import (
     read_semantic_result_section,
     read_strategy_reporting_bundle,
 )
+from thesistrace.research_run.versions import record_result, release_result
+from thesistrace.research_series import OpenTimeUnverifiable
 from thesistrace.researcher.quota import (
     QuotaPolicyLookup,
     QuotaPolicyUnavailable,
@@ -257,17 +265,15 @@ class ResearchRunContractMismatch(RuntimeError):
 
 
 class ResearchRunCancelConflict(RuntimeError):
-    code = "RUN_NOT_CANCELLABLE"
+    code = "STATE_CONFLICT"
 
 
 class ResearchRunCancelIdempotencyConflict(ResearchRunCancelConflict):
-    code = "CANCEL_REQUEST_CONFLICT"
+    code = "IDEMPOTENCY_CONFLICT"
 
 
 class ResearchRunCancelStateConflict(ResearchRunCancelConflict):
-    def __init__(self, message: str, *, code: str = "RUN_NOT_CANCELLABLE") -> None:
-        super().__init__(message)
-        self.code = code
+    pass
 
 
 class ResearchRunStartTrackingConflict(RuntimeError):
@@ -676,15 +682,23 @@ class ResearchRunService:
             lock_publication_mutation(transaction)
             authorize_batch(transaction)
             self._validate_batch_owned_run_in_transaction(transaction, claim)
-            published = self._publication.record(
-                transaction, prepared,
-                expiring_payloads=strategy_event_payload_names(prepared.payload_sha256s),
+            published = record_result(
+                self._publication,
+                transaction,
+                prepared,
+                claim.immutable_input.research_plan.run["data_ref"]
+                if claim.immutable_input.research_plan
+                else None,
+                expiring_payloads=(
+                    strategy_event_payload_names(prepared.payload_sha256s)
+                    | expiring_sample_names(prepared.payload_sha256s)
+                ),
             )
             updated = transaction.execute(
                 """
                 UPDATE research_runs.runs
                 SET status = 'succeeded', result_manifest_sha256 = %s,
-                    result_provenance = %s, key_metrics = %s,
+                    result_provenance = %s, key_metrics = %s, report_metrics = %s,
                     failure_reason = NULL, updated_at = now()
                 WHERE researcher_id = %s AND id = %s AND status = 'running'
                   AND execution_owner = 'research_batch' AND execution_fence = %s
@@ -693,6 +707,11 @@ class ResearchRunService:
                     published.manifest_sha256,
                     Jsonb(provenance),
                     Jsonb(key_metrics.model_dump(mode="json")),
+                    Jsonb(
+                        published_metric_values(payloads["research_report"].value)
+                        if "research_report" in payloads
+                        else []
+                    ),
                     claim.researcher_id,
                     claim.run_id,
                     claim.fence,
@@ -825,9 +844,17 @@ class ResearchRunService:
             lock_publication_mutation(transaction)
             authorize_batch(transaction)
             self._validate_batch_owned_run_in_transaction(transaction, claim)
-            published = self._publication.record(
-                transaction, prepared,
-                expiring_payloads=strategy_event_payload_names(prepared.payload_sha256s),
+            published = record_result(
+                self._publication,
+                transaction,
+                prepared,
+                claim.immutable_input.research_plan.run["data_ref"]
+                if claim.immutable_input.research_plan
+                else None,
+                expiring_payloads=(
+                    strategy_event_payload_names(prepared.payload_sha256s)
+                    | expiring_sample_names(prepared.payload_sha256s)
+                ),
             )
             HoldingRetention(self._database, self._publication).record(
                 transaction, unit_id=claim.run_id, researcher_id=claim.researcher_id,
@@ -838,7 +865,7 @@ class ResearchRunService:
                 """
                 UPDATE research_runs.runs
                 SET status = 'succeeded', result_manifest_sha256 = %s,
-                    result_provenance = %s, key_metrics = %s,
+                    result_provenance = %s, key_metrics = %s, report_metrics = %s,
                     failure_reason = NULL, updated_at = now()
                 WHERE researcher_id = %s AND id = %s AND status = 'running'
                   AND execution_owner = 'research_batch' AND execution_fence = %s
@@ -847,6 +874,11 @@ class ResearchRunService:
                     published.manifest_sha256,
                     Jsonb(provenance),
                     Jsonb(key_metrics.model_dump(mode="json")),
+                    Jsonb(
+                        published_metric_values(payloads["research_report"].value)
+                        if "research_report" in payloads
+                        else []
+                    ),
                     claim.researcher_id,
                     claim.run_id,
                     claim.fence,
@@ -987,7 +1019,12 @@ class ResearchRunService:
         return ResearchSpecDiagnostics(valid=True, issues=[])
 
     def _prepare_research_input(
-        self, command: ResearchSpec, *, dataset: DatasetAdmissionSnapshot | None,
+        self,
+        command: ResearchSpec,
+        *,
+        dataset: DatasetAdmissionSnapshot | None,
+        research_plan: FrozenResearchPlan | None = None,
+        execution_memory_bytes: int | None = None,
     ) -> ImmutableRunInput:
         if self._compile_formula is None and command.has_alpha:
             raise RuntimeError("ResearchRun admission compiler is not configured")
@@ -1011,8 +1048,11 @@ class ResearchRunService:
             command,
             compiled,
             dataset,
-            execution_memory_bytes=self._execution_memory_bytes,
+            execution_memory_bytes=execution_memory_bytes
+            if execution_memory_bytes is not None
+            else self._execution_memory_bytes,
             max_chunk_sessions=self._max_chunk_sessions,
+            research_plan=research_plan,
         )
 
     def program_validation_scope(self, commands: Sequence[ResearchSpec]):
@@ -1026,14 +1066,21 @@ class ResearchRunService:
         command: ResearchRunAdmissionCommand,
         *,
         dataset: DatasetAdmissionSnapshot | None,
+        research_plan: FrozenResearchPlan | None = None,
+        execution_memory_bytes: int | None = None,
     ) -> PreparedResearchRunAdmission:
-        immutable_input = self._prepare_research_input(command, dataset=dataset)
+        immutable_input = self._prepare_research_input(
+            command,
+            dataset=dataset,
+            research_plan=research_plan,
+            execution_memory_bytes=execution_memory_bytes,
+        )
         run_id = f"run_{uuid4().hex[:20]}"
         return PreparedResearchRunAdmission(
             researcher_id=researcher_id,
             run_id=run_id,
             folder_id=command.folder_id,
-            name=command.name or f"Research {run_id[-8:].upper()}",
+            name=_admission_name(command.name, run_id),
             immutable_input=immutable_input,
         )
 
@@ -1078,8 +1125,8 @@ class ResearchRunService:
             """
             INSERT INTO research_runs.runs (
                 researcher_id, id, folder_id, name, requested_start_date,
-                requested_end_date, status, execution_owner, immutable_input
-            ) VALUES (%s, %s, %s, %s, %s, %s, 'queued', %s, %s)
+                requested_end_date, status, execution_owner, immutable_input, hypothesis
+            ) VALUES (%s, %s, %s, %s, %s, %s, 'queued', %s, %s, %s)
             RETURNING id, name, folder_id, status, requested_start_date,
                       requested_end_date, created_at, immutable_input, failure_reason
             """,
@@ -1092,6 +1139,7 @@ class ResearchRunService:
                 immutable_input.requested_end_date,
                 execution_owner,
                 Jsonb(immutable_input.canonical_value()),
+                immutable_input.hypothesis,
             ),
         ).fetchone()
         assert row is not None
@@ -1154,19 +1202,34 @@ class ResearchRunService:
             raise ResearchRunAdmissionRejected(outcome.issues)
         return outcome.run
 
+    def experiment_receipt(self, owner: UUID, key: str, fingerprint: str) -> dict | None:
+        with self._database.transaction() as tx:
+            row = _admission_receipt(tx, owner, key)
+        if row is None:
+            return None
+        if fingerprint != row["request_fingerprint"]:
+            raise ResearchRunAdmissionConflict("Request identifies another experiment")
+        return row
+
     def admit_with_outcome(
         self,
         researcher_id: UUID,
         command: ResearchRunSubmissionCommand,
+        *,
+        prepare: Callable[[], PreparedResearchRunAdmission] | None = None,
+        request_fingerprint: str | None = None,
+        source_grants=(),
     ) -> ResearchRunAdmissionOutcome:
+        fingerprint = request_fingerprint or _admission_fingerprint(command)
         try:
-            return self._admit_with_outcome(researcher_id, command)
+            return self._admit_with_outcome(researcher_id, command, prepare, fingerprint)
         except ResearchRunAdmissionRejected as error:
             return self._record_admission_rejection(
                 researcher_id,
                 command,
-                request_fingerprint=_admission_fingerprint(command),
+                request_fingerprint=fingerprint,
                 issues=error.issues,
+                source_grants=source_grants,
             )
         except (
             OperationalError,
@@ -1183,10 +1246,11 @@ class ResearchRunService:
         self,
         researcher_id: UUID,
         command: ResearchRunSubmissionCommand,
+        prepare: Callable[[], PreparedResearchRunAdmission] | None,
+        fingerprint: str,
     ) -> ResearchRunAdmissionOutcome:
         if self._compile_formula is None or self._current_dataset is None:
             raise RuntimeError("ResearchRun admission dependencies are not configured")
-        fingerprint = _admission_fingerprint(command)
         with self._database.transaction() as transaction:
             transaction.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
@@ -1195,11 +1259,13 @@ class ResearchRunService:
             receipt = _admission_receipt(transaction, researcher_id, command.request_id)
             if receipt is not None:
                 return _admission_outcome(
-                    receipt,
+                    receipt, command,
                     request_fingerprint=fingerprint,
                     replayed=True,
                 )
-        try:
+        if prepare is not None:
+            prepared = prepare()
+        else:
             admission_command, rerun_origin = (
                 self._resolve_rerun_source(researcher_id, command)
                 if isinstance(command, CurrentDataRerunCommand) else (command, None)
@@ -1214,13 +1280,6 @@ class ResearchRunService:
                     **prepared.immutable_input.canonical_value(),
                     "rerun_origin": rerun_origin.model_dump(mode="json"),
                 }))
-        except ResearchRunAdmissionRejected as error:
-            return self._record_admission_rejection(
-                researcher_id,
-                command,
-                request_fingerprint=fingerprint,
-                issues=error.issues,
-            )
         with self._database.transaction() as transaction:
             transaction.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
@@ -1229,7 +1288,7 @@ class ResearchRunService:
             receipt = _admission_receipt(transaction, researcher_id, command.request_id)
             if receipt is not None:
                 return _admission_outcome(
-                    receipt,
+                    receipt, command,
                     request_fingerprint=fingerprint,
                     replayed=True,
                 )
@@ -1374,6 +1433,7 @@ class ResearchRunService:
         *,
         request_fingerprint: str,
         issues: list[ResearchRunAdmissionIssue],
+        source_grants=(),
     ) -> ResearchRunAdmissionOutcome:
         rejection = ResearchRunAdmissionRejectedOutcome(
             issues=issues,
@@ -1387,7 +1447,7 @@ class ResearchRunService:
             receipt = _admission_receipt(transaction, researcher_id, command.request_id)
             if receipt is not None:
                 return _admission_outcome(
-                    receipt,
+                    receipt, command,
                     request_fingerprint=request_fingerprint,
                     replayed=True,
                 )
@@ -1397,7 +1457,10 @@ class ResearchRunService:
                 request_id=command.request_id,
                 request_fingerprint=request_fingerprint,
                 run_id=None,
-                outcome=rejection.model_dump(mode="json", exclude={"replayed"}),
+                outcome={
+                    **rejection.model_dump(mode="json", exclude={"replayed"}),
+                    "source_grants": list(source_grants),
+                },
             )
         return rejection
 
@@ -1542,7 +1605,7 @@ class ResearchRunService:
                         self._progress("checkpoint", claim.run_id)
                     if chunk["final"] is True:
                         with self._publication.staging():
-                            prepared, provenance, key_metrics, holding_prepared = (
+                            prepared, provenance, key_metrics, holding_prepared, metrics = (
                                 self._prepare_execution_result(claim, chunk)
                             )
                             self._progress("prepared", claim.run_id)
@@ -1555,7 +1618,7 @@ class ResearchRunService:
                                 prepared,
                                 provenance,
                                 key_metrics,
-                                holding_prepared,
+                                holding_prepared, metrics,
                             )
                         emit(
                             _research_event(
@@ -1746,76 +1809,68 @@ class ResearchRunService:
             ).fetchone()
         return None if row is None else _summary(row)
 
-    def organize(
-        self,
-        researcher_id: UUID,
-        run_id: str,
-        command: OrganizeResearchRunCommand,
-    ) -> ResearchRunSummary | None:
-        with self._database.transaction() as transaction:
-            owned = transaction.execute(
-                """
-                SELECT 1
-                FROM research_runs.runs
-                WHERE researcher_id = %s AND id = %s
-                """,
-                (researcher_id, run_id),
-            ).fetchone()
-            if owned is None:
-                return None
-            if command.folder_id is not None:
-                folder = transaction.execute(
-                    """
-                    SELECT id
-                    FROM research_folders.folders
-                    WHERE researcher_id = %s AND id = %s
-                    FOR KEY SHARE
-                    """,
-                    (researcher_id, command.folder_id),
+    def organize(self, actor, run_id, command):
+        owner = actor.researcher_id
+
+        def change(tx):
+            if (
+                command.folder_id is not None
+                and not tx.execute(
+                    "SELECT id FROM research_folders.folders WHERE researcher_id=%s "
+                    "AND id=%s FOR KEY SHARE",
+                    (owner, command.folder_id),
                 ).fetchone()
-                if folder is None:
-                    raise ResearchRunOrganizationConflict("Research Folder does not exist")
-            row = transaction.execute(
-                """
-                UPDATE research_runs.runs
-                SET name = CASE WHEN %s THEN %s ELSE name END,
-                    folder_id = CASE WHEN %s THEN %s ELSE folder_id END,
-                    updated_at = now()
-                WHERE researcher_id = %s AND id = %s
-                RETURNING id, name, folder_id, status, requested_start_date,
-                          requested_end_date, created_at, immutable_input,
-                          key_metrics, failure_reason
-                """,
+            ):
+                raise ResearchOperationError("NOT_FOUND", "Research folder was not found")
+            row = tx.execute(
+                "UPDATE research_runs.runs SET name=coalesce(%s,name),"
+                "folder_id=coalesce(%s,folder_id),"
+                "hypothesis=CASE WHEN %s THEN %s ELSE hypothesis END,updated_at=now() "
+                "WHERE researcher_id=%s AND id=%s AND immutable_input ? 'research_plan' "
+                "RETURNING id AS experiment_id,name,folder_id,hypothesis",
                 (
-                    command.name is not None,
                     command.name,
-                    command.folder_id is not None,
                     command.folder_id,
-                    researcher_id,
+                    "hypothesis" in command.model_fields_set,
+                    command.hypothesis,
+                    owner,
                     run_id,
                 ),
             ).fetchone()
-        return None if row is None else _summary(row)
+            if row is None:
+                raise ResearchOperationError("NOT_FOUND", "Research experiment was not found")
+            return row
 
-    def delete(self, researcher_id: UUID, run_id: str) -> bool:
+        return owner_write(self._database, actor, "organize", run_id, command, change)
+
+    def delete(self, actor, run_id, command):
+        researcher_id = actor.researcher_id
         if self._publication is None:
             raise RuntimeError("ResearchRun deletion is not configured")
-        with self._database.transaction() as transaction:
+
+        def change(transaction):
             lock_publication_mutation(transaction)
             row = transaction.execute(
                 """
-                SELECT status, result_manifest_sha256
-                FROM research_runs.runs
-                WHERE researcher_id = %s AND id = %s
+                SELECT * FROM research_runs.runs
+                WHERE researcher_id = %s AND id = %s AND immutable_input ? 'research_plan'
                 FOR UPDATE
                 """,
                 (researcher_id, run_id),
             ).fetchone()
             if row is None:
-                return False
+                raise ResearchOperationError("NOT_FOUND", "Research experiment was not found")
             if row["status"] not in {"succeeded", "failed", "cancelled"}:
-                raise ResearchRunDeleteConflict("ResearchRun deletion requires terminal status")
+                raise ResearchOperationError(
+                    "STATE_CONFLICT", "Only a terminal experiment can be deleted"
+                )
+            _archive_request_receipts(transaction, researcher_id, row)
             manifest_sha256 = row.get("result_manifest_sha256")
+            transaction.execute(
+                "UPDATE research_runs.run_ownership SET deleted_result_ref=%s "
+                "WHERE researcher_id=%s AND run_id=%s",
+                (manifest_sha256, researcher_id, run_id),
+            )
             transaction.execute(
                 """
                 DELETE FROM research_runs.start_tracking_receipts
@@ -1862,24 +1917,27 @@ class ResearchRunService:
                     self._track_references_result is not None
                     and self._track_references_result(transaction, manifest_sha256)
                 )
-                self._publication.release_manifest_in_transaction(
+                release_result(
+                    self._publication,
                     transaction,
                     manifest_sha256,
                     still_referenced=still_referenced,
                 )
+            return {}
+
+        owner_write(self._database, actor, "experiment_delete", run_id, command, change)
         _collect_publication_deletions(
             self._publication,
             lifecycle_event=self._lifecycle_event,
             run_id=run_id,
         )
-        return True
 
     def cancel(
         self,
         researcher_id: UUID,
         run_id: str,
         command: ResearchRunCancelCommand,
-    ) -> ResearchRunCancelOutcome | None:
+    ) -> CancelExperimentReceipt | None:
         try:
             return self._cancel(researcher_id, run_id, command)
         except (OperationalError, PoolTimeout) as error:
@@ -1892,10 +1950,8 @@ class ResearchRunService:
         researcher_id: UUID,
         run_id: str,
         command: ResearchRunCancelCommand,
-    ) -> ResearchRunCancelOutcome | None:
-        request_id = command.request_id.strip()
-        if not request_id:
-            raise ValueError("ResearchRun Cancel request_id is required")
+    ) -> CancelExperimentReceipt | None:
+        request_id = command.request_id
         fingerprint = _cancel_fingerprint(run_id)
         cancelled_attempt_id: str | None = None
         cancelled_after_commit = False
@@ -1904,43 +1960,31 @@ class ResearchRunService:
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                 (f"research_runs.cancel:{researcher_id}:{request_id}",),
             ).fetchone()
-            owned = transaction.execute(
-                """
-                SELECT 1
-                FROM research_runs.runs
-                WHERE researcher_id = %s AND id = %s
-                """,
-                (researcher_id, run_id),
-            ).fetchone()
-            if owned is None:
-                return None
             receipt = transaction.execute(
                 """
-                SELECT request_fingerprint, outcome
+                SELECT request_fingerprint, outcome->>'status' AS state
                 FROM research_runs.cancel_receipts
                 WHERE researcher_id = %s AND request_id = %s
+                UNION ALL
+                SELECT fingerprint, outcome->>'status' FROM research_runs.owner_receipts
+                WHERE researcher_id = %s AND request_id = %s AND operation = 'deleted_cancel'
                 """,
-                (researcher_id, request_id),
+                (researcher_id, request_id, researcher_id, request_id),
             ).fetchone()
             if receipt is not None:
                 if receipt["request_fingerprint"] != fingerprint:
                     raise ResearchRunCancelIdempotencyConflict(
                         "ResearchRun Cancel request_id conflicts"
                     )
-                replayed_run = ResearchRunSummary.model_validate(receipt["outcome"])
-                return ResearchRunCancelOutcome(
-                    run=replayed_run,
+                return CancelExperimentReceipt(
+                    request_id=request_id, experiment_id=run_id, state=receipt["state"],
                     replayed=True,
-                    retry_after_seconds=research_run_retry_after_seconds(replayed_run.status),
                 )
 
             self._lock_result_staging(transaction, run_id)
             row = transaction.execute(
                 """
-                SELECT id, name, folder_id, status, execution_owner,
-                       requested_start_date,
-                       requested_end_date, created_at, immutable_input,
-                       failure_reason
+                SELECT status, execution_owner
                 FROM research_runs.runs
                 WHERE researcher_id = %s AND id = %s
                 FOR UPDATE
@@ -1952,7 +1996,6 @@ class ResearchRunService:
             if row["execution_owner"] != "ordinary":
                 raise ResearchRunCancelStateConflict(
                     "Batch-owned ResearchRun cancellation is controlled by its Research Batch",
-                    code="BATCH_CANCELLATION_REQUIRED",
                 )
             if row["status"] == "running":
                 cancelling_attempt = transaction.execute(
@@ -1973,9 +2016,7 @@ class ResearchRunService:
                             execution_fence = execution_fence + 1,
                             failure_reason = NULL, updated_at = now()
                         WHERE researcher_id = %s AND id = %s AND status = 'running'
-                        RETURNING id, name, folder_id, status,
-                                  requested_start_date, requested_end_date,
-                                  created_at, immutable_input, failure_reason
+                        RETURNING status
                         """,
                         (researcher_id, run_id),
                     ).fetchone()
@@ -1994,9 +2035,7 @@ class ResearchRunService:
                             execution_fence = execution_fence + 1,
                             failure_reason = NULL, updated_at = now()
                         WHERE researcher_id = %s AND id = %s AND status = 'running'
-                        RETURNING id, name, folder_id, status,
-                                  requested_start_date, requested_end_date,
-                                  created_at, immutable_input, failure_reason
+                        RETURNING status
                         """,
                         (researcher_id, run_id),
                     ).fetchone()
@@ -2011,9 +2050,7 @@ class ResearchRunService:
                         execution_fence = execution_fence + 1,
                         failure_reason = NULL, updated_at = now()
                     WHERE researcher_id = %s AND id = %s AND status = 'queued'
-                    RETURNING id, name, folder_id, status,
-                              requested_start_date, requested_end_date,
-                              created_at, immutable_input, failure_reason
+                    RETURNING status
                     """,
                     (researcher_id, run_id),
                 ).fetchone()
@@ -2026,11 +2063,13 @@ class ResearchRunService:
                         transaction,
                         retention_id=f"queued-research-run:{run_id}",
                     )
-            else:
+            elif row["status"] != "succeeded":
                 raise ResearchRunCancelStateConflict(
                     "ResearchRun state does not allow cancellation"
                 )
-            outcome = _summary(row)
+            outcome = CancelExperimentReceipt(
+                request_id=request_id, experiment_id=run_id, state=row["status"], replayed=False,
+            )
             transaction.execute(
                 """
                 INSERT INTO research_runs.cancel_receipts (
@@ -2042,7 +2081,7 @@ class ResearchRunService:
                     request_id,
                     fingerprint,
                     run_id,
-                    Jsonb(outcome.model_dump(mode="json")),
+                    Jsonb({"status": outcome.state}),
                 ),
             )
         if cancelled_after_commit:
@@ -2058,11 +2097,7 @@ class ResearchRunService:
                     **event_context,
                 }
             )
-        return ResearchRunCancelOutcome(
-            run=outcome,
-            replayed=False,
-            retry_after_seconds=research_run_retry_after_seconds(outcome.status),
-        )
+        return outcome
 
     def _cancellation_is_pending(self, claim: ResearchRunExecutionClaim) -> bool:
         with self._database.transaction() as transaction:
@@ -2326,7 +2361,7 @@ class ResearchRunService:
             ) from error
 
     def get_detail(self, researcher_id: UUID, run_id: str) -> ResearchRunDetail | None:
-        row = self._detail_row(researcher_id, run_id)
+        row = self._run_row(researcher_id, run_id)
         if row is None:
             return None
         summary = _summary(row)
@@ -2390,7 +2425,11 @@ class ResearchRunService:
             result=result,
         )
 
-    def _detail_row(
+    def experiment_row(self, researcher_id: UUID, run_id: str):
+        row = self._run_row(researcher_id, run_id)
+        return row if row and row["immutable_input"].get("research_plan") is not None else None
+
+    def _run_row(
         self,
         researcher_id: UUID,
         run_id: str,
@@ -2400,11 +2439,11 @@ class ResearchRunService:
             transaction.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             row = transaction.execute(
                 """
-                SELECT run.id, run.name, run.folder_id, run.status,
+                SELECT run.id, run.name, run.folder_id, run.status, run.hypothesis,
                        run.requested_start_date, run.requested_end_date,
                        run.created_at, run.immutable_input,
                        run.result_manifest_sha256, run.result_provenance,
-                       run.key_metrics, run.failure_reason, run.execution_owner,
+                       run.key_metrics, run.report_metrics, run.failure_reason, run.execution_owner,
                        progress.phase AS progress_phase,
                        progress.completed_warmup_sessions,
                        progress.total_warmup_sessions,
@@ -2676,7 +2715,7 @@ class ResearchRunService:
         researcher_id: UUID,
         run_id: str,
     ) -> ResearchRunPollingDetail | None:
-        row = self._detail_row(researcher_id, run_id)
+        row = self._run_row(researcher_id, run_id)
         if row is None:
             return None
         summary = _summary(row)
@@ -2790,9 +2829,11 @@ class ResearchRunService:
     ) -> float | None:
         if self._annualized_excess_calculator is None:
             raise RuntimeError("Annualized excess calculator is not configured")
-        return self._annualized_excess_calculator.annualized_excess_return(
-            _strategy_comparison_facts(final_values)
-        )
+        facts = _strategy_comparison_facts(final_values)
+        if facts.entry_session is None:
+            # Settled holdings can change in value before this strategy makes its first trade.
+            return None
+        return self._annualized_excess_calculator.annualized_excess_return(facts)
 
     def _comparison_for_result(
         self,
@@ -2805,10 +2846,10 @@ class ResearchRunService:
             not isinstance(value, Mapping) for value in observations
         ):
             raise ResearchResultError("Strategy observations are invalid")
-        return self._strategy_comparison.comparison(
-            _strategy_comparison_facts(stored_result),
-            observations,
-        )
+        facts = _strategy_comparison_facts(stored_result)
+        if facts.entry_session is None:
+            return {"status": "unavailable", "reason": "no_entry_open"}
+        return self._strategy_comparison.comparison(facts, observations)
 
     def _require_execution_dependencies(self) -> None:
         if self._dataset_lifecycle is None or self._publication is None or self._execution is None:
@@ -3202,7 +3243,10 @@ class ResearchRunService:
     ) -> None:
         try:
             require_current_numeric_contract(immutable_input.numeric_execution_contract)
-            spec = TypeAdapter(ResearchSpec).validate_python(immutable_input.authorable_value())
+            spec = TypeAdapter(ResearchSpec | PolicyStrategySpec).validate_python(
+                immutable_input.authorable_value(),
+                context=immutable_input.account_validation_context,
+            )
             compiled = (alpha_language.compile(spec.formula) if spec.has_alpha else None)
             exposure = (
                 alpha_language.compile(spec.exposure_expression, context="exposure")
@@ -3233,7 +3277,9 @@ class ResearchRunService:
             or estimated_work != admission.estimated_run_work
         )
         strategy_contract_mismatch = strategy is not None and (
-            strategy["execution"] != FIXED_EXECUTION
+            strategy["execution"] != immutable_input.execution_terms.get("execution", {}).get(
+                "at", FIXED_EXECUTION
+            )
             or (exposure is not None and strategy["exposure_expression"] != exposure.expression)
             or (immutable_input.programs
                 and strategy["environment"] != get_strategy_runtime().identity())
@@ -3283,9 +3329,6 @@ class ResearchRunService:
                 plan_chunk = claim.immutable_input.execution_plan.chunks[expected_ordinal - 1]
                 completed_warmup += plan_chunk.warmup_session_count
                 completed_research += plan_chunk.research_session_count
-                observation_value = row["observation_payload"]
-                common_value = row["common_observation_payload"]
-                factor_value = row["factor_observation_payload"]
                 final_values_value = row["final_values_payload"]
                 binding = _checkpoint_row_binding(
                     claim.immutable_input, claim.run_id, row, prior_chain,
@@ -3293,11 +3336,9 @@ class ResearchRunService:
                 chain_sha256 = hashlib.sha256(canonical_json_bytes(binding)).hexdigest()
                 is_final = expected_ordinal == len(claim.immutable_input.execution_plan.chunks)
                 expected_phase = "research" if plan_chunk.research_session_count else "warmup"
-                expected_observation_count = (
-                    plan_chunk.research_session_count
-                    if claim.immutable_input.research_kind == "strategy_backtest"
-                    else 0
-                )
+                expected_observation_count = len(evidence.scope.valuation_sessions(
+                    evidence.scope.checkpoint_sessions(expected_ordinal)
+                ))
                 if (
                     int(row["ordinal"]) != expected_ordinal
                     or str(row["chain_sha256"]) != chain_sha256
@@ -3320,13 +3361,7 @@ class ResearchRunService:
                 event_values = row["strategy_event_payloads"]
                 if not isinstance(event_values, dict):
                     raise ResearchCheckpointIntegrityError
-                expected_payload_names = {"continuation", *event_values, *row["holding_payloads"]}
-                if observation_value is not None:
-                    expected_payload_names.add("strategy_daily_observations")
-                if common_value is not None:
-                    expected_payload_names.add("common_input_observations")
-                if factor_value is not None:
-                    expected_payload_names.add("factor_daily_observations")
+                expected_payload_names = {"continuation", *checkpoint_evidence_names(row)}
                 if final_values_value is not None:
                     expected_payload_names.add("final_values")
                 if set(bundle.payloads) != expected_payload_names:
@@ -3406,7 +3441,7 @@ class ResearchRunService:
         claim: ResearchRunExecutionClaim,
         chunk: Mapping[str, object],
     ) -> tuple[PreparedPublication, dict[str, object], ResearchRunKeyMetrics,
-               PreparedPublication | None]:
+               PreparedPublication | None, list[dict]]:
         assert self._publication is not None
         final_values = chunk.get("final_values")
         if not isinstance(final_values, Mapping):
@@ -3453,7 +3488,9 @@ class ResearchRunService:
                 provenance={**provenance, "holding_unit_id": claim.run_id},
                 staging_authority=lambda: self._authorize_result_staging(claim),
             )
-        return prepared, provenance, key_metrics, holding_prepared
+        report = assembled.payloads.get("research_report")
+        metrics = published_metric_values(report.value) if report else []
+        return prepared, provenance, key_metrics, holding_prepared, metrics
 
     def _commit_execution_chunk(
         self,
@@ -3481,11 +3518,8 @@ class ResearchRunService:
             item.research_session_count
             for item in claim.immutable_input.execution_plan.chunks[:ordinal]
         )
-        expected_observation_count = (
-            plan_chunk.research_session_count
-            if claim.immutable_input.research_kind == "strategy_backtest"
-            else 0
-        )
+        evidence = ResultEvidence(claim.immutable_input)
+        valued = evidence.scope.valuation_sessions(evidence.scope.checkpoint_sessions(ordinal))
         if (
             ordinal < 1
             or phase not in {"warmup", "research"}
@@ -3497,7 +3531,7 @@ class ResearchRunService:
             or phase != ("research" if plan_chunk.research_session_count else "warmup")
             or completed_warmup != expected_warmup
             or completed_research != expected_research
-            or len(observations) != expected_observation_count
+            or [row.get("session") for row in observations] != list(valued)
         ):
             raise ResearchResultError("Research Chunk boundary is invalid")
         try:
@@ -3507,13 +3541,19 @@ class ResearchRunService:
             )
         except ValueError as error:
             raise ResearchResultError("Research Chunk continuation is invalid") from error
-        staged = ResultEvidence(claim.immutable_input).stage_checkpoint(
+        staged = evidence.stage_checkpoint(
             ordinal, chunk, self._publication,
             staging_authority=lambda: self._authorize_result_staging(claim),
         )
         observation_payload = staged.observation
         common_payload = staged.common
         factor_payload = staged.factor
+        factor_value = _staged_payload_value(factor_payload) if factor_payload is not None else None
+        if staged.samples:
+            factor_value["samples"] = {
+                name: {"payload": _staged_payload_value(payload), "range": bounds}
+                for name, (payload, bounds) in staged.samples.items()
+            }
         holding_payloads = staged.holdings
         event_payloads = staged.events
         holding_values = {name: _staged_payload_value(payload)
@@ -3573,9 +3613,7 @@ class ResearchRunService:
             common_observation_payload=(
                 _staged_payload_value(common_payload) if common_payload is not None else None
             ),
-            factor_observation_payload=(
-                _staged_payload_value(factor_payload) if factor_payload is not None else None
-            ),
+            factor_observation_payload=factor_value,
             strategy_event_payloads=event_values,
             holding_payloads=holding_values,
             final_values_payload=final_values_value,
@@ -3588,6 +3626,7 @@ class ResearchRunService:
                 "continuation": continuation_payload,
                 **event_payloads,
                 **holding_payloads,
+                **{name: payload for name, (payload, _) in staged.samples.items()},
                 **(
                     {"factor_daily_observations": factor_payload}
                     if factor_payload is not None else {}
@@ -3664,8 +3703,7 @@ class ResearchRunService:
                     Jsonb(observation_value) if observation_value is not None else None,
                     (Jsonb(_staged_payload_value(common_payload))
                      if common_payload is not None else None),
-                    (Jsonb(_staged_payload_value(factor_payload))
-                     if factor_payload is not None else None),
+                    Jsonb(factor_value) if factor_value is not None else None,
                     Jsonb(event_values),
                     Jsonb(holding_values),
                     Jsonb(final_values_value) if final_values_value is not None else None,
@@ -3786,15 +3824,24 @@ class ResearchRunService:
         provenance: dict[str, object],
         key_metrics: ResearchRunKeyMetrics,
         holding_prepared: PreparedPublication | None,
+        metrics: list[dict],
     ) -> None:
         assert self._publication is not None
         assert self._dataset_lifecycle is not None
         with self._database.transaction() as transaction:
             lock_publication_mutation(transaction)
             self._validate_current_execution_in_transaction(transaction, claim)
-            published = self._publication.record(
-                transaction, prepared,
-                expiring_payloads=strategy_event_payload_names(prepared.payload_sha256s),
+            published = record_result(
+                self._publication,
+                transaction,
+                prepared,
+                claim.immutable_input.research_plan.run["data_ref"]
+                if claim.immutable_input.research_plan
+                else None,
+                expiring_payloads=(
+                    strategy_event_payload_names(prepared.payload_sha256s)
+                    | expiring_sample_names(prepared.payload_sha256s)
+                ),
             )
             if holding_prepared is not None:
                 HoldingRetention(self._database, self._publication).record(
@@ -3822,7 +3869,8 @@ class ResearchRunService:
                 """
                 UPDATE research_runs.runs
                 SET status = 'succeeded', result_manifest_sha256 = %s,
-                    result_provenance = %s, key_metrics = %s, failure_reason = NULL,
+                    result_provenance = %s, key_metrics = %s, report_metrics = %s,
+                    failure_reason = NULL,
                     updated_at = now()
                 WHERE researcher_id = %s AND id = %s
                   AND status = 'running' AND execution_fence = %s
@@ -3830,7 +3878,7 @@ class ResearchRunService:
                 (
                     published.manifest_sha256,
                     Jsonb(provenance),
-                    Jsonb(key_metrics.model_dump(mode="json")),
+                    Jsonb(key_metrics.model_dump(mode="json")), Jsonb(metrics),
                     claim.researcher_id,
                     claim.run_id,
                     claim.fence,
@@ -3973,6 +4021,32 @@ class ResearchRunService:
             )
 
 
+def _archive_request_receipts(tx, owner, row):
+    # A receipt outlives the experiment. Keep only the values needed to replay
+    # the submission and cancellation, with no executable plan or report rows.
+    frozen = FrozenResearchPlan.model_validate(row["immutable_input"]["research_plan"])
+    queued = _summary({**row, "status": "queued", "key_metrics": None, "failure_reason": None})
+    accepted = {
+        "summary": queued.model_dump(mode="json"),
+        "plan_ref": frozen.plan_ref,
+        "signals": frozen.signals,
+        "source_grants": frozen.source_grants,
+        "evidence_policy": frozen.evidence_policy,
+    }
+    tx.execute(
+        """
+        INSERT INTO research_runs.owner_receipts(researcher_id, operation, request_id,
+                                                fingerprint, outcome)
+        SELECT researcher_id, 'deleted_submission', request_id, request_fingerprint, %s
+        FROM research_runs.admission_requests WHERE researcher_id=%s AND run_id=%s
+        UNION ALL
+        SELECT researcher_id, 'deleted_cancel', request_id, request_fingerprint, outcome
+        FROM research_runs.cancel_receipts WHERE researcher_id=%s AND run_id=%s
+        """,
+        (Jsonb(accepted), owner, row["id"], owner, row["id"]),
+    )
+
+
 def _admission_receipt(
     transaction: PostgresTransaction,
     researcher_id: UUID,
@@ -3981,15 +4055,19 @@ def _admission_receipt(
     return transaction.execute(
         """
         SELECT request.request_fingerprint, request.outcome,
-               run.id, run.name, run.folder_id, run.status,
+               run.id,
                run.requested_start_date, run.requested_end_date,
-               run.created_at, run.immutable_input, run.failure_reason
+               run.created_at, run.immutable_input, NULL::jsonb AS archived
         FROM research_runs.admission_requests AS request
         LEFT JOIN research_runs.runs AS run
           ON (run.researcher_id, run.id) = (request.researcher_id, request.run_id)
         WHERE request.researcher_id = %s AND request.request_id = %s
+        UNION ALL
+        SELECT fingerprint, '{"outcome":"accepted"}'::jsonb, outcome->'summary'->>'id',
+               NULL, NULL, NULL, NULL, outcome FROM research_runs.owner_receipts
+        WHERE researcher_id=%s AND request_id=%s AND operation='deleted_submission'
         """,
-        (researcher_id, request_id),
+        (researcher_id, request_id, researcher_id, request_id),
     ).fetchone()
 
 
@@ -4018,8 +4096,13 @@ def _insert_admission_receipt(
     )
 
 
+def _admission_name(name: str | None, run_id: str) -> str:
+    return name or f"Research {run_id[-8:].upper()}"
+
+
 def _admission_outcome(
     receipt: Mapping[str, object],
+    command: ResearchRunSubmissionCommand,
     *,
     request_fingerprint: str,
     replayed: bool,
@@ -4031,12 +4114,29 @@ def _admission_outcome(
         raise RuntimeError("ResearchRun admission receipt outcome is invalid")
     if stored_outcome.get("outcome") == "rejected":
         return ResearchRunAdmissionRejectedOutcome.model_validate(
-            {**stored_outcome, "replayed": replayed}
+            {"outcome": "rejected", "issues": stored_outcome["issues"], "replayed": replayed}
         )
     if stored_outcome.get("outcome") != "accepted" or receipt.get("id") is None:
         raise RuntimeError("ResearchRun accepted receipt is incomplete")
+    archived = receipt.get("archived")
+    if archived is not None:
+        summary = ResearchRunSummary.model_validate(
+            {
+                **archived["summary"],
+                "name": _admission_name(command.name, str(receipt["id"])),
+                "folder_id": command.folder_id,
+            }
+        )
+        return ResearchRunAdmissionAccepted(
+            run=summary,
+            replayed=True,
+            retry_after_seconds=research_run_retry_after_seconds("queued"),
+        )
+    # The verified submission and immutable experiment facts are sufficient to
+    # reconstruct its receipt, even after it finishes or is moved or renamed.
     return _accepted_admission_outcome(
-        receipt,
+        {**receipt, "status": "queued", "name": _admission_name(command.name, str(receipt["id"])),
+         "folder_id": command.folder_id},
         replayed=replayed,
     )
 
@@ -4113,6 +4213,7 @@ def _admitted_input(
     *,
     execution_memory_bytes: int,
     max_chunk_sessions: int = DEFAULT_MAX_CHUNK_SESSIONS,
+    research_plan: FrozenResearchPlan | None = None,
 ) -> ImmutableRunInput:
     exposure = None
     if isinstance(command, StrategyBacktestSpec) and command.has_builtin_portfolio:
@@ -4132,7 +4233,10 @@ def _admitted_input(
     direct = isinstance(command, DirectStrategyBacktestSpec)
     environment = None
     programs = _spec_programs(command)
-    if programs:
+    if programs and research_plan and research_plan.program_terms:
+        # The public plan compiler has already validated these exact sources in this process.
+        environment = get_strategy_runtime().identity()
+    elif programs:
         with strategy_validation_scope():
             runtime = get_strategy_runtime()
             for path, program in programs.items():
@@ -4306,6 +4410,18 @@ def _admitted_input(
     try:
         execution_plan = plan_research_chunks(
             calculation_sessions=calculation_sessions,
+            factor_labels=research_plan.factor_labels if research_plan else DEFAULT_FACTOR_LABELS,
+            collect_samples=(
+                research_plan is not None and research_plan.run.get("evidence_level") == "detailed"
+            ),
+            union_cardinalities=(
+                lambda windows: snapshot.universe_member_union_cardinalities(
+                    command.universe,
+                    windows,
+                )
+            )
+            if command.research_kind == "factor_evaluation"
+            else None,
             research_session_offset=requirements.effective_lookback,
             formula_work=requirements.estimated_work,
             node_count=requirements.node_count,
@@ -4314,9 +4430,13 @@ def _admitted_input(
             effective_lookback=requirements.effective_lookback,
             execution_memory_bytes=execution_memory_bytes,
             max_chunk_sessions=max_chunk_sessions,
-            decision_mode=("direct" if direct else "framework" if isinstance(
-                command, StrategyBacktestSpec,
-            ) else "factor_evaluation"),
+            decision_mode=(
+                "direct"
+                if direct
+                else "framework"
+                if command.research_kind == "strategy_backtest"
+                else "factor_evaluation"
+            ),
             python_program_count=len(programs),
         )
     except ResearchChunkCapacityError as error:
@@ -4330,12 +4450,21 @@ def _admitted_input(
             ]
         ) from error
     strategy_values: dict[str, object] = {}
-    if direct:
+    execution_at = (research_plan.program_terms["execution"]["at"]
+                    if research_plan and research_plan.program_terms else FIXED_EXECUTION)
+    if isinstance(command, PolicyStrategySpec):
+        strategy_values = {
+            "strategy": {"kind": "policy", "config": command.config,
+                         "initial_cash_cny": command.initial_cash_cny,
+                         "execution": command.config["execution"]["at"]},
+            "costs": command.costs.model_dump(), "risk_free_rate": "0",
+        }
+    elif direct:
         strategy_values = {
             "strategy": {
                 "kind": "direct", "program": command.program.model_dump(mode="json"),
                 "program_sha256": command.program.source_sha256, "environment": environment,
-                "initial_cash_cny": command.initial_cash_cny, "execution": FIXED_EXECUTION,
+                "initial_cash_cny": command.initial_cash_cny, "execution": execution_at,
             },
             "costs": command.costs.model_dump(), "risk_free_rate": "0",
         }
@@ -4353,12 +4482,13 @@ def _admitted_input(
                 **portfolio_settings,
                 **({"environment": environment} if programs else {}),
                 "initial_cash_cny": command.initial_cash_cny,
-                "execution": FIXED_EXECUTION,
+                "execution": execution_at,
             },
             "costs": command.costs.model_dump(),
             "risk_free_rate": "0",
         }
     return ImmutableRunInput(
+        research_plan=research_plan,
         formula_source=command.formula if command.has_alpha else None,
         alpha_expression=compiled.expression if compiled is not None else None,
         hypothesis=command.hypothesis,
@@ -4487,6 +4617,10 @@ def _chunk_completes_phase(
 
 
 def _failure_policy(error: Exception) -> _FailurePolicy:
+    if isinstance(error, OpenTimeUnverifiable):
+        return _FailurePolicy(
+            attempt_reason="OpenTimeUnverifiable", public_reason="OPEN_TIME_UNVERIFIABLE"
+        )
     if isinstance(error, StrategyProgramFailure):
         return _FailurePolicy(
             attempt_reason="StrategyProgramFailure", public_reason=error.public_reason,
@@ -4614,9 +4748,18 @@ def _result_key_metrics(
             return FactorEvaluationResearchRunKeyMetrics.model_validate(
                 {
                     "research_kind": research_kind,
-                    "one_session_rank_ic": _factor_rank_ic_mean(horizons, "1"),
-                    "five_session_rank_ic": _factor_rank_ic_mean(horizons, "5"),
-                    "twenty_session_rank_ic": _factor_rank_ic_mean(horizons, "20"),
+                    "rank_ic_by_horizon": {
+                        key: _factor_rank_ic_mean(horizons, key) for key in horizons
+                    },
+                    "one_session_rank_ic": _factor_rank_ic_mean(horizons, "1")
+                    if "1" in horizons
+                    else None,
+                    "five_session_rank_ic": _factor_rank_ic_mean(horizons, "5")
+                    if "5" in horizons
+                    else None,
+                    "twenty_session_rank_ic": _factor_rank_ic_mean(horizons, "20")
+                    if "20" in horizons
+                    else None,
                 }
             )
         except ValidationError as error:
@@ -4689,9 +4832,9 @@ def _strategy_comparison_facts(
             raise ResearchResultError("Strategy comparison coordinate is invalid")
         interval_count = session_count - entry_session_ordinal
     facts = {
-        "terminal_session": terminal.get("session"),
+        "terminal_session": metric_state.get("last_session"),
         "initial_cash_cny": strategy_summary.get("initial_cash_cny"),
-        "terminal_net_nav": terminal.get("net_nav"),
+        "terminal_net_nav": metric_state.get("last_net_nav"),
     }
     if any(not isinstance(value, str) for value in facts.values()):
         raise ResearchResultError("Strategy comparison facts are invalid")
@@ -4707,7 +4850,10 @@ def _strategy_comparison_facts(
 def _authorable_input(row: object) -> ResearchRunAuthorableInput:
     assert isinstance(row, dict)
     immutable_input = ImmutableRunInput.model_validate(row["immutable_input"])
-    return ResearchRunAuthorableInput.model_validate(immutable_input.authorable_value())
+    return ResearchRunAuthorableInput.model_validate(
+        immutable_input.authorable_value(),
+        context=immutable_input.account_validation_context,
+    )
 
 
 def _research_progress(row: Mapping[str, object]) -> ResearchRunProgress:

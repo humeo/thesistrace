@@ -315,11 +315,11 @@ class ReplayTushareProvider:
             raise TushareSourceError("REPLAY_REQUEST_MISMATCH", source_code=0)
         selected: list[tuple[object, ...]] = []
         for row in raw_rows:
-            if not isinstance(row, dict) or not set(fields) <= set(row):
+            if not isinstance(row, dict) or not (set(fields) - {"close"}) <= set(row):
                 raise TushareSourceError("REPLAY_REQUEST_MISMATCH", source_code=0)
             trade_date = str(row["trade_date"])
             if str(params["start_date"]) <= trade_date <= str(params["end_date"]):
-                selected.append(tuple(row[field] for field in fields))
+                selected.append(tuple(row.get(field) for field in fields))
         return RawSourceResponse(
             fields=tuple(fields),
             items=tuple(selected[offset : offset + limit]),

@@ -15,7 +15,7 @@ const summary = ["## Goal", "Find run_exact.", "## Constraints and preferences",
   "## Next steps", "1. Read cursor_exact.", "## Critical context", "run_exact cursor_exact"].join("\n");
 const removed: MastraDBMessage[] = [{ id: "history", role: "assistant", createdAt: new Date("2026-09-07T00:00:00Z"),
   threadId: "session", resourceId: "owner", content: { format: 2, parts: [{ type: "tool-invocation", toolInvocation: {
-    state: "result", toolCallId: "call", toolName: "get_research_run_result", args: { run_id: "run_exact" },
+    state: "result", toolCallId: "call", toolName: "read_result", args: { run_id: "run_exact" },
     result: { next_cursor: "cursor_exact", evidence: "complete source" },
 } }] } }];
 

@@ -95,13 +95,13 @@ async def _exercise_batch_pagination(
 
         oversized = await client.call_tool("list_research_batches", {"limit": 51})
         assert oversized.is_error is True
-        assert oversized.structured_content["code"] == "INVALID_INPUT"
+        assert oversized.structured_content["error"]["code"] == "INVALID_INPUT"
         unicode_cursor = await client.call_tool(
             "list_research_batches",
             {"cursor": "游标"},
         )
         assert unicode_cursor.is_error is True
-        assert unicode_cursor.structured_content["code"] == "INVALID_INPUT"
+        assert unicode_cursor.structured_content["error"]["code"] == "INVALID_INPUT"
 
     async with _mcp_client(settings, tmp_path / "batch-page-restart.stderr.log") as client:
         second_page = await client.call_tool(
@@ -207,9 +207,11 @@ async def _exercise_batches(
         finally:
             _remove_transient_rejection_receipt_failure(settings)
         assert unavailable_rejection.is_error is True
-        assert unavailable_rejection.structured_content["code"] == ("TEMPORARILY_UNAVAILABLE")
-        assert unavailable_rejection.structured_content["retryable"] is True
-        assert unavailable_rejection.structured_content["retry_after_seconds"] == 2
+        assert unavailable_rejection.structured_content["error"]["code"] == (
+            "TEMPORARILY_UNAVAILABLE"
+        )
+        assert unavailable_rejection.structured_content["error"]["retryable"] is True
+        assert unavailable_rejection.structured_content["error"]["retry_after_ms"] == 2000
         assert (
             _admission_receipt_count(
                 settings,
@@ -247,7 +249,7 @@ async def _exercise_batches(
             {"cursor": tampered},
         )
         assert invalid_cursor.is_error is True
-        assert invalid_cursor.structured_content["code"] == "INVALID_INPUT"
+        assert invalid_cursor.structured_content["error"]["code"] == "INVALID_INPUT"
 
         factor_detail = await client.call_tool(
             "get_research_batch",
@@ -286,7 +288,7 @@ async def _exercise_batches(
             },
         )
         assert changed_submit.is_error is True
-        assert changed_submit.structured_content["code"] == "IDEMPOTENCY_CONFLICT"
+        assert changed_submit.structured_content["error"]["code"] == "IDEMPOTENCY_CONFLICT"
         unchanged_batch = await client.call_tool(
             "get_research_batch",
             {"batch_id": concurrent_accepts[0].structured_content["batch_id"]},
@@ -431,7 +433,7 @@ async def _exercise_batches(
                 },
             )
             assert terminal_conflict.is_error is True
-            assert terminal_conflict.structured_content["code"] == "STATE_CONFLICT"
+            assert terminal_conflict.structured_content["error"]["code"] == "STATE_CONFLICT"
         await anyio.to_thread.run_sync(_release_claim_barrier_worker, worker)
         worker = None
     finally:

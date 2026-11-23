@@ -126,13 +126,16 @@ CREATE TABLE research_runs.runs (
             AND (
                 (
                     key_metrics->>'research_kind' = 'factor_evaluation'
+                    AND jsonb_typeof(key_metrics->'rank_ic_by_horizon') = 'object'
                     AND key_metrics ?& ARRAY[
+                        'rank_ic_by_horizon',
                         'one_session_rank_ic',
                         'five_session_rank_ic',
                         'twenty_session_rank_ic'
                     ]
                     AND key_metrics - ARRAY[
                         'research_kind',
+                        'rank_ic_by_horizon',
                         'one_session_rank_ic',
                         'five_session_rank_ic',
                         'twenty_session_rank_ic'
@@ -469,3 +472,51 @@ REVOKE ALL ON FUNCTION research_runs.settle_run_quota() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION research_runs.settle_run_quota() TO core_runtime;
 CREATE TRIGGER settle_run_quota AFTER INSERT OR UPDATE OF status ON research_runs.runs
 FOR EACH ROW EXECUTE FUNCTION research_runs.settle_run_quota();
+
+ALTER TABLE research_runs.runs
+    ADD COLUMN report_metrics jsonb NOT NULL DEFAULT '[]'::jsonb
+    CHECK (jsonb_typeof(report_metrics) = 'array');
+
+CREATE TABLE research_runs.list_snapshots (
+    id uuid PRIMARY KEY,
+    expires_at timestamptz NOT NULL DEFAULT (now() + interval '15 minutes')
+);
+CREATE INDEX list_snapshots_expiry ON research_runs.list_snapshots (expires_at);
+
+CREATE TABLE research_runs.list_snapshot_rows (
+    snapshot_id uuid NOT NULL REFERENCES research_runs.list_snapshots(id) ON DELETE CASCADE,
+    ordinal bigint NOT NULL,
+    value jsonb NOT NULL,
+    PRIMARY KEY (snapshot_id, ordinal)
+);
+
+ALTER TABLE research_runs.runs ADD COLUMN hypothesis text;
+UPDATE research_runs.runs SET hypothesis = immutable_input->>'hypothesis';
+ALTER TABLE research_runs.runs DROP COLUMN search_notes;
+ALTER TABLE research_runs.runs ADD COLUMN search_notes text
+    GENERATED ALWAYS AS (lower(hypothesis)) STORED;
+CREATE INDEX research_runs_search_idx ON research_runs.runs USING gin (
+    lower(name) research_runs.gin_trgm_ops, search_notes research_runs.gin_trgm_ops,
+    search_formula research_runs.gin_trgm_ops
+);
+ALTER TABLE research_runs.run_ownership ADD COLUMN deleted_result_ref text;
+CREATE TABLE research_runs.owner_receipts (
+    researcher_id uuid NOT NULL REFERENCES researchers.researchers(id),
+    operation text NOT NULL,
+    request_id text NOT NULL,
+    fingerprint text NOT NULL,
+    outcome jsonb NOT NULL,
+    PRIMARY KEY (researcher_id, operation, request_id)
+);
+
+ALTER TABLE research_runs.owner_receipts ADD CONSTRAINT owner_receipts_source_grants CHECK (
+    operation NOT IN ('deleted_submission','start_forward')
+    OR (outcome ? 'source_grants' AND jsonb_typeof(outcome->'source_grants') = 'array')
+);
+
+CREATE TABLE research_runs.result_versions (
+    public_ref text PRIMARY KEY REFERENCES publication.manifests(sha256) ON DELETE CASCADE,
+    header_ref text NOT NULL REFERENCES publication.manifests(sha256),
+    rows_ref text NOT NULL REFERENCES publication.manifests(sha256),
+    data_ref text NOT NULL
+);

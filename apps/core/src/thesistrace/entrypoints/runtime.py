@@ -36,7 +36,15 @@ from thesistrace.publication import (
     Publication,
     publication_request_config,
 )
+from thesistrace.publication.payload_retention import PayloadRetention
+from thesistrace.research_agent.pagination import ResearchAgentPagination
 from thesistrace.research_authoring import ResearchAuthoringService
+from thesistrace.research_authoring.batches import ResearchBatches
+from thesistrace.research_authoring.catalog import ResearchCatalog
+from thesistrace.research_authoring.experiments import ResearchExperiments
+from thesistrace.research_authoring.forward import ForwardTests
+from thesistrace.research_authoring.forward_worker import ForwardWorker
+from thesistrace.research_authoring.plans import ResearchPlans
 from thesistrace.research_batch import (
     ResearchBatchService,
     preserve_deleted_run_history,
@@ -50,8 +58,11 @@ from thesistrace.research_run import (
     research_result_manifest_is_referenced,
 )
 from thesistrace.research_run.execution import SupervisedResearchExecutor
+from thesistrace.research_run.lists import ListSnapshots
 from thesistrace.research_run.planning import DEFAULT_RESEARCH_EXECUTION_MEMORY_BYTES
+from thesistrace.research_run.reports import ResearchResults
 from thesistrace.research_run.result import read_semantic_result_section
+from thesistrace.research_run.versions import ResearchReferences
 from thesistrace.researcher import ResearcherService
 
 CORE_ENVIRONMENT_NAMES = (
@@ -165,6 +176,12 @@ def core_environment_is_configured(
 
 @dataclass(frozen=True)
 class CoreRuntime:
+    catalog: ResearchCatalog
+    plans: ResearchPlans
+    batches: ResearchBatches
+    experiments: ResearchExperiments
+    results: ResearchResults
+    pagination: ResearchAgentPagination
     database: PostgresDatabase
     data_overview: DatasetOverviewService | None
     data_operational_status: DatasetOperationalStatusService | None
@@ -175,6 +192,8 @@ class CoreRuntime:
     research_batches: ResearchBatchService
     research_runs: ResearchRunService
     daily_tracks: DailyTrackService
+    forward_tests: ForwardTests
+    forward_worker: ForwardWorker
     daily_track_sessions: SessionCoordinateRepository
     publication: Publication
     readiness: CoreReadiness
@@ -240,7 +259,9 @@ def _open_runtime(
         )
         s3.list_buckets()
         publication = Publication(database, s3, bucket=settings.s3_bucket)
-        dataset_admission = DatasetAdmissionService(database, settings.data_mount)
+        dataset_admission = DatasetAdmissionService(
+            database, settings.data_mount, settings.benchmark_mount
+        )
         dataset_lifecycle = DatasetLifecycle(database, settings.data_mount)
         dataset_lifecycle.current_pointer()
         data_overview: DatasetOverviewService | None = None
@@ -305,7 +326,36 @@ def _open_runtime(
                 execution_memory_bytes=settings.research_execution_memory_bytes,
             ),
         )
+        pagination = ResearchAgentPagination.from_database(database)
+        references = ResearchReferences(database)
+        results = ResearchResults(references, publication, pagination,
+                                  PayloadRetention(database, publication))
+        plans = ResearchPlans(dataset_admission, references.find_definition, results.account)
+        pages = ListSnapshots(database, pagination)
+        experiments = ResearchExperiments(research_runs, plans, pages, references)
         yield CoreRuntime(
+            pagination=pagination,
+            catalog=ResearchCatalog(dataset_admission, pagination),
+            plans=plans,
+            forward_worker=ForwardWorker(
+                database,
+                experiments,
+                research_runs,
+                publication,
+                settings.data_mount,
+                settings.tracking_execution_memory_bytes,
+            ),
+            forward_tests=ForwardTests(
+                database,
+                plans,
+                pages,
+                quota_policy_lookup(os.environ.get("THESISTRACE_AUTH_INTERNAL_ORIGIN")),
+                dataset_admission,
+                publication,
+            ),
+            experiments=experiments,
+            batches=ResearchBatches(research_batches, experiments, research_runs, database, pages),
+            results=results,
             database=database,
             data_overview=data_overview,
             data_operational_status=data_operational_status,
@@ -316,7 +366,7 @@ def _open_runtime(
             ),
             researchers=ResearcherService(database),
             research_authoring=ResearchAuthoringService(),
-            research_folders=ResearchFolderService(database),
+            research_folders=ResearchFolderService(database, pages),
             research_batches=research_batches,
             research_runs=research_runs,
             daily_tracks=daily_tracks,

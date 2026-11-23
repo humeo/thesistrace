@@ -40,7 +40,7 @@ from thesistrace.research_kernel.strategy_program_runtime import get_strategy_ru
 SAFE_TOOL_NAMES = {
     "diagnose_alpha_formula",
     "diagnose_research_spec",
-    "get_alpha_catalog",
+    "lookup_catalog",
     "get_authoring_reference",
     "get_daily_track",
     "get_daily_track_result",
@@ -100,7 +100,7 @@ SAFE_LEDGER_FIELDS = {
     "fields",
     "folders",
     "holdings_count",
-    "identifiers",
+    "ids",
     "items",
     "limit",
     "metrics",
@@ -387,7 +387,7 @@ def test_real_codex_completes_reconnected_stdio_research_loop(tmp_path: Path) ->
             "discovered_tool_names": discovered_tools,
             "dangerous_tools_absent": [
                 "cancel_research_batch",
-                "cancel_research_run",
+                "cancel_experiment",
                 "stop_daily_track",
             ],
             "authoring": {
@@ -785,7 +785,7 @@ def _submission_prompt(*, end_session: str) -> str:
     return f"""Use only the ThesisTrace MCP server named `thesistrace`; do not use shell,
 files, product HTTP routes, SQL, or internal Python APIs. Complete one research admission:
 1. Inspect every Tool visible from the server and report their exact names.
-2. Call get_research_context and get_alpha_catalog for close and ts_mean.
+2. Call get_research_context and lookup_catalog for close and ts_mean.
    Use get_authoring_reference to discover the Formula syntax and Python SDK needed below.
 3. Diagnose `unknown_alpha + close`; use its structured diagnostics to correct the Formula,
    then diagnose the corrected Formula and require valid=true.
@@ -925,7 +925,7 @@ def _assert_submission_trajectory(calls: list[_ObservedMcpCall]) -> dict[str, ob
         <= {
             "get_research_context",
             "get_authoring_reference",
-            "get_alpha_catalog",
+            "lookup_catalog",
             "diagnose_alpha_formula",
             "diagnose_research_spec",
             "submit_research_run",
@@ -934,7 +934,7 @@ def _assert_submission_trajectory(calls: list[_ObservedMcpCall]) -> dict[str, ob
         "trajectory_inventory_contract",
     )
     contexts = [call for call in calls if call.tool == "get_research_context"]
-    catalogs = [call for call in calls if call.tool == "get_alpha_catalog"]
+    catalogs = [call for call in calls if call.tool == "lookup_catalog"]
     diagnoses = [call for call in calls if call.tool == "diagnose_alpha_formula"]
     submissions = [call for call in calls if call.tool == "submit_research_run"]
     polls = [call for call in calls if call.tool == "get_research_run"]
@@ -947,7 +947,7 @@ def _assert_submission_trajectory(calls: list[_ObservedMcpCall]) -> dict[str, ob
     context = contexts[0]
     catalog = catalogs[0]
     _require_trajectory(context.arguments == {}, "trajectory_inventory_contract")
-    catalog_identifiers = catalog.arguments.get("identifiers")
+    catalog_identifiers = catalog.arguments.get("ids")
     _require_trajectory(
         isinstance(catalog_identifiers, list)
         and all(isinstance(item, str) for item in catalog_identifiers),
@@ -2108,15 +2108,15 @@ def _submission_calls_for_failure_test(
     calls = [
         _call("get_research_context", {}, {"folders": []}, 1),
         _call(
-            "get_alpha_catalog",
+            "lookup_catalog",
             {
-                "identifiers": (
+                "ids": (
                     ["close", "ts_mean"]
                     if catalog_identifiers is None
                     else catalog_identifiers
                 )
             },
-            {"fields": [], "builtins": []},
+            {"items": []},
             2,
         ),
         _call(
@@ -2222,9 +2222,9 @@ def test_trajectory_evidence_is_derived_from_tool_arguments_and_results() -> Non
     first = [
         _call("get_research_context", {}, {"folders": []}, 1),
         _call(
-            "get_alpha_catalog",
-            {"identifiers": ["close", "ts_mean"]},
-            {"fields": [], "builtins": []},
+            "lookup_catalog",
+            {"ids": ["close", "ts_mean"]},
+            {"items": []},
             2,
         ),
         _call(
@@ -2355,9 +2355,9 @@ def test_submission_trajectory_accepts_structured_rejection_recovery() -> None:
             1,
         ),
         _call(
-            "get_alpha_catalog",
-            {"identifiers": ["close", "ts_mean"]},
-            {"fields": [], "builtins": []},
+            "lookup_catalog",
+            {"ids": ["close", "ts_mean"]},
+            {"items": []},
             2,
         ),
         _call("get_research_context", {}, {"folders": []}, 3),
@@ -2998,8 +2998,8 @@ def test_operational_trace_sequence_rejects_balanced_tool_mismatch() -> None:
     calls = [
         _call("get_research_context", {}, {"folders": []}, 1),
         _call(
-            "get_alpha_catalog",
-            {"identifiers": ["close"]},
+            "lookup_catalog",
+            {"ids": ["close"]},
             {"fields": []},
             2,
         ),

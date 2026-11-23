@@ -1,4 +1,6 @@
 import { invalidRecoveryMessageIds, mayRecoverModelStep, recoveryImprovesBudget } from "./model-step-recovery.js";
+import { CODE_MODE_TOOL_NAME } from "./code-mode-activity.js";
+import { readCodeModeReadThrough } from "./code-mode-read-through.js";
 import { sessionControlMessageId } from "./session-control-message.js";
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider";
 import { MessageList, type MastraDBMessage } from "@mastra/core/agent";
@@ -121,6 +123,11 @@ export class SessionContextController {
   }
 }
 
+const RESOURCE_ID_OPERATIONS = new Set([
+  "get_experiment", "cancel_experiment", "get_research_batch", "cancel_research_batch",
+  "get_forward_test", "refresh_forward_test", "stop_forward_test",
+]);
+
 /** Exact continuation values are checked after summarization, never reconstructed. */
 function continuationReferences(messages: readonly MastraDBMessage[]): string[] {
   const values = new Set<string>();
@@ -128,13 +135,27 @@ function continuationReferences(messages: readonly MastraDBMessage[]): string[] 
     if (Array.isArray(value)) { value.forEach(visit); return; }
     if (!value || typeof value !== "object") return;
     for (const [key, item] of Object.entries(value)) {
-      if (/^(?:run_id|research_run_id|result_id|bundle_id|request_id|dataset_id|release_id|data_generation_id|generation_id|batch_id|track_id|folder_id|cursor|next_cursor|folder_cursor)$/.test(key)
+      if (/^(?:experiment_id|forward_test_id|plan_ref|signal_ref|data_ref|data_source_ref|account_ref|result_ref|evidence_ref|catalog_ref|compile_hash|expected_compile_hash|request_id|batch_id|folder_id|cursor|next_cursor|run_id)$/.test(key)
         && typeof item === "string" && item.length) values.add(item);
-      else visit(item);
+      else if (key === "signals" && item && typeof item === "object" && !Array.isArray(item)) {
+        for (const signal of Object.values(item)) if (typeof signal === "string" && signal) values.add(signal);
+      } else visit(item);
     }
   }
+  function visitInput(toolName: string, args: unknown) {
+    if (RESOURCE_ID_OPERATIONS.has(toolName.replace(/^thesistrace_/, "")) && args
+      && typeof args === "object" && "id" in args && typeof args.id === "string" && args.id) {
+      values.add(args.id);
+    }
+    visit(args);
+  }
   for (const message of messages) for (const part of message.content.parts) {
-    if (part.type === "tool-invocation") { visit(part.toolInvocation.args); visit(part.toolInvocation.result); }
+    if (part.type !== "tool-invocation") continue;
+    const { args, result, toolName } = part.toolInvocation;
+    if (toolName === CODE_MODE_TOOL_NAME) {
+      for (const read of readCodeModeReadThrough(args)?.calls ?? []) visitInput(read.name, read.input);
+    } else visitInput(toolName, args);
+    visit(result);
   }
   return [...values];
 }

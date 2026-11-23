@@ -21,6 +21,7 @@ from thesistrace.research_kernel.research_chunks import (
     AlphaFactorExecutionBinding,
     empty_research_continuation,
     execute_research_chunk,
+    rebind_forward_continuation,
 )
 from thesistrace.research_kernel.strategy_program_runtime import (
     StrategyProgramError,
@@ -37,6 +38,8 @@ from thesistrace.research_run.supervised_child import (
     SupervisedChildTransport,
     enforce_cancellation_deadline,
 )
+from thesistrace.research_series import OpenTimeUnverifiable
+from thesistrace.strategy_event_wire import SpoolRows
 
 ExecutionEvent = Callable[[dict[str, object]], None]
 
@@ -65,6 +68,10 @@ class ResearchExecutionResourceExhausted(ResearchExecutionError):
     pass
 
 
+class ResearchExecutionMemoryExceeded(ResearchExecutionResourceExhausted):
+    """The footprint exceeded the declared tracking or research worker memory."""
+
+
 @dataclass(frozen=True)
 class ResearchExecutionRequest:
     run_id: str
@@ -72,6 +79,7 @@ class ResearchExecutionRequest:
     data_generation_id: str
     immutable_input: ImmutableRunInput
     resume_from: ResearchExecutionResume | None = None
+    forward_continuation: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -301,6 +309,7 @@ class SupervisedResearchExecutor:
                         "data_mount": str(self._data_mount),
                         "data_generation_id": request.data_generation_id,
                         "immutable_input": request.immutable_input.canonical_value(),
+                        "forward_continuation": request.forward_continuation,
                         "resume_from": (
                             None
                             if request.resume_from is None
@@ -424,6 +433,7 @@ def execute_request_chunks(
             generation_id,
             immutable_input,
             resume_from=resume_from,
+            forward_continuation=value.get("forward_continuation"),
             cancel_requested=cancel_requested,
         )
     except ResearchExecutionCancelled as error:
@@ -445,6 +455,8 @@ def execute_request_chunks(
             "status": "failed", "category": "strategy_program", "message": str(error),
             "program_failure_code": error.code,
         }
+    except OpenTimeUnverifiable as error:
+        yield {"status": "failed", "category": "open_time_unverifiable", "message": str(error)}
     except KernelRunError as error:
         yield {"status": "failed", "category": "calculation", "message": str(error)}
     except MemoryError:
@@ -461,6 +473,7 @@ def _calculate_chunks(
     immutable_input: ImmutableRunInput,
     *,
     resume_from: ResearchExecutionResume | None,
+    forward_continuation: Mapping[str, object] | None = None,
     cancel_requested: Callable[[], bool],
 ) -> Iterator[dict[str, object]]:
     _require_not_cancelled(cancel_requested)
@@ -485,10 +498,26 @@ def _calculate_chunks(
             "frozen Research Chunk plan does not match selected Data Generation"
         )
     continuation = (
-        empty_research_continuation(immutable_input.research_kind)
+        empty_research_continuation(
+            immutable_input.research_kind, immutable_input.factor_labels.holding_sessions
+        )
         if resume_from is None
         else dict(resume_from.continuation)
     )
+    scale_changes = {}
+    if forward_continuation is not None:
+        if resume_from or "forward_plan_ref" not in immutable_input.execution_terms:
+            raise ResearchExecutionInputInvalid("Unexpected forward strategy boundary")
+        continuation = dict(forward_continuation["state"])
+        prior_day = continuation["strategy_state"]["daily"][-1]["session"]
+        if start_index < 1 or calendar[start_index - 1] != prior_day:
+            raise ResearchExecutionInputInvalid("Forward decision boundary is not consecutive")
+        scale_changes = store.position_scale_changes(
+            forward_continuation["data_generation_id"],
+            generation_id,
+            prior_day,
+            {p["instrument_id"] for p in continuation["strategy_state"]["positions"]},
+        )
     completed_ordinal = 0 if resume_from is None else resume_from.completed_chunk_ordinal
     alpha_factor_binding: AlphaFactorExecutionBinding | None = None
     if completed_ordinal == len(plan.chunks):
@@ -551,17 +580,18 @@ def _calculate_chunks(
         holding_sessions, holding_observations = [], []
         common_observations: list[dict[str, object]] = []
         factor_observations: list[dict[str, object]] = []
+        samples = SpoolRows.spool() if immutable_input.collect_factor_samples else None
         final_values: dict[str, object] | None = None
         if research_sessions:
-            fact_instrument_ids = _continuation_instrument_ids(continuation)
+            fact_instrument_ids = execution_instruments(immutable_input, continuation)
             first_research_index = calendar.index(research_sessions[0])
             context_session_count = max(
                 immutable_input.expression_admission.effective_lookback,
-                21,
+                immutable_input.factor_labels.lookahead,
                 2,
             )
             context_start = max(
-                0,
+                warmup_start if immutable_input.research_kind == "factor_evaluation" else 0,
                 first_research_index - context_session_count,
             )
             context_sessions = calendar[context_start : calendar.index(research_sessions[-1]) + 1]
@@ -578,7 +608,7 @@ def _calculate_chunks(
             data_read_seconds = monotonic() - data_read_started
             calculation_started = monotonic()
             input_started = monotonic()
-            run_input = _kernel_input(
+            run_input = kernel_input(
                 immutable_input,
                 research_data,
                 research_start_session=start_session,
@@ -593,16 +623,21 @@ def _calculate_chunks(
                     ),
                     semantic_versions=immutable_input.semantic_versions,
                 )
+                if forward_continuation is not None:
+                    continuation = rebind_forward_continuation(
+                        continuation, run_input, alpha_factor_binding, scale_changes
+                    )
             input_seconds = monotonic() - input_started
             calculation = execute_research_chunk(
                 run_input=run_input,
                 binding=alpha_factor_binding,
                 research_data=research_data,
                 forward_labels=(prepare_columnar_forward_labels(
-                    research_data,
+                    research_data, rules=immutable_input.factor_labels,
                     cancellation_check=lambda: _require_not_cancelled(cancel_requested),
                 ) if run_input.research_kind == "factor_evaluation" else None),
                 research_sessions=research_sessions,
+                collect_samples=samples.extend if samples is not None else None,
                 final_chunk=final_chunk,
                 continuation=continuation,
                 cancellation_check=lambda: _require_not_cancelled(cancel_requested),
@@ -653,11 +688,27 @@ def _calculate_chunks(
                 "holding_observations": holding_observations,
                 "common_input_observations": common_observations,
                 "factor_daily_observations": factor_observations,
+                **({"factor_samples": samples} if samples is not None else {}),
                 "final_values": final_values,
                 "final": final_chunk,
                 "reused_checkpoint": False,
             },
         }
+
+
+def execution_instruments(immutable_input, continuation):
+    fact_instrument_ids = _continuation_instrument_ids(continuation)
+    if (
+        not continuation.get("strategy_state")
+        and "starting_portfolio" in immutable_input.execution_terms
+    ):
+        assets = immutable_input.execution_terms["starting_portfolio"]["positions"]
+        fact_instrument_ids |= assets.keys()
+    if immutable_input.strategy and immutable_input.strategy["kind"] == "policy":
+        policy = immutable_input.strategy["config"]["policy"]
+        if policy["kind"] == "buy_notional":
+            fact_instrument_ids = fact_instrument_ids | {"equity:" + policy["asset"]}
+    return fact_instrument_ids
 
 
 def _continuation_instrument_ids(
@@ -750,7 +801,7 @@ def _selected_research_period(
     return selected[0], selected[-1]
 
 
-def _kernel_input(
+def kernel_input(
     immutable_input: ImmutableRunInput,
     research_data,
     *,
@@ -759,6 +810,7 @@ def _kernel_input(
 ) -> RunInput:
     return RunInput(
         research_data=research_data,
+        factor_labels=immutable_input.factor_labels,
         alpha_expression=immutable_input.alpha_expression,
         field_bindings=immutable_input.field_bindings,
         effective_lookback=immutable_input.expression_admission.effective_lookback,
@@ -766,6 +818,8 @@ def _kernel_input(
         neutralization=immutable_input.neutralization,
         research_kind=immutable_input.research_kind,
         strategy=immutable_input.kernel_strategy(),
+        program_terms=(immutable_input.research_plan.program_terms
+                       if immutable_input.research_plan else None),
         research_start_session=research_start_session,
         research_end_session=research_end_session,
     )
@@ -807,10 +861,12 @@ def _read_message(
     except ChildTransportCancelled as error:
         raise ResearchExecutionCancelled("Research execution was cancelled") from error
     except ChildTransportCgroupOom as error:
-        raise ResearchExecutionResourceExhausted(
+        raise ResearchExecutionMemoryExceeded(
             "Research execution child exceeded its cgroup memory limit"
         ) from error
-    except (ChildTransportEventBudgetExceeded, ChildTransportMemoryBudgetExceeded) as error:
+    except ChildTransportMemoryBudgetExceeded as error:
+        raise ResearchExecutionMemoryExceeded(str(error)) from error
+    except ChildTransportEventBudgetExceeded as error:
         raise ResearchExecutionResourceExhausted(str(error)) from error
     except ChildTransportError as error:
         raise ResearchExecutionError(str(error)) from error
@@ -830,12 +886,14 @@ def _chunk_from_response(
             raise ResearchExecutionInsufficientWarmup(message)
         if category == "invalid_input":
             raise ResearchExecutionInputInvalid(message)
+        if category == "open_time_unverifiable":
+            raise OpenTimeUnverifiable(message)
         if category == "calculation":
             raise ResearchExecutionCalculationFailed(message)
         if category == "strategy_program":
             raise StrategyProgramFailure(message, code=response["program_failure_code"])
         if category == "resource_exhausted":
-            raise ResearchExecutionResourceExhausted(message)
+            raise ResearchExecutionMemoryExceeded(message)
         raise ResearchExecutionError(message)
     chunk = response.get("chunk")
     if not isinstance(chunk, dict):
@@ -855,10 +913,10 @@ def _chunk_from_response(
         "final",
         "reused_checkpoint",
     }
-    if set(chunk) != required:
+    if set(chunk) - {"factor_samples"} != required:
         raise ResearchExecutionError("Research execution child returned an invalid Chunk")
     if _peak_rss_bytes(response) > execution_memory_bytes:
-        raise ResearchExecutionResourceExhausted(
+        raise ResearchExecutionMemoryExceeded(
             "Research execution child exceeded its execution memory budget"
         )
     return chunk

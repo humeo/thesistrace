@@ -13,8 +13,10 @@ import pytest
 from cryptography.fernet import Fernet
 
 from thesistrace._postgres import PostgresDatabase
+from thesistrace.research_access import ResearchActor
+from thesistrace.research_errors import ResearchOperationError
+from thesistrace.research_management import OrganizeCommand
 from thesistrace.research_run.models import (
-    OrganizeResearchRunCommand,
     ResearchRunCancelCommand,
     ResearchRunQuery,
     StartTrackingCommand,
@@ -92,15 +94,29 @@ def _tampered_cursor() -> str:
 def test_research_run_browser_service_surface_requires_explicit_researcher() -> None:
     expected = {
         "admit": ("self", "researcher_id", "command"),
-        "list": ("self", "researcher_id", "folder_id", "research_kind", "cursor",
-                 "limit", "query_fields"),
+        "list": (
+            "self",
+            "researcher_id",
+            "folder_id",
+            "research_kind",
+            "cursor",
+            "limit",
+            "query_fields",
+        ),
         "get": ("self", "researcher_id", "run_id"),
         "get_detail": ("self", "researcher_id", "run_id"),
-        "organize": ("self", "researcher_id", "run_id", "command"),
-        "delete": ("self", "researcher_id", "run_id"),
+        "organize": ("self", "actor", "run_id", "command"),
+        "delete": ("self", "actor", "run_id", "command"),
         "cancel": ("self", "researcher_id", "run_id", "command"),
         "start_tracking": ("self", "researcher_id", "run_id", "command"),
-        "prepare_child_admission": ("self", "researcher_id", "command", "dataset"),
+        "prepare_child_admission": (
+            "self",
+            "researcher_id",
+            "command",
+            "dataset",
+            "research_plan",
+            "execution_memory_bytes",
+        ),
     }
 
     for method_name, parameter_names in expected.items():
@@ -176,16 +192,14 @@ def test_cross_researcher_mutations_stop_before_receipt_or_target_state_checks()
         activate_track=lambda _transaction, _researcher_id, _origin: None,  # type: ignore[arg-type]
     )
 
-    assert (
+    with pytest.raises(ResearchOperationError) as missing:
         service.organize(
-            RESEARCHER_ID,
-            "run_owned_elsewhere",
-            OrganizeResearchRunCommand(folder_id="folder_missing"),
+            ResearchActor.owner(RESEARCHER_ID), "run_owned_elsewhere",
+            OrganizeCommand(request_id="rename-cross-owner", name="rename"),
         )
-        is None
-    )
-    assert len(database.transaction_value.statements) == 1
-    assert "research_folders.folders" not in database.transaction_value.statements[0]
+    assert missing.value.response.error.code == "NOT_FOUND"
+    assert not any("INSERT INTO" in sql for sql in database.transaction_value.statements)
+    assert database.transaction_value.parameters[-2:] == (RESEARCHER_ID, "run_owned_elsewhere")
 
     database.transaction_value.statements.clear()
     assert (
@@ -196,11 +210,11 @@ def test_cross_researcher_mutations_stop_before_receipt_or_target_state_checks()
         )
         is None
     )
-    assert len(database.transaction_value.statements) == 2
     assert not any(
-        "cancel_receipts" in statement
-        for statement in database.transaction_value.statements
+        "INSERT INTO" in sql or sql.lstrip().startswith("UPDATE")
+        for sql in database.transaction_value.statements
     )
+    assert database.transaction_value.parameters == (RESEARCHER_ID, "run_owned_elsewhere")
 
     database.transaction_value.statements.clear()
     assert (

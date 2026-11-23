@@ -31,6 +31,22 @@ def batch_inputs(source=SOURCE):
     return data, definition
 
 
+def test_sparse_compute_history_keeps_contiguous_axes_and_restores_state():
+    data, definition = batch_inputs()
+    definition["strategy"].update(
+        policy={"kind": "direct_python"},
+        schedule={"at": "after_close", "every_sessions": 2, "anchor": "first_decision"},
+        period={"decision_to": SESSIONS[-1]},
+    )
+    whole = transition_strategy(data, None, definition, origin_session=SESSIONS[0]).finalized
+    prefix = transition_strategy(slice_research_sessions(data, SESSIONS[:2]), None, definition,
+                                 origin_session=SESSIONS[0]).resumable
+    continued = transition_strategy(data, None, definition, origin_session=SESSIONS[0],
+                                    continuation=prefix).finalized
+    assert continued == whole
+    assert whole["decision_state"]["state"]["compute"]["days"] == 2
+
+
 def test_batch_targets_execute_at_next_open_and_continue_exactly():
     data, definition = batch_inputs()
     whole = transition_strategy(data, None, definition, origin_session=SESSIONS[0]).finalized

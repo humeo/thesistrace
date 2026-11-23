@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import os
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -174,14 +174,11 @@ def process_one_poll(
             on_execution_event=execution_event,
         )
     else:
-        if (
-            runtime.daily_tracks.execution_memory_bytes
-            > configuration.capacity.execution_memory_bytes
-        ):
-            raise WorkerCapacityError(
-                "Tracking Worker execution memory cannot fit planning capacity"
-            )
-        _process_tracking(runtime, claim, execution_event)
+        runtime.forward_worker.process_next(
+            capacity=configuration.capacity.execution_memory_bytes,
+            on_claim=claim,
+            emit=execution_event,
+        )
     if configuration.role is WorkerRole.TRACKING:
         removed_caches = runtime.daily_tracks.reconcile_working_cache(
             lifecycle_event=non_blocking_operational_event_sink(
@@ -382,22 +379,6 @@ def _execution_event(
         )
 
     return enriched
-
-
-def _process_tracking(
-    runtime: CoreRuntime,
-    on_claim: Callable[[str, str], None],
-    emit: WorkerEventSink,
-) -> bool:
-    from thesistrace.daily_track import DailyTrackProgressionFailed
-
-    try:
-        return runtime.daily_tracks.process_next(
-            on_claim=on_claim,
-            on_execution_event=emit,
-        )
-    except DailyTrackProgressionFailed:
-        return True
 
 
 def _emit_event(event: dict[str, object]) -> None:

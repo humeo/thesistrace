@@ -23,12 +23,32 @@ from thesistrace.research_kernel.framework_evidence import (
     UniverseEvidence,
 )
 from thesistrace.research_kernel.framework_strategy import FrameworkStrategy
+from thesistrace.research_kernel.portfolio_weighting import select_portfolio
 from thesistrace.research_kernel.serialization import canonical_json_bytes
-from thesistrace.research_kernel.strategy_decision import DailyDecision, program_target
+from thesistrace.research_kernel.strategy_decision import (
+    DailyDecision,
+    program_target,
+    target_for_phase,
+)
 from thesistrace.research_kernel.strategy_program_runtime import (
     StrategyProgramError,
     get_strategy_runtime,
 )
+from thesistrace.research_kernel.terminal_state_schema import PendingTarget
+
+
+def strategy_contract_checksum(definition):
+    """Bind pending decisions to strategy terms across successive market snapshots."""
+    strategy = definition["strategy"]
+    if "forward_plan_ref" in strategy:
+        # These fields describe the newly admitted market window. The frozen
+        # schedule, program, signal, costs, account basis and plan ref remain bound.
+        window_fields = {"period", "month_starts", "benchmark_levels", "settled_at"}
+        definition = {
+            **definition,
+            "strategy": {key: value for key, value in strategy.items() if key not in window_fields},
+        }
+    return hashlib.sha256(canonical_json_bytes(definition)).hexdigest()
 
 
 def prepare_daily_strategy(
@@ -41,8 +61,10 @@ def prepare_daily_strategy(
     output_sessions=None,
     first_session_index=0,
 ):
-    checksum = hashlib.sha256(canonical_json_bytes(definition)).hexdigest()
+    checksum = strategy_contract_checksum(definition)
     strategy = definition["strategy"]
+    if strategy["mode"] == "policy":
+        return _ScheduledPolicy(research_data, strategy, checksum, alpha_matrix)
     if strategy["mode"] == "framework" and strategy["modules"] == BUILTIN_FRAMEWORK_MODULES:
         return _BuiltinDailyStrategy(
             research_data,
@@ -51,13 +73,20 @@ def prepare_daily_strategy(
             checksum,
             observe_common,
         )
+    # Guest blocks contain only decision sessions, with indices in the full report.
+    # A guest checkpoint must be exported on the last invocation before the block closes.
+    decision_indices = {
+        session: index for index, session in enumerate(
+            output_sessions if output_sessions is not None else research_data.sessions,
+            start=first_session_index,
+        ) if "schedule" not in strategy or decision_due(strategy, session, index)
+    }
     if strategy["mode"] == "direct":
         return _DirectDailyStrategy(
             research_data,
             strategy,
             checksum,
-            output_sessions or research_data.sessions,
-            first_session_index,
+            decision_indices,
             checkpoint_each=output_sessions is None,
         )
     if strategy["mode"] == "framework":
@@ -67,13 +96,63 @@ def prepare_daily_strategy(
             strategy,
             checksum,
             observe_common=observe_common,
-            output_sessions=output_sessions,
-            first_session_index=first_session_index,
+            decision_indices=decision_indices,
+            checkpoint_each=output_sessions is None,
         )
-        if continuation is not None:
+        if (continuation is not None
+                and continuation["decision_state"]["mode"] != "awaiting_decision"):
             program.validate_continuation(continuation)
         return program
     raise ValueError("Unsupported Strategy implementation")
+
+
+def decision_due(strategy, session, index):
+    schedule = strategy["schedule"]
+    if session > strategy["period"]["decision_to"]:
+        return False
+    if schedule.get("rule") == "first_session_of_month":
+        return session in strategy["month_starts"]
+    return schedule.get("rule") == "every_session" or index % schedule["every_sessions"] == 0
+
+
+class _ScheduledPolicy:
+    def __init__(self, data, strategy, checksum, alpha_matrix):
+        self.config = strategy
+        self.checksum = checksum
+        self.scores = alpha_values_by_session(alpha_matrix) if alpha_matrix else {}
+
+    def close(self):
+        pass
+
+    def decide(self, *, session, report_index, account, fills, rejections, previous):
+        state = {"mode": "policy"}
+        policy = self.config["policy"]
+        if policy["kind"] == "buy_notional":
+            ids = ["equity:" + policy["asset"]]
+            weights = {ids[0]: "1"}
+            mode = "increase"
+        else:
+            selected, weights = select_portfolio(self.scores[session], policy["k"], "equal_weight")
+            ids = [row["instrument_id"] for row in selected]
+            mode = "rebalance"
+        target = PendingTarget(
+            decision_session=session,
+            reason=policy["kind"],
+            contract_checksum=self.checksum,
+            execution=(
+                "next_research_session_close"
+                if self.config["execution"]["at"] == "next_close"
+                else "next_research_session_open"
+            ),
+            allocation={
+                "mode": mode,
+                "instrument_ids": ids,
+                "relative_weights": weights,
+                "exposure": 1.0 if ids else 0.0,
+            },
+            position_limits={},
+        )
+        return DailyDecision(state, target, ())
 
 
 class _BuiltinDailyStrategy:
@@ -83,6 +162,7 @@ class _BuiltinDailyStrategy:
     def __init__(self, data, alpha_matrix, strategy, checksum, observe_common):
         if alpha_matrix is None:
             raise ValueError("Builtin Framework requires an Alpha matrix")
+        self._strategy = strategy
         self._alpha = alpha_values_by_session(alpha_matrix)
         self._data = data
         self._portfolio = PreparedBuiltinPortfolio(
@@ -100,11 +180,12 @@ class _BuiltinDailyStrategy:
             session=session, report_index=report_index, alpha_values=self._alpha[session],
             previous=previous,
         )
+        target = target_for_phase(result.target, self._strategy)
         return DailyDecision(
             state={"mode": "framework", "selection": result.state.selection.model_dump(mode="json"),
                    "selection_interval": self._portfolio.policy.selection_interval,
                    "exposure": result.state.exposure},
-            target=result.target, diagnostics=result.diagnostics,
+            target=target, diagnostics=result.diagnostics,
             framework=FrameworkEvidence(
                 modules=dict(BUILTIN_FRAMEWORK_MODULES),
                 universe=UniverseEvidence(
@@ -112,13 +193,13 @@ class _BuiltinDailyStrategy:
                     updated=True, reason="dataset_universe",
                 ),
                 alpha=FormulaEvidence(values=[dict(row) for row in self._alpha[session]]),
-                proposal=result.target, risk_adjustment=None,
+                proposal=target, risk_adjustment=None,
             ),
         )
 
 
 class _DirectDailyStrategy:
-    def __init__(self, data, strategy, checksum, sessions, first_session_index, *, checkpoint_each):
+    def __init__(self, data, strategy, checksum, decision_indices, *, checkpoint_each):
         self._checkpoint_each = checkpoint_each
         self._data = data
         self._program = PythonProgram.model_validate(strategy["program"])
@@ -128,11 +209,10 @@ class _DirectDailyStrategy:
         self._direct = DirectStrategy(self._program, runtime=runtime, contract_checksum=checksum)
         self._runtime, self._checksum = runtime, checksum
         self._batch = PreparedProgramBlock(
-            data, self._program, runtime, sessions, first_session_index
+            data, self._program, runtime, decision_indices
         )
         self._entrypoints = self._batch.entrypoints
-        self._sessions = tuple(sessions)
-        self._first_index = first_session_index
+        self._sessions = tuple(decision_indices)
         self._block = None
         self._execution = (
             runtime.open_session(self._program.source) if self._entrypoints["decide"] else None

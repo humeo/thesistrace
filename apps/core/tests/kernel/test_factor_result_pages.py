@@ -116,13 +116,15 @@ def test_factor_pages_reject_invalid_bounds_and_missing_evidence(accepted_calcul
     for changes in (
         {"limit": 51},
         {"limit": True},
-        {"horizon": 2},
+        {"horizon": 0},
         {"start_session": "2026-02-30"},
         {"start_session": "2026-02-01", "end_session": "2026-01-01"},
     ):
         with pytest.raises(ValueError):
             read_factor_daily_page(stored, stored.ref, **{"horizon": 1, **changes})
     assert stored.reads == []
+    with pytest.raises(ValueError, match="requested horizon"):
+        read_factor_daily_page(stored, stored.ref, horizon=2)
     del stored.payloads["factor_daily_observations"]
     with pytest.raises((ValueError, KeyError)):
         read_factor_daily_page(stored, stored.ref, horizon=1)

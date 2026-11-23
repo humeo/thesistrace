@@ -17,7 +17,7 @@ it.each(["stop", "deadline"] as const)("releases real MCP HTTP requests and queu
   const held = new Promise<void>(resolve => { release = resolve; });
   const allReturned = new Promise<void>(resolve => { lateReturned = resolve; });
   const server = new MCPServer({ id: "cancel-fixture", name: "cancel-fixture", version: "1.0.0", protocolVersion: "2026-07-28",
-    tools: { get_research_context: createTool({ id: "get_research_context", description: "Held real HTTP read", inputSchema: z.object({}),
+    tools: { list_research_folders: createTool({ id: "list_research_folders", description: "Held real HTTP read", inputSchema: z.object({}),
       execute: async () => {
         if (++reads === 4) ready();
         await held;
@@ -47,7 +47,7 @@ it.each(["stop", "deadline"] as const)("releases real MCP HTTP requests and queu
     run = await factory(new Headers(), `http-${mode}`);
     const scope = host.forRun({ mcpRun: run, signal: controller.signal,
       deadline: performance.now() + (mode === "deadline" ? 1_000 : 30_000), onFatal, onActivity: value => activity.push(value) });
-    const result = scope.tools.execute_typescript.execute!({ code: 'return await Promise.all(Array.from({length:8}, () => external_get_research_context({})));' }, invocation("held"));
+    const result = scope.tools.execute_typescript.execute!({ code: 'return await Promise.all(Array.from({length:8}, () => external_list_research_folders({})));' }, invocation("held"));
     const expected = mode === "stop" ? expect(result).rejects.toMatchObject({ code: "AGENT_RUN_INTERRUPTED" })
       : expect(result).resolves.toMatchObject({ code: "AGENT_LIMIT" });
     await fourStarted;

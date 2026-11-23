@@ -5,21 +5,23 @@ import { z } from "zod";
 
 import { ResearchEvalError } from "./research-eval.js";
 import { CODE_MODE_TOOL_NAME } from "./code-mode-activity.js";
-import { readCodeModeReadThrough } from "./code-mode-read-through.js";
+import { HOST_READ_REFERENCES, readCodeModeReadThrough } from "./code-mode-read-through.js";
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const runId = z.string().regex(/^run_[a-f0-9]{20}$/);
 const runSchema = z.object({
   id: runId,
-  formula: z.string().min(1).max(4096), start_date: date, end_date: date,
+  formula: z.string().min(1).max(8192), start_date: date, end_date: date,
   universe: z.string().min(1).max(64), neutralization: z.string().min(1).max(64),
   research_kind: z.literal("factor_evaluation"),
 }).strict();
 const expectationSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("polling"), experiment_id: runId }).strict(),
+  z.object({ kind: z.literal("forward-report"), forward_test_id: z.string().min(1), result_ref: z.string().min(1) }).strict(),
   z.object({ kind: z.literal("query-ranking"), run_ids: z.array(runId).length(10) }).strict(),
-  z.object({ kind: z.literal("formula"), original_formula: z.string().min(1).max(4096), run: runSchema }).strict(),
+  z.object({ kind: z.literal("formula"), original_formula: z.string().min(1).max(8192), run: runSchema }).strict(),
   z.object({ kind: z.literal("admission"), requested_start: date, run: runSchema }).strict(),
-  z.object({ kind: z.literal("batch-results"), run_ids: z.tuple([runId, runId])
+  z.object({ kind: z.literal("batch-results"), result_refs: z.tuple([z.string().min(1), z.string().min(1)])
     .refine(([first, second]) => first !== second) }).strict(),
 ]);
 const requestSchema = z.object({
@@ -29,10 +31,11 @@ export type ResearchEvalMemoryExpectation = z.infer<typeof expectationSchema>;
 export const researchEvalMemoryFactsSchema = z.object({
   formula_corrected: z.boolean(), admission_corrected: z.boolean(), unresolved_admission_rejection: z.boolean(),
   batch_results_inspected: z.boolean(), ranked_results_inspected: z.boolean(),
-  ranked_results_presented: z.boolean(),
+  ranked_results_presented: z.boolean(), requested_sequence_verified: z.boolean(),
 }).strict();
 export type ResearchEvalMemoryFacts = z.infer<typeof researchEvalMemoryFactsSchema>;
-type ModelStep = Readonly<{ message: number; step: number }>;
+type ReadSpan = Readonly<{ program: string; start: number; end: number }>;
+type ModelStep = Readonly<{ message: number; step: number; span?: ReadSpan }>;
 
 /** Private Memory is inspected in place; only closed booleans leave the oracle. */
 export function researchEvalMemoryFacts(
@@ -43,18 +46,22 @@ export function researchEvalMemoryFacts(
     let invalidDiagnosis: ModelStep | undefined, validCorrection: ModelStep | undefined;
     let rejectedRequest: { id: string; observed: ModelStep } | undefined;
     let acceptedTarget = false;
+    let pendingPoll: ModelStep | undefined;
+    let eligible: ModelStep | undefined, refresh: ModelStep | undefined, published: ModelStep | undefined;
+    let refreshCount = 0;
     const starts = new Map<string, ModelStep>();
     const rejectedTools = new Map<string, ModelStep>();
     const inspectedResults = new Set<string>();
     let rankingIds: string[] = [], rankingCursor: string | null = null;
     let rankingOverread = false;
-    const facts = { formula_corrected: false, admission_corrected: false, unresolved_admission_rejection: false, batch_results_inspected: false, ranked_results_inspected: false, ranked_results_presented: false };
+    const facts = { formula_corrected: false, admission_corrected: false, unresolved_admission_rejection: false, batch_results_inspected: false, ranked_results_inspected: false, ranked_results_presented: false, requested_sequence_verified: false };
     // Keep native pending calls: the display format drops them and can make an
     // already-started parallel call look like a decision made after an error.
     for (const [messageIndex, message] of convertMessages([...messages]).to("Mastra.V2").entries()) {
       if (message.role !== "assistant") continue;
       let markerStep = -1, unmarkedStep = -1;
-      for (const part of readThroughParts(message.content.parts)) {
+      const spans = new Map<string, ReadSpan>();
+      for (const part of readThroughParts(message.content.parts, spans)) {
         if (part.type === "step-start") {
           // Native Memory may omit the first marker. A later marker still
           // starts a new step, not the step containing the initial Tool result.
@@ -66,31 +73,57 @@ export function researchEvalMemoryFacts(
         const step = call.step ?? Math.max(0, markerStep);
         if (!Number.isSafeInteger(step) || step < 0) throw new ResearchEvalError("REPORT_INVALID");
         if (markerStep < 0) unmarkedStep = Math.max(unmarkedStep, step);
-        const observed = { message: messageIndex, step: markerStep < 0 ? step : markerStep };
+        const observed = { message: messageIndex, step: markerStep < 0 ? step : markerStep, span: spans.get(call.toolCallId) };
         if (!starts.has(call.toolCallId)) starts.set(call.toolCallId, { ...observed, step: Math.min(observed.step, step) });
         const started = starts.get(call.toolCallId)!;
         if (call.state !== "result" || !isRecord(call.args) || !isRecord(call.result)) continue;
         if (("isError" in call && call.isError === true) || call.result.isError === true) continue;
         const name = call.toolName.replace(/^thesistrace_/, "");
         const input = call.args, output = call.result;
+        if (expected?.kind === "polling") {
+          if (name === "get_experiment" && input.id === expected.experiment_id
+            && output.experiment_id === expected.experiment_id) {
+            if (output.state === "queued" || output.state === "running") pendingPoll ??= observed;
+            if (output.state === "succeeded" && startsAfter(started, pendingPoll)) facts.requested_sequence_verified = true;
+          }
+          continue;
+        }
+        if (expected?.kind === "forward-report") {
+          if (name === "get_forward_test" && input.id === expected.forward_test_id
+            && output.forward_test_id === expected.forward_test_id && ["active", "blocked"].includes(String(output.state))
+            && output.result_ref !== expected.result_ref) eligible = observed;
+          if (name === "refresh_forward_test") {
+            refreshCount++;
+            if (input.id === expected.forward_test_id && output.forward_test_id === expected.forward_test_id
+              && output.outcome === "queued" && output.replayed === false && startsAfter(started, eligible)) refresh = observed;
+          }
+          if (name === "get_forward_test" && input.id === expected.forward_test_id
+            && output.forward_test_id === expected.forward_test_id && output.result_ref === expected.result_ref
+            && startsAfter(started, refresh)) published = observed;
+          if (name === "read_result" && input.result_ref === expected.result_ref
+            && output.result_ref === expected.result_ref && startsAfter(started, published)) facts.requested_sequence_verified = true;
+          continue;
+        }
         if (expected?.kind === "query-ranking") {
           const equalIds = (values: unknown) => Array.isArray(values)
             && values.length === expected.run_ids.length
             && values.every((value, index) => value === expected.run_ids[index]);
-          if (name === "list_research_runs" && input.research_kind === "strategy_backtest"
-            && input.status === "succeeded" && input.sort_by === "sharpe"
-            && (input.sort_direction ?? "descending") === "descending"
-            && input.folder_id == null && input.research_period == null && input.universe == null
-            && (input.search == null || input.search === "") && Array.isArray(output.items)
-            && Array.isArray(input.metric_filters) && input.metric_filters.length === 2
-            && input.metric_filters.some(item => isRecord(item) && item.metric === "sharpe"
-              && item.operator === "gte" && item.value === 1)
-            && input.metric_filters.some(item => isRecord(item) && item.metric === "maximum_drawdown"
-              && item.operator === "lte" && item.value === 0.2)) {
+          const filters = input.filters;
+          const metric = input.metric;
+          const sort = input.order_by;
+          if (name === "list_experiments" && isRecord(filters)
+            && Object.keys(filters).every(key => ["kinds", "states"].includes(key))
+            && JSON.stringify(filters.kinds) === '["strategy_backtest"]'
+            && JSON.stringify(filters.states) === '["succeeded"]'
+            && isRecord(metric) && Object.keys(metric).length === 1
+            && isRecord(metric.key) && metric.key.id === "total_return" && metric.key.version === "1"
+            && Object.keys(metric.key).length === 2
+            && (sort === undefined || (isRecord(sort) && sort.field === "metric" && sort.direction === "desc"))
+            && Array.isArray(output.items)) {
             rankingOverread ||= rankingIds.length >= expected.run_ids.length
               || rankingIds.length + output.items.length > expected.run_ids.length;
             if ((input.cursor ?? null) === rankingCursor && !rankingOverread) {
-              rankingIds.push(...output.items.map(item => isRecord(item) ? String(item.id) : ""));
+              rankingIds.push(...output.items.map(item => isRecord(item) ? String(item.experiment_id) : ""));
               rankingCursor = typeof output.next_cursor === "string" ? output.next_cursor : null;
               facts.ranked_results_inspected = equalIds(rankingIds);
             } else facts.ranked_results_inspected = false;
@@ -99,34 +132,39 @@ export function researchEvalMemoryFacts(
             && equalIds(input.runIds)) facts.ranked_results_presented = true;
           continue;
         }
-        if (name === "submit_research_run" || name === "submit_research_batch") {
-          if (output.outcome === "rejected") rejectedTools.set(name, observed);
-          if (output.outcome === "accepted" && startsAfter(started, rejectedTools.get(name))) rejectedTools.delete(name);
+        const error = isRecord(output.error) ? output.error : undefined;
+        if (name === "run_experiment" || name === "submit_research_batch") {
+          if (error) rejectedTools.set(name, observed);
+          const id = name === "run_experiment" ? output.experiment_id : output.batch_id;
+          if (!error && typeof id === "string" && startsAfter(started, rejectedTools.get(name))) rejectedTools.delete(name);
         }
-        if (expected?.kind === "batch-results" && name === "get_research_run_result"
-          && typeof input.run_id === "string" && expected.run_ids.includes(input.run_id)
-          && input.section === "factor" && output.section === "factor" && output.run_id === input.run_id
-          && output.research_kind === "factor_evaluation" && isRecord(output.factor)) {
-          inspectedResults.add(input.run_id);
-        }
+        if (expected?.kind === "batch-results" && name === "read_result"
+          && typeof input.result_ref === "string" && expected.result_refs.includes(input.result_ref)
+          && input.table === "factor_summary" && output.table === "factor_summary" && output.result_ref === input.result_ref
+          && Array.isArray(output.rows)) inspectedResults.add(input.result_ref);
         if (expected === null || expected.kind === "batch-results") continue;
-        if (expected.kind === "formula" && name === "diagnose_alpha_formula") {
-          if (input.source === expected.original_formula && output.valid === false
-            && Array.isArray(output.diagnostics) && output.diagnostics.length > 0) invalidDiagnosis ??= observed;
-          if (startsAfter(started, invalidDiagnosis) && input.source === expected.run.formula && output.valid === true) validCorrection ??= observed;
+        const task = isRecord(input.plan) && isRecord(input.plan.task) ? input.plan.task : undefined;
+        const signal = isRecord(task?.signal) ? task.signal : undefined;
+        const period = isRecord(input.run) && isRecord(input.run.period) ? input.run.period : undefined;
+        if (expected.kind === "formula" && name === "validate_plan") {
+          if (signal?.expression === expected.original_formula && output.valid === false
+            && Array.isArray(output.issues) && output.issues.length > 0) invalidDiagnosis ??= observed;
+          if (startsAfter(started, invalidDiagnosis) && signal?.expression === expected.run.formula && output.valid === true) validCorrection ??= observed;
         }
-        if (name !== "submit_research_run") continue;
-        const sameResearch = ["formula", "end_date", "universe", "neutralization", "research_kind"]
-          .every((key) => input[key] === expected.run[key as keyof typeof expected.run]);
-        if (expected.kind === "admission" && sameResearch && input.start_date === expected.requested_start
-          && output.outcome === "rejected" && typeof input.request_id === "string"
-          && Array.isArray(output.issues) && output.issues.some((issue) => isRecord(issue)
-            && issue.code === "INSUFFICIENT_CALCULATION_WARMUP" && issue.field === "start_date")) {
+        if (name !== "run_experiment") continue;
+        const sameResearch = task?.kind === expected.run.research_kind && signal?.expression === expected.run.formula
+          && signal.universe_ref === expected.run.universe && signal.neutralization === expected.run.neutralization
+          && period?.decision_to === expected.run.end_date;
+        if (expected.kind === "admission" && sameResearch && period?.decision_from === expected.requested_start
+          && error?.code === "INVALID_PLAN" && typeof input.request_id === "string"
+          && Array.isArray(error.issues) && error.issues.some(issue => isRecord(issue)
+            && ["WARMUP_UNAVAILABLE","INVALID_PERIOD"].includes(String(issue.code))
+            && String(issue.path).startsWith("/run/period"))) {
           rejectedRequest ??= { id: input.request_id, observed };
         }
-        if (!acceptedTarget && output.outcome === "accepted" && output.run_id === expected.run.id) {
+        if (!acceptedTarget && !error && output.experiment_id === expected.run.id) {
           acceptedTarget = true;
-          const matches = sameResearch && input.start_date === expected.run.start_date;
+          const matches = sameResearch && period?.decision_from === expected.run.start_date;
           facts.formula_corrected = expected.kind === "formula" && matches && startsAfter(started, validCorrection);
           facts.admission_corrected = expected.kind === "admission" && matches && rejectedRequest !== undefined
             && startsAfter(started, rejectedRequest.observed)
@@ -136,8 +174,9 @@ export function researchEvalMemoryFacts(
         }
       }
     }
+    if (expected?.kind === "forward-report" && refreshCount !== 1) facts.requested_sequence_verified = false;
     facts.unresolved_admission_rejection = rejectedTools.size > 0;
-    facts.batch_results_inspected = expected?.kind === "batch-results" && expected.run_ids.every((id) => inspectedResults.has(id));
+    facts.batch_results_inspected = expected?.kind === "batch-results" && expected.result_refs.every((id) => inspectedResults.has(id));
     return facts;
   } catch {
     throw new ResearchEvalError("REPORT_INVALID");
@@ -145,14 +184,31 @@ export function researchEvalMemoryFacts(
 }
 
 /** Interpret proven read-throughs in place; never rewrite native model history. */
-function readThroughParts(parts: MastraDBMessage["content"]["parts"]): MastraDBMessage["content"]["parts"] {
+function readThroughParts(parts: MastraDBMessage["content"]["parts"], spans: Map<string, ReadSpan>): MastraDBMessage["content"]["parts"] {
   return parts.flatMap(part => {
     if (part.type !== "tool-invocation" || part.toolInvocation.toolName !== CODE_MODE_TOOL_NAME
       || part.toolInvocation.state !== "result") return [part];
     const call = part.toolInvocation;
     if (!isRecord(call.result) || call.result.success !== true) return [part];
     const program = readCodeModeReadThrough(call.args);
-    if (!program) return [part];
+    if (!program) {
+      const references = call.result[HOST_READ_REFERENCES];
+      if (!Array.isArray(references)) return [part];
+      return references.flatMap((ref, index) => {
+        if (!isRecord(ref)) return [];
+        const name = typeof ref.experiment_id === "string" && typeof ref.state === "string" ? "get_experiment"
+          : typeof ref.forward_test_id === "string" && typeof ref.state === "string" ? "get_forward_test"
+          : ref.confirmed === true && typeof ref.result_ref === "string" ? "read_result" : null;
+        if (!name) return [];
+        const args = name === "read_result" ? { result_ref: ref.result_ref } : { id: ref.experiment_id ?? ref.forward_test_id };
+        const id = `${call.toolCallId}:read:${index}`;
+        if (typeof ref.started === "number" && typeof ref.finished === "number"
+          && Number.isSafeInteger(ref.started) && Number.isSafeInteger(ref.finished) && ref.started > 0 && ref.finished > ref.started) {
+          spans.set(id, { program: call.toolCallId, start: ref.started, end: ref.finished });
+        }
+        return [{ ...part, toolInvocation: { ...call, toolCallId: id, toolName: name, args, result: ref } }];
+      });
+    }
     const outputs = program.kind === "batch" ? call.result.result : [call.result.result];
     if (!Array.isArray(outputs) || outputs.length !== program.calls.length) return [part];
     return program.calls.map((read, index) => ({ ...part, toolInvocation: { ...call,
@@ -208,8 +264,11 @@ export async function runResearchEvalMemoryOracle(): Promise<void> {
 }
 
 function startsAfter(started: ModelStep, observed: ModelStep | undefined): boolean {
-  return observed !== undefined && (started.message > observed.message
-    || (started.message === observed.message && started.step > observed.step));
+  if (!observed) return false;
+  if (started.message !== observed.message) return started.message > observed.message;
+  if (started.step !== observed.step) return started.step > observed.step;
+  return started.span !== undefined && observed.span !== undefined
+    && started.span.program === observed.span.program && started.span.start > observed.span.end;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -378,7 +378,8 @@ def _legal_result() -> dict[str, object]:
             "turnover": {"annualized": None, "average_rebalance": None},
         }
     )
-    last_daily = {name: 0 for name in LAST_DAILY_OBSERVATION_KEYS}
+    optional_open_fields = {"open_as_of", "pending_open_assets", "settled_at"}
+    last_daily = {name: 0 for name in LAST_DAILY_OBSERVATION_KEYS - optional_open_fields}
     last_daily.update(
         {
             "cumulative_transaction_cost": "0",

@@ -147,7 +147,7 @@ test("one MCP Tool failure terminates the Run before later model output", async 
           payload: {
             args: {},
             toolCallId: "provider-tool-call-1",
-            toolName: "get_research_context",
+            toolName: "list_research_folders",
           },
           type: "tool-call",
         });
@@ -246,7 +246,7 @@ test("a Core business rejection is a failed Tool but the Agent Run may continue"
           payload: {
             args: {},
             toolCallId: "business-call",
-            toolName: "get_research_context",
+            toolName: "list_research_folders",
           },
           type: "tool-call",
         });
@@ -309,7 +309,7 @@ test("parallel Tool results cannot transfer one call's transport failure to anot
             payload: {
               args: {},
               toolCallId,
-              toolName: "get_research_context",
+              toolName: "list_research_folders",
             },
             type: "tool-call",
           });

@@ -42,14 +42,14 @@ http.createServer(async (request, response) => {
   const prompt = JSON.stringify(body.input);
   if (hasResearchTool && !hasToolResult && !prompt.includes("image-code-mode-text")) {
     const program = prompt.includes("image-code-mode-loop")
-      ? 'const hold = new Array(5000000).fill(42); await external_get_research_context({}); let i=0; while (true) { hold[i++ % hold.length] ^= 1; }'
+      ? 'const hold = new Array(5000000).fill(42); await external_list_research_folders({}); let i=0; while (true) { hold[i++ % hold.length] ^= 1; }'
       : prompt.includes("image-code-mode-heap")
       ? 'const rows=[]; while (true) rows.push(new Array(10000).fill(42));'
       : prompt.includes("image-code-mode-arguments")
-      ? 'return await external_get_research_context({value:"private-code-mode-image-canary".repeat(10000)});'
+      ? 'return await external_list_research_folders({value:"private-code-mode-image-canary".repeat(10000)});'
       : prompt.includes("image-code-mode-logs")
       ? 'for(let i=0;i<10000;i++) console.log("private-code-mode-image-canary"); return 42;'
-      : 'return await external_get_research_context({});';
+      : 'return await external_list_research_folders({});';
     streamToolCall(response, responseOrdinal, program);
   } else {
     streamText(response, responseOrdinal, hasToolResult);

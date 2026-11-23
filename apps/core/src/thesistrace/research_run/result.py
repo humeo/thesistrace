@@ -117,7 +117,7 @@ STRATEGY_DAILY_OBSERVATIONS_CONTRACT = ParquetWriterContract(
 )
 TERMINAL_POSITIONS_CONTRACT = ParquetWriterContract(
     name="research-result-terminal-positions",
-    version=2,
+    version=3,
     schema=pa.schema(
         [
             pa.field("instrument_id", pa.string(), nullable=False),
@@ -127,7 +127,7 @@ TERMINAL_POSITIONS_CONTRACT = ParquetWriterContract(
             pa.field("remaining_acquisition_cost_cny", pa.string(), nullable=False),
             pa.field("holding_cycle_started_session", pa.string(), nullable=False),
             pa.field("holding_age", pa.int64(), nullable=False),
-            pa.field("last_close_adjusted_price", pa.string(), nullable=False),
+            pa.field("last_close_adjusted_price", pa.string(), nullable=True),
         ]
     ),
     sort_keys=("instrument_id",),
@@ -253,6 +253,13 @@ def result_publication_payloads(
         "strategy_summary": JsonPayload(copy.deepcopy(result["strategy_summary"])),
         "terminal_strategy_state": JsonPayload(terminal_state),
     }
+    payloads.update(portfolio_table_payloads(observations, positions))
+    return payloads
+
+
+def portfolio_table_payloads(observations, positions):
+    """Partition the published account and holdings tables with the same writer contract."""
+    payloads = {}
     partitions: list[dict[str, object]] = []
     for partition_index, start in enumerate(
         range(0, len(observations), RESULT_DAILY_PARTITION_SESSION_COUNT)
@@ -615,10 +622,10 @@ def build_result_payload(
 
 def _factor_summary(factor: Mapping[str, object]) -> dict[str, object]:
     horizons = factor.get("horizons")
-    if not isinstance(horizons, Mapping) or set(horizons) != {"1", "5", "20"}:
-        raise ResearchResultError("Factor result must contain horizons 1, 5, and 20")
+    if not isinstance(horizons, Mapping) or not horizons:
+        raise ResearchResultError("Factor result must contain measured horizons")
     projected: dict[str, object] = {}
-    for horizon in ("1", "5", "20"):
+    for horizon in horizons:
         value = horizons[horizon]
         if not isinstance(value, Mapping) or not isinstance(value.get("summary"), Mapping):
             raise ResearchResultError(f"Factor horizon {horizon} is incomplete")
@@ -849,6 +856,22 @@ def _daily_observations_descriptor(bundle: VerifiedBundle) -> Mapping[str, objec
     return descriptor
 
 
+def portfolio_observations(publication, ref, start, end):
+    """Read at most one preceding partition to establish the first daily return."""
+    descriptor = _daily_observations_descriptor(
+        publication.read_selected(ref, frozenset({"strategy_daily_observations"}))
+    )
+    parts = descriptor["partitions"]
+    for index, part in enumerate(parts):
+        if end and part["first_session"] > end:
+            return
+        if start and index + 1 < len(parts) and parts[index + 1]["last_session"] < start:
+            continue
+        names = [part["name"]]
+        bundle = publication.read_selected(ref, frozenset(names))
+        yield from _read_selected_daily_observations(bundle, descriptor, names)
+
+
 def _read_selected_daily_observations(
     bundle: VerifiedBundle,
     descriptor: Mapping[str, object],
@@ -1039,6 +1062,8 @@ def _require_exact_strategy_payload_names(bundle: VerifiedBundle) -> None:
     if not isinstance(observation_partitions, list):
         raise ResearchResultError("Strategy Daily Observations partitions are invalid")
     expected = set(STRATEGY_RESULT_BASE_PAYLOAD_NAMES) | _common_payload_names(bundle)
+    if "research_report" in bundle.payloads:
+        expected.add("research_report")
     try:
         sections = recorded_event_sections(set(bundle.payloads))
     except ValueError as error:

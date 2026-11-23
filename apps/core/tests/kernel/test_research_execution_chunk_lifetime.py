@@ -5,6 +5,7 @@ import weakref
 from datetime import date
 from types import SimpleNamespace
 
+from thesistrace.research_kernel.factor_evidence import DEFAULT_FACTOR_LABELS
 from thesistrace.research_run import execution
 from thesistrace.research_run.models import ResearchExecutionChunk
 
@@ -58,6 +59,8 @@ def test_completed_chunk_releases_large_calculation_inputs_before_yield(monkeypa
         ),
     )
     immutable_input = SimpleNamespace(
+        factor_labels=DEFAULT_FACTOR_LABELS, collect_factor_samples=False,
+        execution_terms={}, strategy=None,
         execution_plan=SimpleNamespace(
             calculation_sessions=(date(2026, 8, 10), date(2026, 8, 11)),
             research_session_offset=0,
@@ -84,7 +87,7 @@ def test_completed_chunk_releases_large_calculation_inputs_before_yield(monkeypa
     )
     monkeypatch.setattr(
         execution,
-        "_kernel_input",
+        "kernel_input",
         lambda _immutable_input, research_data, **_kwargs: _KernelInput(research_data),
     )
     monkeypatch.setattr(

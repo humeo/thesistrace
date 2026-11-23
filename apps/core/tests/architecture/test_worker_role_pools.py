@@ -86,6 +86,10 @@ class _TrackingQueue(_ProductQueue):
     cache_calls: int = 0
     cache_warning: bool = False
 
+    def process_next(self, *, capacity, on_claim, emit):
+        assert capacity == self.execution_memory_bytes
+        return super().process_next(on_claim=on_claim, on_execution_event=emit)
+
     def reconcile_working_cache(self, *, lifecycle_event=None) -> int:
         self.cache_calls += 1
         if self.cache_warning and lifecycle_event is not None:
@@ -138,6 +142,7 @@ def test_research_worker_claims_only_one_research_run_and_skips_maintenance() ->
         research_runs=research,
         research_batches=_BatchQueue("batch-1", True),
         daily_tracks=tracking,
+        forward_worker=tracking,
         publication=publication,
     )
 
@@ -188,6 +193,7 @@ def test_batch_research_worker_claims_only_one_factor_batch() -> None:
         research_runs=research,
         research_batches=batches,
         daily_tracks=tracking,
+        forward_worker=tracking,
         publication=publication,
     )
 
@@ -265,6 +271,7 @@ def test_tracking_worker_claims_one_advance_and_reconciles_terminal_caches() -> 
         research_runs=research,
         research_batches=_BatchQueue("batch-1", False),
         daily_tracks=tracking,
+        forward_worker=tracking,
         publication=publication,
     )
 
@@ -295,6 +302,7 @@ def test_tracking_cache_warning_keeps_worker_component_and_role() -> None:
     runtime = SimpleNamespace(
         research_runs=_ProductQueue("run-1", False),
         daily_tracks=_TrackingQueue("track-1", False, cache_warning=True),
+        forward_worker=_TrackingQueue("track-1", False),
         publication=_PublicationMaintenance(),
     )
 
@@ -328,6 +336,7 @@ def test_idle_worker_leaves_publication_to_maintenance_and_only_tracking_caches(
         research_runs=research,
         research_batches=_BatchQueue("batch-1", False),
         daily_tracks=tracking,
+        forward_worker=tracking,
         publication=publication,
     )
     events: list[dict[str, object]] = []

@@ -8,12 +8,12 @@ test("Code Mode combines authenticated reads and replays their safe activities",
   await expect(page.getByText("Compared 2 authenticated reads in one program.", { exact: true })).toBeVisible();
   await expect(await revealToolActivity(page, "execute_typescript", "complete")).toHaveCount(1);
   await expect(await revealToolActivity(page, "get_research_context", "complete")).toHaveCount(1);
-  await expect(await revealToolActivity(page, "get_alpha_catalog", "complete")).toHaveCount(1);
+  await expect(await revealToolActivity(page, "lookup_catalog", "complete")).toHaveCount(1);
   await expect(page.locator("body")).not.toContainText("private-code-mode-console-canary");
   await page.reload();
   await expect(await revealToolActivity(page, "execute_typescript", "complete")).toHaveCount(1);
   await expect(await revealToolActivity(page, "get_research_context", "complete")).toHaveCount(1);
-  await expect(await revealToolActivity(page, "get_alpha_catalog", "complete")).toHaveCount(1);
+  await expect(await revealToolActivity(page, "lookup_catalog", "complete")).toHaveCount(1);
 });
 
 test("Code Mode synchronous execution keeps another Chat responsive and stops durably", async ({ page, context }) => {

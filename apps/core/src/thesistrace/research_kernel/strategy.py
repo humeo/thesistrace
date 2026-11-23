@@ -2,21 +2,29 @@ import hashlib
 import math
 from collections import Counter
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from decimal import Decimal, DecimalException, localcontext
 from fractions import Fraction
 from statistics import stdev
 
 from thesistrace.research_kernel.common_inputs import CLOSE_FIELD_ID
-from thesistrace.research_kernel.daily_strategy import prepare_daily_strategy
+from thesistrace.research_kernel.daily_strategy import (
+    decision_due,
+    prepare_daily_strategy,
+    strategy_contract_checksum,
+)
 from thesistrace.research_kernel.numeric import (
     ACCOUNTING_CONTEXT,
     MAX_INITIAL_CASH_CNY,
     canonical_decimal,
+    holding_quantity_context,
+    holding_units_after_fill,
     require_finite_decimal,
 )
 from thesistrace.research_kernel.serialization import canonical_json_bytes
 from thesistrace.research_kernel.series_plan import CommonInputObserver
+from thesistrace.research_kernel.strategy_decision import target_for_phase
 from thesistrace.research_kernel.strategy_program_runtime import StrategyProgramError
 from thesistrace.research_kernel.terminal_state_schema import PendingTarget
 from thesistrace.research_series import (
@@ -24,6 +32,7 @@ from thesistrace.research_series import (
     ColumnarResearchSeries,
     ExecutionPrice,
     InstrumentProfile,
+    OpenTimeUnverifiable,
     PriceLimit,
     slice_research_sessions,
 )
@@ -207,13 +216,18 @@ def transaction_cost_parts(
             notional * costs["commission_rate_all_in"],
             costs["commission_min_cny"],
         )
-        return {
+        parts = {
             "commission_cny": require_finite_decimal(commission),
             "stamp_duty_cny": require_finite_decimal(
                 notional * costs["stamp_duty_sell_rate"] if side == "sell" else Decimal(0),
             ),
             "transfer_fee_cny": require_finite_decimal(notional * costs["transfer_fee_rate"]),
         }
+        if costs.get("settlement_quantum"):
+            return {
+                key: amount.quantize(costs["settlement_quantum"]) for key, amount in parts.items()
+            }
+        return parts
 
 
 def execution_price_factor(side: str, costs: dict[str, Decimal]) -> Decimal:
@@ -346,7 +360,8 @@ def _execute_strategy(
     initial_cash = Decimal(str(strategy["initial_cash_cny"]))
     if (
         not initial_cash.is_finite() or initial_cash <= 0
-        or initial_cash > MAX_INITIAL_CASH_CNY or initial_cash.as_tuple().exponent < -2
+        or ("starting_portfolio" not in strategy and initial_cash > MAX_INITIAL_CASH_CNY)
+        or initial_cash.as_tuple().exponent < -2
     ):
         raise StrategyCalculationError("invalid Initial Cash")
     if continuation is not None:
@@ -367,10 +382,14 @@ def _execute_strategy(
         raise StrategyCalculationError("Price slippage must be less than 10000 basis points")
 
     instruments = research_data.instruments
-    prices = research_data.execution_prices
+    policy = strategy.get("policy")
+    if policy:
+        costs["settlement_quantum"] = Decimal("0.01")
+    use_close = strategy.get("execution", {}).get("at") == "next_close"
+    prices = research_data.close_execution_prices if use_close else research_data.execution_prices
     states = research_data.trading_states
     limits = research_data.price_limits
-    contract_checksum = hashlib.sha256(canonical_json_bytes(definition)).hexdigest()
+    contract_checksum = strategy_contract_checksum(definition)
     if continuation is not None and continuation["contract_checksum"] != contract_checksum:
         raise StrategyCalculationError("Continuation differs from Strategy contract")
     pending_target = None if continuation is None else continuation["pending_target"]
@@ -382,6 +401,19 @@ def _execute_strategy(
         positions: dict[str, Position] = {}
         gross_cash = initial_cash
         net_cash = initial_cash
+        starting = strategy.get("starting_portfolio")
+        if starting:
+            gross_cash = net_cash = Decimal(starting["cash"])
+            positions = {
+                asset: Position(
+                    execution_shares=row["shares"], adjusted_units=Decimal(row["units"]),
+                    last_adjusted_price=Decimal(row["close"]),
+                    last_close_adjusted_price=Decimal(row["close"]),
+                    remaining_acquisition_cost_cny=Decimal(row["cost"]),
+                    holding_cycle_started_session=origin_session, holding_age=0,
+                )
+                for asset, row in starting["positions"].items()
+            }
         cumulative_cost = Decimal(0)
         daily: list[dict[str, object]] = []
         fills: list[dict[str, object]] = []
@@ -408,7 +440,11 @@ def _execute_strategy(
                 ),
                 holding_cycle_started_session=str(item["holding_cycle_started_session"]),
                 holding_age=int(item["holding_age"]),
-                last_close_adjusted_price=Decimal(str(item["last_close_adjusted_price"])),
+                last_close_adjusted_price=(
+                    Decimal(str(item["last_close_adjusted_price"]))
+                    if item["last_close_adjusted_price"] is not None
+                    else None
+                ),
             )
             for item in position_rows
         }
@@ -472,10 +508,40 @@ def _execute_strategy(
                     for item, maximum in decision.position_limits.items()
                 ):
                     raise StrategyCalculationError("Local target must reduce an actual holding")
+            cutoff = strategy.get("dynamic_cutoff")
+            partial_session = bool(cutoff and cutoff[:10] == session)
+            deferred = set()
+            last_open_at = None
+            if partial_session:
+                assets = set(positions)
+                if pending_target is not None:
+                    assets.update(decision.instrument_ids)
+                phases = research_data.first_trade_times(session, assets)
+                for asset in assets:
+                    if asset not in phases:
+                        raise OpenTimeUnverifiable("The data does not establish the opening time.")
+                observed = {asset: datetime.fromisoformat(stamp) for asset, stamp in phases.items()}
+                cutoff_time = datetime.fromisoformat(cutoff)
+                deferred = {asset for asset, stamp in observed.items() if stamp > cutoff_time}
+                latest = max((t for t in observed.values() if t <= cutoff_time), default=None)
+                last_open_at = latest.astimezone(cutoff_time.tzinfo).isoformat() if latest else None
+                # A rebalance needs the same pre-trade account value for every target.
+                # Until every held asset has opened the sale proceeds and budgets are unresolved.
+                if deferred.intersection(positions) and pending_target:
+                    deferred.update(assets)
+                    last_open_at = None
             global_index = calendar.index(session)
             report_index = global_index - origin_index
+            opening_nav = None
+            if use_close:
+                # Closing trades can change the account. Capture the opening account first.
+                opened = {item: replace(pos) for item, pos in positions.items()}
+                open_marks, _ = mark_positions(
+                    session, opened, research_data.execution_prices, states, instruments
+                )
+                opening_nav = money(net_cash + sum_position_values(opened, open_marks))
             marks, valuation_events = mark_positions(
-                session, positions, prices, states, instruments
+                session, positions, prices, states, instruments, deferred
             )
             pre_gross_nav = money(gross_cash + sum_position_values(positions, marks))
             pre_net_nav = money(net_cash + sum_position_values(positions, marks))
@@ -492,7 +558,7 @@ def _execute_strategy(
             execution_signal: dict[str, object] | None = None
 
             signal_index = global_index - 1
-            if pending_target is not None:
+            if pending_target is not None and not (partial_session and last_open_at is None):
                 if report_index <= 0:
                     raise StrategyCalculationError("Initial baseline cannot execute a prior target")
                 rebalance = True
@@ -549,6 +615,14 @@ def _execute_strategy(
                         for item, position in positions.items()
                         if item not in retained_values
                     }
+                if policy and policy["kind"] == "buy_notional":
+                    for asset in candidates:
+                        existing = (
+                            positions[asset].adjusted_units * marks[asset]
+                            if asset in positions
+                            else 0
+                        )
+                        target_values[asset] = money(Decimal(policy["amount"]) + existing)
                 target_values.update(retained_values)
                 if mode in {"local", "increase"}:
                     for item, position in positions.items():
@@ -589,6 +663,8 @@ def _execute_strategy(
                 }
 
                 for instrument_id in sorted(positions):
+                    if instrument_id in deferred:
+                        continue
                     if (mode == "increase" and instrument_id not in position_limits
                             and exposure_cap is None):
                         continue
@@ -679,13 +755,15 @@ def _execute_strategy(
                     cumulative_cost = money(cumulative_cost + cost)
 
                 marks, additional_events = mark_positions(
-                    session, positions, prices, states, instruments
+                    session, positions, prices, states, instruments, deferred
                 )
                 valuation_events.extend(additional_events)
                 buy_budget = max(
                     Decimal(0), target_capital - sum_position_values(positions, marks),
                 )
                 for instrument_id in sorted(buy_candidates, key=lambda value: alpha_order[value]):
+                    if instrument_id in deferred:
+                        continue
                     price = prices.get((session, instrument_id))
                     # One frozen decision has one direction per stock. A slipped sale
                     # must not create a new opposite intent from the post-sale value.
@@ -770,11 +848,12 @@ def _execute_strategy(
                             if raw_open > 0
                             else 0
                         )
+                        within_target = policy and policy["kind"] == "top_k_equal_weight"
                         quantity = affordable_quantity(
                             board=instruments[instrument_id].board,
                             quantity=legal_quantity,
                             raw_open=raw_open,
-                            net_cash=net_cash,
+                            net_cash=min(net_cash, deficit) if within_target else net_cash,
                             costs=costs,
                         )
                         if deficit > 0:
@@ -853,7 +932,7 @@ def _execute_strategy(
                         )
 
                 post_marks, post_events = mark_positions(
-                    session, positions, prices, states, instruments
+                    session, positions, prices, states, instruments, deferred
                 )
                 valuation_events.extend(post_events)
                 post_net_nav_for_turnover = money(
@@ -883,8 +962,25 @@ def _execute_strategy(
                 )
                 marks = post_marks
 
-            gross_nav = money(gross_cash + sum_position_values(positions, marks))
-            net_nav = money(net_cash + sum_position_values(positions, marks))
+            # A partial final session can settle verified trades before a close exists.
+            partial = strategy.get("settled_at")
+            close_marks = (marks if partial and partial[:10] == session else
+                           mark_close_positions(session, positions, research_data))
+            if use_close:
+                for asset, position in positions.items():
+                    if asset in open_marks:
+                        position.last_adjusted_price = open_marks[asset]
+                    else:
+                        # Newly acquired at the close, with an independent daily Open quote.
+                        opening_price = research_data.execution_prices.get((session, asset))
+                        if opening_price is None:
+                            raise StrategyCalculationError(
+                                f"Missing Open mark for {asset} on {session}"
+                            )
+                        position.last_adjusted_price = Decimal(opening_price.adjusted_open)
+            valuation_marks = close_marks if policy else marks
+            gross_nav = money(gross_cash + sum_position_values(positions, valuation_marks))
+            net_nav = money(net_cash + sum_position_values(positions, valuation_marks))
             if net_cash < 0:
                 raise StrategyCalculationError("Net Cash became negative")
 
@@ -892,7 +988,7 @@ def _execute_strategy(
                 position.holding_age += 1
 
             position_values = {
-                instrument_id: money(position.adjusted_units * marks[instrument_id])
+                instrument_id: money(position.adjusted_units * valuation_marks[instrument_id])
                 for instrument_id, position in positions.items()
             }
             holdings = len(positions)
@@ -903,9 +999,8 @@ def _execute_strategy(
             )
             cash_ratio = float(net_cash / net_nav) if net_nav != 0 else 0.0
             residual = money((gross_nav - net_nav) - cumulative_cost)
-            previous_gross_nav = Decimal(str(daily[-1]["gross_nav"])) if daily else gross_nav
-            previous_net_nav = Decimal(str(daily[-1]["net_nav"])) if daily else net_nav
-            close_marks = mark_close_positions(session, positions, research_data)
+            previous_gross_nav = Decimal(str(daily[-1]["gross_nav"])) if daily else initial_cash
+            previous_net_nav = Decimal(str(daily[-1]["net_nav"])) if daily else initial_cash
             close_risk_nav = money(net_cash + sum_position_values(positions, close_marks))
             daily.append(
                 {
@@ -931,6 +1026,8 @@ def _execute_strategy(
                     "valuation_events": unique_events(valuation_events),
                 }
             )
+            if partial and partial[:10] == session:
+                daily[-1]["settled_at"] = partial
             if observe_holdings is not None:
                 observe_holdings({
                     "session": session,
@@ -939,7 +1036,7 @@ def _execute_strategy(
                             "instrument_id": instrument_id,
                             "execution_shares": position.execution_shares,
                             "adjusted_units": canonical_decimal(position.adjusted_units),
-                            "adjusted_mark": canonical_decimal(marks[instrument_id]),
+                            "adjusted_mark": canonical_decimal(valuation_marks[instrument_id]),
                             "market_value_cny": canonical_decimal(position_values[instrument_id]),
                             "weight": float(position_values[instrument_id] / net_nav)
                             if net_nav != 0 else 0.0,
@@ -972,11 +1069,33 @@ def _execute_strategy(
                         "valuation_events": unique_events(valuation_events),
                     }
                 )
+            if partial_session:
+                daily[-1]["open_as_of"] = last_open_at
+                if not deferred or pending_target is None:
+                    pending_target = None
+                else:
+                    daily[-1]["pending_open_assets"] = sorted(deferred)
+            if partial_session or (policy and not decision_due(strategy, session, report_index)):
+                if not partial_session:
+                    pending_target = None
+                if decision_state is None:
+                    decision_state = {"mode": "awaiting_decision"}
+                if "signals" in decision_state:
+                    decision_state = {**decision_state, "signals": [
+                        item for item in decision_state["signals"]
+                        if item["created_session_number"] + item["valid_for_sessions"]
+                        > report_index + 1
+                    ]}
+                continue
+            if decision_state and decision_state["mode"] == "awaiting_decision":
+                decision_state = None
             try:
+                if opening_nav is None:
+                    opening_nav = money(net_cash + sum_position_values(positions, marks))
                 decision = program.decide(
                     session=session, report_index=report_index,
                     account={"cash_cny": canonical_decimal(net_cash),
-                             "post_open_net_nav_cny": canonical_decimal(net_nav),
+                             "post_open_net_nav_cny": canonical_decimal(opening_nav),
                              "close_risk_nav_cny": canonical_decimal(close_risk_nav),
                              "positions": _position_payload(positions)},
                     fills=fills[event_fill_start:], rejections=rejections[event_rejection_start:],
@@ -987,7 +1106,8 @@ def _execute_strategy(
             except ValueError as error:
                 raise StrategyCalculationError(str(error)) from error
             decision_state = decision.state
-            pending_target = decision.target.model_dump(mode="json") if decision.target else None
+            target = target_for_phase(decision.target, strategy)
+            pending_target = target.model_dump(mode="json") if target else None
             diagnostics.extend(decision.diagnostics)
             if decision.framework is not None:
                 framework_events.append({
@@ -1066,7 +1186,7 @@ def _strategy_publication_result(execution: _StrategyExecution) -> dict[str, obj
         assert isinstance(rejections, list)
         metrics = strategy_metrics(
             initial_cash=Decimal(str(execution.payload["initial_cash_cny"])),
-            daily=daily,
+            daily=[row for row in daily if "settled_at" not in row],
             turnover_events=list(execution.turnover_events),
             cumulative_cost=execution.cumulative_cost,
             rejections=rejections,
@@ -1101,7 +1221,7 @@ def _strategy_metric_state(execution: _StrategyExecution) -> dict[str, object]:
     return advance_strategy_metric_state(
         execution.prior_metric_state,
         initial_cash=Decimal(str(execution.payload["initial_cash_cny"])),
-        daily=daily[execution.prior_daily_count :],
+        daily=[row for row in daily[execution.prior_daily_count :] if "settled_at" not in row],
         turnover_events=list(execution.turnover_events),
         cumulative_cost=execution.cumulative_cost,
         rejections=rejections,
@@ -1117,7 +1237,11 @@ def _position_payload(positions: Mapping[str, Position]) -> list[dict[str, objec
             "last_adjusted_price": canonical_decimal(position.last_adjusted_price),
             "holding_cycle_started_session": position.holding_cycle_started_session,
             "holding_age": position.holding_age,
-            "last_close_adjusted_price": canonical_decimal(position.last_close_adjusted_price),
+            "last_close_adjusted_price": (
+                canonical_decimal(position.last_close_adjusted_price)
+                if position.last_close_adjusted_price is not None
+                else None
+            ),
             "remaining_acquisition_cost_cny": canonical_decimal(
                 position.remaining_acquisition_cost_cny,
             ),
@@ -1171,10 +1295,17 @@ def mark_positions(
     prices: dict[tuple[str, str], ExecutionPrice],
     states: dict[tuple[str, str], str],
     instruments: dict[str, InstrumentProfile],
+    deferred: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[dict[str, Decimal], list[dict[str, object]]]:
     marks: dict[str, Decimal] = {}
     events: list[dict[str, object]] = []
     for instrument_id in list(positions):
+        if instrument_id in deferred:
+            position = positions[instrument_id]
+            marks[instrument_id] = (
+                position.last_close_adjusted_price or position.last_adjusted_price
+            )
+            continue
         price = prices.get((session, instrument_id))
         if price is not None:
             mark = Decimal(price.adjusted_open)
@@ -1366,12 +1497,14 @@ def execute_order(
         )
     if side == "buy":
         raw_notional = money(Decimal(total_quantity) * execution_price)
-        with accounting_context():
-            added_units = Decimal(total_quantity) / (adjusted_open / raw_open)
         position = positions.get(instrument_id)
+        units_after_buy = holding_units_after_fill(
+            side, units_before, position.execution_shares if position else 0,
+            total_quantity, raw_open, adjusted_open,
+        )
         if position is None:
             positions[instrument_id] = Position(
-                total_quantity, added_units, adjusted_open, money(raw_notional + total_cost),
+                total_quantity, units_after_buy, adjusted_open, money(raw_notional + total_cost),
                 session, 0, None,
             )
         else:
@@ -1379,20 +1512,20 @@ def execute_order(
                 position.remaining_acquisition_cost_cny + raw_notional + total_cost,
             )
             position.execution_shares += total_quantity
-            position.adjusted_units = money(position.adjusted_units + added_units)
+            position.adjusted_units = units_after_buy
             position.last_adjusted_price = adjusted_open
         gross_cash = money(gross_cash - raw_notional)
         net_cash = money(net_cash - raw_notional - total_cost)
     else:
         position = positions[instrument_id]
         before_shares = position.execution_shares
+        with holding_quantity_context():
+            remaining_units = holding_units_after_fill(
+                side, position.adjusted_units, before_shares, total_quantity,
+                raw_open, adjusted_open,
+            )
+            removed_units = position.adjusted_units - remaining_units
         with accounting_context():
-            if total_quantity == before_shares:
-                removed_units = position.adjusted_units
-            else:
-                removed_units = (
-                    position.adjusted_units * Decimal(total_quantity) / Decimal(before_shares)
-                )
             settlement = removed_units * adjusted_open * execution_factor
         gross_cash = money(gross_cash + settlement)
         net_cash = money(net_cash + settlement - total_cost)
@@ -1405,7 +1538,7 @@ def execute_order(
                     * Decimal(before_shares - total_quantity) / Decimal(before_shares),
                 )
             position.execution_shares -= total_quantity
-            position.adjusted_units = money(position.adjusted_units - removed_units)
+            position.adjusted_units = remaining_units
             position.last_adjusted_price = adjusted_open
     position_after = positions.get(instrument_id)
     units_after = Decimal(0) if position_after is None else position_after.adjusted_units

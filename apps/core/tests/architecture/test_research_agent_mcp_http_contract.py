@@ -21,6 +21,7 @@ from thesistrace.research_agent.http_server import (
     _BoundedMCPRequestBody,
 )
 from thesistrace.research_agent.mcp_server import RESEARCH_AGENT_MAX_WIRE_REQUEST_BYTES
+from thesistrace.research_authoring.plans import ResearchPlans
 
 
 class _RejectingVerifier:
@@ -156,8 +157,14 @@ def test_http_mcp_discovery_and_formula_diagnosis_survive_database_unavailabilit
 
     database = Database()
     runtime = SimpleNamespace(
-        database=database, data_overview=None, research_folders=None,
-        research_authoring=None, research_runs=None, research_batches=None, daily_tracks=None,
+        database=database,
+        catalog=None,
+        research_folders=None,
+        plans=ResearchPlans(None, None, None),
+        experiments=None,
+        results=None,
+        batches=None,
+        forward_tests=None,
     )
 
     @contextmanager
@@ -168,7 +175,9 @@ def test_http_mcp_discovery_and_formula_diagnosis_survive_database_unavailabilit
 
     async def exercise() -> None:
         app = create_app(
-            settings=object(), auth_verifier=object(), public_origin="https://core.test",
+            settings=object(),
+            auth_verifier=object(),
+            public_origin="https://core.test",
             enable_research_agent_http=True,
             research_agent_http=_configuration(token_verifier=_AcceptingVerifier()),
             event_sink=lambda _event: None,
@@ -176,28 +185,52 @@ def test_http_mcp_discovery_and_formula_diagnosis_survive_database_unavailabilit
         async with app.router.lifespan_context(app):
             database.unavailable = True
             async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="https://core.test",
+                transport=httpx.ASGITransport(app=app),
+                base_url="https://core.test",
             ) as client:
                 headers = {
                     "Authorization": "Bearer valid-token",
                     "Accept": "application/json, text/event-stream",
                     "MCP-Protocol-Version": LATEST_HANDSHAKE_VERSION,
                 }
-                discovered = await client.post("/mcp", headers=headers, json={
-                    "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {},
-                })
+                discovered = await client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/list",
+                        "params": {},
+                    },
+                )
                 assert discovered.status_code == 200
-                assert "diagnose_alpha_formula" in {
+                assert "validate_plan" in {
                     item["name"] for item in discovered.json()["result"]["tools"]
                 }
-                diagnosed = await client.post("/mcp", headers=headers, json={
-                    "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                    "params": {
-                        "name": "diagnose_alpha_formula", "arguments": {"source": "close"},
+                diagnosed = await client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "validate_plan",
+                            "arguments": {
+                                "plan": {
+                                    "task": {
+                                        "kind": "factor_evaluation",
+                                        "signal": {"expression": "close"},
+                                    }
+                                },
+                                "context": {"mode": "draft"},
+                            },
+                        },
                     },
-                })
+                )
                 assert diagnosed.status_code == 200
                 assert diagnosed.json()["result"].get("isError", False) is False
+                assert diagnosed.json()["result"]["structuredContent"]["valid"] is True
 
     anyio.run(exercise)
 

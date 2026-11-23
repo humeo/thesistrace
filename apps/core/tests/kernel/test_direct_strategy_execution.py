@@ -92,8 +92,14 @@ def test_direct_uses_one_shared_account_for_condition_triggered_next_open_execut
     assert {row["requested_sessions"] for row in reads} == {1}
 
 
-def test_direct_replays_exactly_from_an_explicit_midrun_boundary():
+@pytest.mark.parametrize("decision_step", [1, 2])
+def test_direct_replays_exactly_from_an_explicit_midrun_boundary(decision_step):
     data, definition = inputs()
+    definition["strategy"].update(
+        policy={"kind": "direct_python"},
+        schedule={"at": "after_close", "every_sessions": decision_step, "anchor": "first_decision"},
+        period={"decision_to": SESSIONS[-1]},
+    )
     whole = transition_strategy(data, None, definition, origin_session=SESSIONS[0]).finalized
     prefix = transition_strategy(
         slice_research_sessions(data, SESSIONS[:2]),
@@ -109,6 +115,7 @@ def test_direct_replays_exactly_from_an_explicit_midrun_boundary():
         continuation=prefix,
     ).finalized
     assert continued == whole
+    assert whole["decision_state"]["state"]["decision"]["count"] == len(SESSIONS) // decision_step
 
 
 def test_direct_program_observes_cost_age_and_independent_close_account():

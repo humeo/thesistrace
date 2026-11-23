@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 import pytest
 from contracts import CLOSE_ADJUSTED, FIELD_BINDINGS
@@ -230,6 +230,10 @@ def test_manual_small_order_uses_minimum_commission_without_negative_cash() -> N
         Decimal("16000"),
         Decimal("5.16"),
     )
+    # B already held 24,900 units; the added 1,600 shares cost 10 each at 199.8 per unit.
+    with localcontext() as units_context:
+        units_context.prec = 68
+        b_units = Decimal(24_900) + Decimal(16_000) / Decimal("199.8")
     assert _position_ledger(canonical, matrix, holdings_count=2) == {
         SESSIONS[0]: (),
         SESSIONS[1]: (
@@ -238,11 +242,11 @@ def test_manual_small_order_uses_minimum_commission_without_negative_cash() -> N
         ),
         SESSIONS[2]: (
             (A, 25_000, Decimal("25000")),
-            (B, 26_500, Decimal("24980.08008008008008008008008")),
+            (B, 26_500, b_units),
         ),
         SESSIONS[3]: (
             (A, 25_000, Decimal("25000")),
-            (B, 26_500, Decimal("24980.08008008008008008008008")),
+            (B, 26_500, b_units),
         ),
     }
     assert all(day["net_cash"] >= 0 for day in _daily_ledger(result))

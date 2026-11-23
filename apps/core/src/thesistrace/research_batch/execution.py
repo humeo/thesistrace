@@ -44,13 +44,14 @@ from thesistrace.research_kernel.strategy_program_runtime import (
     StrategyProgramError,
     StrategyProgramFailure,
 )
-from thesistrace.research_kernel.terminal_state_schema import PendingTarget
 from thesistrace.research_run.execution import (
     ResearchExecutionCalculationFailed,
     ResearchExecutionError,
     ResearchExecutionInputInvalid,
     ResearchExecutionInsufficientWarmup,
     ResearchExecutionResourceExhausted,
+    execution_instruments,
+    kernel_input,
 )
 from thesistrace.research_run.models import ImmutableRunInput
 from thesistrace.research_run.result import (
@@ -64,6 +65,7 @@ from thesistrace.research_run.supervised_child import (
     SupervisedChildTransport,
 )
 from thesistrace.research_series import ColumnarResearchSeries
+from thesistrace.strategy_event_wire import SpoolRows
 
 ExecutionEvent = Callable[[dict[str, object]], None]
 CancellationCheck = Callable[[], bool]
@@ -198,6 +200,13 @@ class _SharedFactorResearchData:
     @property
     def execution_prices(self):
         return self._source.execution_prices
+
+    @property
+    def close_execution_prices(self):
+        return self._source.close_execution_prices
+
+    def first_trade_times(self, session, assets):
+        return self._source.first_trade_times(session, assets)
 
     @property
     def trading_states(self):
@@ -567,7 +576,6 @@ def execute_research_batch_messages(
         calendar = tuple(str(session) for session in admission.research_calendar)
         common = _validate_common_scope(
             items, generation_id, calendar,
-            independent=batch_kind == "independent_strategies",
         )
         union_bindings = _union_field_bindings(items)
         research_windows = _shared_research_windows(
@@ -604,10 +612,15 @@ def execute_research_batch_messages(
             }
             return
         if batch_kind == "independent_strategies":
-            yield from _execute_independent_strategy_messages(
-                items, generation_id=generation_id, store=store, calendar=calendar,
-                research_windows=research_windows, private_artifact_path=private_artifact_path,
-            )
+            windows_by_end = {}
+            for item in items:
+                windows_by_end.setdefault(item.immutable_input.requested_end_date, []).append(item)
+            for group in windows_by_end.values():
+                yield from _execute_independent_strategy_messages(
+                    group, generation_id=generation_id, store=store, calendar=calendar,
+                    research_windows=_shared_research_windows(group[0].immutable_input, calendar),
+                    private_artifact_path=private_artifact_path,
+                )
         else:
             yield from _execute_factor_batch_messages(
                 items,
@@ -669,15 +682,12 @@ def _validate_common_scope(
     items: Sequence[ResearchBatchExecutionItem],
     generation_id: str,
     calendar: tuple[str, ...],
-    *,
-    independent: bool = False,
 ) -> ImmutableRunInput:
     common = items[0].immutable_input
     common_identity = (
         common.requested_start_date,
-        common.requested_end_date,
+        common.research_plan.run["period"] if common.research_plan else common.requested_end_date,
         common.universe,
-        None if independent else common.neutralization,
         common.numeric_execution_contract,
         common.semantic_versions,
         common.data_admission.generation_manifest_sha256,
@@ -687,9 +697,10 @@ def _validate_common_scope(
         immutable_input = item.immutable_input
         identity = (
             immutable_input.requested_start_date,
-            immutable_input.requested_end_date,
+            immutable_input.research_plan.run["period"]
+            if immutable_input.research_plan
+            else immutable_input.requested_end_date,
             immutable_input.universe,
-            None if independent else immutable_input.neutralization,
             immutable_input.numeric_execution_contract,
             immutable_input.semantic_versions,
             immutable_input.data_admission.generation_manifest_sha256,
@@ -756,7 +767,9 @@ def _execute_factor_batch_messages(
 ) -> Iterator[dict[str, object]]:
     states = {
         item.ordinal: _FactorItemState(
-            continuation=empty_research_continuation("factor_evaluation")
+            continuation=empty_research_continuation(
+                "factor_evaluation", item.immutable_input.factor_labels.holding_sessions
+            )
         )
         for item in items
     }
@@ -778,27 +791,21 @@ def _execute_factor_batch_messages(
                 calendar=calendar,
                 research_sessions=window.research_sessions,
                 universe=common.universe,
-                neutralization=common.neutralization,
-                field_bindings=union_bindings,
-                require_industry=any(
-                    item.immutable_input.requires_industry
-                    for item in items
+                neutralization=(
+                    "industry"
+                    if any(item.immutable_input.neutralization == "industry" for item in items)
+                    else common.neutralization
                 ),
-                effective_lookback=max_lookback,
+                field_bindings=union_bindings,
+                require_industry=any(item.immutable_input.requires_industry for item in items),
+                effective_lookback=max(
+                    max_lookback, *(item.immutable_input.factor_labels.lookahead for item in items)
+                ),
                 fact_instrument_ids=frozenset(),
             )
             data_read_seconds = monotonic() - data_read_started
             total_data_read_seconds += data_read_seconds
-            labels_started = monotonic()
-            forward_labels = prepare_columnar_forward_labels(
-                research_data,
-                cancellation_check=lambda: None,
-            )
-            # Shared label preparation belongs to the first item only.
-            labels_seconds = monotonic() - labels_started
-            states[first_item.ordinal].calculation_seconds += labels_seconds
-            states[first_item.ordinal].phase_seconds["input"] += labels_seconds
-            chunk_phase_seconds["input"] += labels_seconds
+            last_labels, forward_labels = None, None
         except (MemoryError, ResearchExecutionResourceExhausted):
             raise
         except Exception as error:
@@ -813,7 +820,20 @@ def _execute_factor_batch_messages(
                 continue
             calculation_started = monotonic()
             try:
-                run_input = _factor_run_input(item.immutable_input, research_data)
+                frozen = item.immutable_input
+                rules = frozen.factor_labels
+                if rules != last_labels:
+                    forward_labels = prepare_columnar_forward_labels(
+                        research_data, rules=rules, cancellation_check=lambda: None
+                    )
+                    last_labels = rules
+                samples = SpoolRows.spool() if frozen.collect_factor_samples else None
+                run_input = kernel_input(
+                    frozen,
+                    research_data,
+                    research_start_session=frozen.data_admission.first_research_session.isoformat(),
+                    research_end_session=frozen.data_admission.last_research_session.isoformat(),
+                )
                 if state.binding is None:
                     state.binding = AlphaFactorExecutionBinding.from_run_input(
                         run_input,
@@ -828,6 +848,7 @@ def _execute_factor_batch_messages(
                 chunk_phase_seconds["input"] += input_seconds
                 calculation = execute_research_chunk(
                     run_input=run_input,
+                    collect_samples=samples.extend if samples is not None else None,
                     binding=state.binding,
                     research_data=research_data,
                     forward_labels=forward_labels,
@@ -859,6 +880,8 @@ def _execute_factor_batch_messages(
                     "chunk_ordinal": window.ordinal,
                     "child_peak_rss_bytes": _current_process_peak_rss_bytes(),
                     "factor_daily_observations": list(calculation.factor_daily_observations),
+                    "strategy_events": {},
+                    **({"factor_samples": samples} if samples is not None else {}),
                     "child_processing_seconds": state.processing_seconds,
                     "task_role": "factor",
                     "phase": "research",
@@ -1021,7 +1044,7 @@ def _execute_independent_strategy_messages(
                     for item in active
                 ),
                 fact_instrument_ids=frozenset().union(*(
-                    _continuation_instrument_ids(states[item.ordinal].continuation)
+                    execution_instruments(item.immutable_input, states[item.ordinal].continuation)
                     for item in active
                 )),
                 on_dependency_failure=report_dependency_failure,
@@ -1135,31 +1158,30 @@ def _execute_independent_window_messages(
                     outcome.holding_observations_snapshot(),
                 )
                 final_values = outcome.final_values_snapshot()
-                partition_path = _strategy_partition_path(
-                    private_artifact_path, item_ordinal=item.ordinal,
-                    chunk_ordinal=window.ordinal,
+                descriptor = _strategy_observation_partition(
+                    private_artifact_path, item.ordinal, window.ordinal, observations
                 )
-                _write_strategy_partition(partition_path, observations)
-                descriptor = {
-                    "chunk_ordinal": window.ordinal, "path": str(partition_path),
-                    "row_count": len(observations), "first_session": observations[0]["session"],
-                    "last_session": observations[-1]["session"],
-                }
                 owned_seconds += monotonic() - started
                 state.calculation_seconds += owned_seconds
                 state.processing_seconds += owned_seconds
                 del outcome, run_input, observations
                 completed = int(alpha_states[identity]["completed_research_session_count"])
                 yield {
-                    "status": "item_strategy_chunk_succeeded", "item_ordinal": item.ordinal,
-                    "item_key": item.item_key, "run_id": item.run_id,
+                    "status": "item_strategy_chunk_succeeded",
+                    "item_ordinal": item.ordinal,
+                    "item_key": item.item_key,
+                    "run_id": item.run_id,
                     "child_peak_rss_bytes": _current_process_peak_rss_bytes(),
-                    "task_role": "strategy", "phase": "strategy",
+                    "task_role": "strategy",
+                    "phase": "strategy",
                     "child_processing_seconds": state.processing_seconds,
                     "completed_research_sessions": completed,
                     "total_research_sessions": frozen.execution_plan.research_session_count,
-                    "strategy_partition": descriptor, "strategy_events": events,
-                    "holding_sessions": holding_sessions, "holding_observations": holdings,
+                    "chunk_ordinal": window.ordinal,
+                    "strategy_partition": descriptor,
+                    "strategy_events": events,
+                    "holding_sessions": holding_sessions,
+                    "holding_observations": holdings,
                 }
                 del events, holdings, holding_sessions
                 if window.final:
@@ -1419,6 +1441,15 @@ def _execute_strategy_sweep_messages(
 
     assert binding is not None and final_alpha_continuation is not None
     for item in items:
+        # An intraday cutoff can end one account before its peers. A shared score
+        # artifact binds its exact session interval, including its last session.
+        if item.immutable_input.requested_end_date != shared_input.requested_end_date:
+            yield from _execute_independent_strategy_messages(
+                (item,), generation_id=generation_id, store=store, calendar=calendar,
+                research_windows=_shared_research_windows(item.immutable_input, calendar),
+                private_artifact_path=private_artifact_path,
+            )
+            continue
         yield _task_started_message(item, task_role="strategy", phase="strategy")
         yield from _execute_strategy_item_messages(
             item,
@@ -1441,17 +1472,12 @@ def _validate_strategy_shared_contract(
     """Reject any persisted mutation outside the admitted Strategy tuple."""
 
     def shared_contract(value: ImmutableRunInput) -> dict[str, object]:
-        contract = value.canonical_value()
-        # Costs and Exposure belong to each Strategy. The shared artifact binds
-        # Signal identity, not execution costs, dependencies, warmup or budget.
-        for name in (
-            "strategy", "costs", "field_bindings", "expression_admission", "execution_plan",
-        ):
-            contract.pop(name)
-        data = contract["data_admission"]
-        for name in ("coverage_start", "calculation_session_count"):
-            data.pop(name)
-        return contract
+        return {
+            "alpha": value.alpha_expression,
+            "universe": value.universe,
+            "neutralization": value.neutralization,
+            "generation": value.data_admission.generation_manifest_sha256,
+        }
 
     shared = shared_contract(items[0].immutable_input)
     for item in items[1:]:
@@ -1497,7 +1523,7 @@ def _execute_strategy_item_messages(
                 data_read_started = monotonic()
                 # Shared scores are frozen; each account owns its Exposure and Weighting data.
                 strategy = item.immutable_input.strategy
-                if item.immutable_input.programs:
+                if item.immutable_input.programs or strategy["kind"] == "policy":
                     strategy_fields = item.immutable_input.field_bindings
                     strategy_lookback = item.immutable_input.expression_admission.effective_lookback
                 else:
@@ -1521,7 +1547,9 @@ def _execute_strategy_item_messages(
                     field_bindings=strategy_fields,
                     effective_lookback=strategy_lookback,
                     require_industry=item.immutable_input.requires_industry,
-                    fact_instrument_ids=_continuation_instrument_ids(strategy_continuation),
+                    fact_instrument_ids=execution_instruments(
+                        item.immutable_input, strategy_continuation
+                    ),
                 )
                 data_read_seconds += monotonic() - data_read_started
                 alpha_factor_outcome = AlphaFactorChunkOutcome.from_compact_for_reuse(
@@ -1560,19 +1588,9 @@ def _execute_strategy_item_messages(
                 final_values = outcome.final_values_snapshot()
                 strategy_seconds += outcome.phase_seconds["strategy"]
                 finalize_seconds += outcome.phase_seconds["finalize"]
-                partition_path = _strategy_partition_path(
-                    private_artifact_path,
-                    item_ordinal=item.ordinal,
-                    chunk_ordinal=window.ordinal,
+                partition = _strategy_observation_partition(
+                    private_artifact_path, item.ordinal, window.ordinal, observations
                 )
-                _write_strategy_partition(partition_path, observations)
-                partition = {
-                    "chunk_ordinal": window.ordinal,
-                    "path": str(partition_path),
-                    "row_count": len(observations),
-                    "first_session": observations[0]["session"],
-                    "last_session": observations[-1]["session"],
-                }
                 completed_research_sessions = stored.completed_research_sessions
                 del (
                     observations,
@@ -1597,7 +1615,7 @@ def _execute_strategy_item_messages(
                     "total_research_sessions": (
                         item.immutable_input.execution_plan.research_session_count
                     ),
-                    "strategy_partition": partition,
+                    "chunk_ordinal": window.ordinal, "strategy_partition": partition,
                     "strategy_events": strategy_events,
                     "holding_sessions": holding_sessions,
                     "holding_observations": holding_observations,
@@ -1696,26 +1714,6 @@ def _read_shared_window(
     )
 
 
-def _factor_run_input(
-    immutable_input: ImmutableRunInput,
-    research_data: _SharedFactorResearchData,
-) -> RunInput:
-    if immutable_input.research_kind != "factor_evaluation":
-        raise ResearchExecutionInputInvalid("Factor Batch item input is invalid")
-    return RunInput(
-        research_data=research_data,
-        alpha_expression=immutable_input.alpha_expression,
-        field_bindings=immutable_input.field_bindings,
-        effective_lookback=immutable_input.expression_admission.effective_lookback,
-        universe=immutable_input.universe,
-        neutralization=immutable_input.neutralization,
-        research_kind="factor_evaluation",
-        strategy=None,
-        research_start_session=(immutable_input.data_admission.first_research_session.isoformat()),
-        research_end_session=(immutable_input.data_admission.last_research_session.isoformat()),
-    )
-
-
 def _require_artifact_window(
     stored: PrivateAlphaFactorChunk,
     window: _ResearchWindow,
@@ -1730,15 +1728,22 @@ def _require_artifact_window(
         )
 
 
-def _strategy_partition_path(
-    private_artifact_path: Path,
-    *,
-    item_ordinal: int,
-    chunk_ordinal: int,
-) -> Path:
-    return private_artifact_path.with_name(
+def _strategy_observation_partition(
+    private_artifact_path, item_ordinal, chunk_ordinal, observations
+):
+    if not observations:
+        return None
+    path = private_artifact_path.with_name(
         f"{private_artifact_path.name}.strategy-{item_ordinal:03d}-{chunk_ordinal:06d}.parquet"
     )
+    _write_strategy_partition(path, observations)
+    return {
+        "chunk_ordinal": chunk_ordinal,
+        "path": str(path),
+        "row_count": len(observations),
+        "first_session": observations[0]["session"],
+        "last_session": observations[-1]["session"],
+    }
 
 
 def _write_strategy_partition(
@@ -1760,24 +1765,6 @@ def _write_strategy_partition(
     except Exception:
         partial.unlink(missing_ok=True)
         raise
-
-
-def _continuation_instrument_ids(
-    continuation: Mapping[str, object],
-) -> frozenset[str]:
-    strategy = continuation.get("strategy_state")
-    if not isinstance(strategy, Mapping):
-        return frozenset()
-    positions = strategy.get("positions")
-    if not isinstance(positions, list):
-        raise ResearchExecutionInputInvalid("Research Strategy continuation is invalid")
-    pending = strategy["pending_target"]
-    pending_ids = (
-        PendingTarget.model_validate(pending).instrument_ids if pending is not None else []
-    )
-    return frozenset([
-        *(str(position["instrument_id"]) for position in positions), *pending_ids,
-    ])
 
 
 def _empty_phase_seconds() -> dict[str, float]:
@@ -1825,19 +1812,9 @@ def _strategy_run_input(
     research_start: str,
     research_end: str,
 ) -> RunInput:
-    strategy = immutable_input.strategy
-    costs = immutable_input.costs
-    if immutable_input.research_kind != "strategy_backtest" or strategy is None or costs is None:
-        raise ResearchExecutionInputInvalid("Strategy Sweep item input is incomplete")
-    return RunInput(
-        research_data=research_data,
-        alpha_expression=immutable_input.alpha_expression,
-        field_bindings=immutable_input.field_bindings,
-        effective_lookback=immutable_input.expression_admission.effective_lookback,
-        universe=immutable_input.universe,
-        neutralization=immutable_input.neutralization,
-        research_kind="strategy_backtest",
-        strategy=immutable_input.kernel_strategy(),
+    return kernel_input(
+        immutable_input,
+        research_data,
         research_start_session=research_start,
         research_end_session=research_end,
     )

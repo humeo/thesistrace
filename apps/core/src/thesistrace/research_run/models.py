@@ -67,6 +67,14 @@ from thesistrace.research_definition import (
     NaturalDate as NaturalDate,
 )
 from thesistrace.research_definition import (
+    PolicyStrategySpec,
+    SimulationCosts,
+    StartingEquity,
+    authorable_research_input,
+    kernel_strategy_from_frozen,
+    spec_discriminator,
+)
+from thesistrace.research_definition import (
     ResearchHypothesis as ResearchHypothesis,
 )
 from thesistrace.research_definition import (
@@ -85,19 +93,18 @@ from thesistrace.research_definition import (
     SelectionInterval as SelectionInterval,
 )
 from thesistrace.research_definition import (
-    SimulationCosts,
-    authorable_research_input,
-    kernel_strategy_from_frozen,
-    spec_discriminator,
-)
-from thesistrace.research_definition import (
     StrategyBacktestSpec as StrategyBacktestSpec,
 )
+from thesistrace.research_errors import ResourceId as ResearchResourceId
 from thesistrace.research_kernel.common_inputs import requires_common_industry
 from thesistrace.research_kernel.common_observations import CommonInputObservation
 from thesistrace.research_kernel.direct_strategy import PythonProgram
 from thesistrace.research_kernel.exposure import validate_exposure
-from thesistrace.research_kernel.factor_evidence import FactorDailyObservation
+from thesistrace.research_kernel.factor_evidence import (
+    DEFAULT_FACTOR_LABELS,
+    FactorDailyObservation,
+    FactorLabels,
+)
 from thesistrace.research_kernel.framework_strategy import FrameworkModules
 from thesistrace.research_kernel.portfolio_weighting import PortfolioWeighting, VolatilityWindow
 from thesistrace.research_kernel.terminal_state_schema import DecisionState, PendingTarget
@@ -264,6 +271,10 @@ class StrategyBacktestAdmissionCommand(StrategyBacktestSpec, _ResearchRunSubmiss
 
 
 class DirectStrategyAdmissionCommand(DirectStrategyBacktestSpec, _ResearchRunSubmission):
+    pass
+
+
+class PolicyStrategyAdmissionCommand(PolicyStrategySpec, _ResearchRunSubmission):
     pass
 
 
@@ -462,11 +473,41 @@ class ResearchExecutionPlan(BaseModel):
     chunks: tuple[ResearchExecutionChunk, ...]
 
 
+class FrozenResearchPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    plan_ref: ResearchResourceId
+    definition: dict
+    run: dict
+    resolved_signals: dict[str, dict]
+    compile_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    derived_from: dict | None
+    evidence_policy: dict
+
+    resolved_rules: dict[str, dict] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    source_grants: list[list[str]] = Field(default_factory=list)
+    program_terms: dict | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @property
+    def factor_labels(self) -> FactorLabels:
+        task = self.definition["task"]
+        if task["kind"] != "factor_evaluation":
+            return DEFAULT_FACTOR_LABELS
+        label = task["label"]
+        return FactorLabels(holding_sessions=label["holding_sessions"],
+                            entry_offset_sessions=label["entry_offset_sessions"])
+
+    @property
+    def signals(self) -> dict[str, str]:
+        return {name: signal["signal_ref"] for name, signal in self.resolved_signals.items()}
+
+
 class ImmutableRunInput(BaseModel):
     """Private, complete value input owned by one ResearchRun."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    research_plan: FrozenResearchPlan | None = Field(default=None, exclude_if=lambda v: v is None)
     rerun_origin: CurrentDataRerunOrigin | None = None
     formula_source: str | None
     alpha_expression: dict[str, object] | None
@@ -486,6 +527,15 @@ class ImmutableRunInput(BaseModel):
     data_admission: DataAdmissionFacts
     execution_plan: ResearchExecutionPlan
 
+    @property
+    def collect_factor_samples(self) -> bool:
+        return (self.research_kind == "factor_evaluation" and self.research_plan is not None
+                and self.research_plan.run["evidence_level"] == "detailed")
+
+    @property
+    def factor_labels(self) -> FactorLabels:
+        return self.research_plan.factor_labels if self.research_plan else DEFAULT_FACTOR_LABELS
+
     @model_validator(mode="after")
     def validate_research_kind_contract(self) -> ImmutableRunInput:
         if self.rerun_origin is not None and self.research_kind != "strategy_backtest":
@@ -501,6 +551,15 @@ class ImmutableRunInput(BaseModel):
             raise ValueError("Strategy Backtest immutable input requires Strategy values")
         if self.costs is not None:
             SimulationCosts.model_validate(self.costs)
+        if self.strategy and self.strategy.get("kind") == "policy":
+            if self.research_plan is None or self.strategy["config"]["policy"] != (
+                self.research_plan.definition["task"]["strategy"]["policy"]
+            ):
+                raise ValueError("Built-in policy must match its frozen plan")
+            TypeAdapter(InitialCash).validate_python(
+                self.strategy["initial_cash_cny"], context=self.account_validation_context
+            )
+            return self
         if self.is_direct:
             if any(
                 value is not None
@@ -529,7 +588,9 @@ class ImmutableRunInput(BaseModel):
                 or self.expression_admission.effective_lookback != 0
             ):
                 raise ValueError("Frozen Python data or execution environment is invalid")
-            TypeAdapter(InitialCash).validate_python(self.strategy["initial_cash_cny"])
+            TypeAdapter(InitialCash).validate_python(
+                self.strategy["initial_cash_cny"], context=self.account_validation_context
+            )
             return self
         if self.strategy is not None and self.strategy.get("kind") != "framework":
             raise ValueError("Frozen Strategy must identify the supported Framework modules")
@@ -560,7 +621,9 @@ class ImmutableRunInput(BaseModel):
                 expected.add("environment")
             if set(self.strategy) != expected:
                 raise ValueError("Frozen Strategy input does not match the current contract")
-            TypeAdapter(InitialCash).validate_python(self.strategy["initial_cash_cny"])
+            TypeAdapter(InitialCash).validate_python(
+                self.strategy["initial_cash_cny"], context=self.account_validation_context
+            )
             if programs and not isinstance(self.strategy["environment"], dict):
                 raise ValueError("Framework programs require a frozen execution environment")
             if self.has_builtin_portfolio:
@@ -611,7 +674,7 @@ class ImmutableRunInput(BaseModel):
     def programs(self) -> dict[str, PythonProgram]:
         if self.is_direct:
             return {"program": PythonProgram.model_validate(self.strategy["program"])}
-        if self.strategy is None:
+        if self.strategy is None or self.strategy["kind"] == "policy":
             return {}
         return {
             f"modules.{stage}.program": program
@@ -630,8 +693,19 @@ class ImmutableRunInput(BaseModel):
             (self.strategy["exposure_expression"],) if self.has_builtin_portfolio else ()
         )
 
+    @property
+    def execution_terms(self):
+        if self.research_plan and self.research_plan.program_terms:
+            return self.research_plan.program_terms
+        return self.strategy.get("config", {}) if self.strategy else {}
+
     def kernel_strategy(self):
         return kernel_strategy_from_frozen(self.strategy, self.costs)
+
+    @property
+    def account_validation_context(self):
+        account = self.research_plan.run.get("initial_state", {}) if self.research_plan else {}
+        return {"settled_assets": account.get("kind") == "snapshot"}
 
     def authorable_value(self) -> dict[str, object]:
         return authorable_research_input(self.model_dump())
@@ -697,6 +771,7 @@ class FactorEvaluationResearchRunKeyMetrics(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     research_kind: Literal["factor_evaluation"]
+    rank_ic_by_horizon: dict[str, StrictFloat | StrictInt | None] = Field(default_factory=dict)
     one_session_rank_ic: StrictFloat | StrictInt | None
     five_session_rank_ic: StrictFloat | StrictInt | None
     twenty_session_rank_ic: StrictFloat | StrictInt | None
@@ -750,13 +825,13 @@ class ResearchRunSummary(BaseModel):
         return self
 
 
-class ResearchRunCancelOutcome(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+class CancelExperimentReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    outcome: Literal["accepted"] = "accepted"
-    run: ResearchRunSummary
+    request_id: ResearchResourceId
+    experiment_id: ResearchResourceId
+    state: ResearchRunStatus
     replayed: bool
-    retry_after_seconds: Annotated[int, Field(strict=True, ge=1, le=60)] | None
 
 
 class ResearchRunAdmissionAccepted(BaseModel):
@@ -795,11 +870,12 @@ class ResearchRunAuthorableInput(BaseModel):
         exclude_if=lambda value: value is None,
     )
     research_kind: ResearchKind
-    strategy_mode: Literal["framework", "direct"] | None = Field(
+    config: dict | None = Field(default=None, exclude_if=lambda v: v is None)
+    strategy_mode: Literal["framework", "direct", "policy"] | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
     )
-    initial_cash_cny: InitialCash | None = Field(
+    initial_cash_cny: StartingEquity | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
     )
@@ -829,14 +905,16 @@ class ResearchRunAuthorableInput(BaseModel):
     def validate_research_kind_contract(self) -> ResearchRunAuthorableInput:
         if self.research_kind == "strategy_backtest" and self.costs is None:
             raise ValueError("Strategy authorable input requires frozen Simulation Costs")
-        TypeAdapter(ResearchSpec).validate_python(self.model_dump(exclude_none=True))
+        TypeAdapter(ResearchSpec | PolicyStrategySpec).validate_python(
+            self.model_dump(exclude_none=True), context={"settled_assets": True}
+        )
         return self
 
 
 class ResearchRunCancelCommand(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    request_id: RequestId
+    request_id: ResearchResourceId
 
 
 class StartTrackingCommand(BaseModel):
@@ -953,7 +1031,7 @@ class TerminalStrategyPosition(BaseModel):
     execution_shares: int
     adjusted_units: str
     last_adjusted_price: str
-    last_close_adjusted_price: str
+    last_close_adjusted_price: str | None
     remaining_acquisition_cost_cny: str
     holding_cycle_started_session: str
     holding_age: int

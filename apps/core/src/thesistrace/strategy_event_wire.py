@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from bisect import bisect_right
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from tempfile import SpooledTemporaryFile
+from itertools import batched
+from tempfile import SpooledTemporaryFile, TemporaryFile
 from weakref import finalize
 
 from thesistrace.research_kernel.strategy_event_limits import (
@@ -29,7 +30,8 @@ _EVENT_SECTIONS = frozenset(
     }
 )
 
-_FRAME_SECTIONS = _EVENT_SECTIONS | {"holding_observations"}
+_ROW_SECTIONS = {"holding_observations", "factor_daily_observations", "factor_samples"}
+_FRAME_SECTIONS = _EVENT_SECTIONS | _ROW_SECTIONS | {"continuation_json"}
 
 
 class EventByteBudgetExceeded(ValueError):
@@ -45,11 +47,19 @@ def _replace_events(message: Mapping, key: str, value: object) -> dict:
     container = {
         name: item
         for name, item in _container(message).items()
-        if name not in {"strategy_events", "strategy_event_counts", "holding_observations"}
+        if name not in {"strategy_events", "strategy_event_counts", *_ROW_SECTIONS}
+        and not (name == "continuation" and "continuation_json" in value)
     }
-    if key == "strategy_events" and "holding_observations" in value:
+    if key == "strategy_events":
         value = dict(value)
-        container["holding_observations"] = value.pop("holding_observations")
+        if "continuation_json" in value:
+            with TemporaryFile(mode="w+t", encoding="utf-8") as stream:
+                for row in value.pop("continuation_json"):
+                    stream.write(row["fragment"])
+                stream.seek(0)
+                container["continuation"] = json.load(stream)
+        for section in _ROW_SECTIONS.intersection(value):
+            container[section] = value.pop(section)
     container[key] = value
     return (
         {**message, "chunk": container} if isinstance(message.get("chunk"), Mapping) else container
@@ -74,6 +84,16 @@ def _row_bytes(rows: list, section: str) -> int:
     return total
 
 
+def _continuation_fragments(value):
+    with SpooledTemporaryFile(
+        max_size=MAX_EVENT_FRAME_BYTES, mode="w+t", encoding="utf-8",
+    ) as stream:
+        json.dump(value, stream, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+        stream.seek(0)
+        while fragment := stream.read(4096):
+            yield {"fragment": fragment}
+
+
 def strategy_event_messages(message: Mapping) -> Iterator[dict]:
     """Send small row frames followed by the original acknowledgment boundary."""
     container = _container(message)
@@ -84,13 +104,15 @@ def strategy_event_messages(message: Mapping) -> Iterator[dict]:
     if not isinstance(events, dict) or not set(events) <= _EVENT_SECTIONS:
         raise ValueError("Strategy event sections are invalid")
     events = dict(events)
-    if "holding_observations" in container:
-        events["holding_observations"] = container["holding_observations"]
+    for section in sorted(_ROW_SECTIONS.intersection(container)):
+        events[section] = container[section]
+    if "continuation" in container:
+        # A long label window may retain more than one wire message of pending scores.
+        events["continuation_json"] = _continuation_fragments(container["continuation"])
     counts = {}
     for section, rows in events.items():
-        if not isinstance(rows, list):
+        if section != "continuation_json" and not isinstance(rows, (list, SpoolRows)):
             raise ValueError("Strategy event rows are invalid")
-        counts[section] = len(rows)
         selected, start, frame_bytes = [], 0, 0
         for row in rows:
             size = _row_bytes([row], section)
@@ -105,6 +127,7 @@ def strategy_event_messages(message: Mapping) -> Iterator[dict]:
                 selected, frame_bytes = [], 0
             selected.append(row)
             frame_bytes += size
+        counts[section] = start + len(selected)
         if selected:
             yield {
                 "status": "strategy_event_frame", "section": section,
@@ -121,7 +144,7 @@ class _EventStorage:
         finalize(self, self.file.close)
 
 
-class _EventRows(Sequence[dict]):
+class SpoolRows(Sequence[dict]):
     """Read only the frames needed by a consumer's bounded partition."""
 
     def __init__(self, storage: _EventStorage) -> None:
@@ -129,6 +152,14 @@ class _EventRows(Sequence[dict]):
         self._frames: list[tuple[int, int]] = []
         self._starts: list[int] = []
         self._count = 0
+
+    @classmethod
+    def spool(cls):
+        return cls(_EventStorage())
+
+    def extend(self, rows) -> None:
+        for frame in batched(rows, EVENT_FRAME_ROWS):
+            self.append_frame(list(frame))
 
     def append_frame(self, rows: list[dict]) -> None:
         encoded = json.dumps(rows, separators=(",", ":")).encode()
@@ -183,7 +214,7 @@ class EventMessageAssembler:
             raise ValueError("Strategy event budget must be a positive integer")
         self._max_event_bytes = max_event_bytes
         self._storage: _EventStorage | None = None
-        self._rows: dict[str, _EventRows] = {}
+        self._rows: dict[str, SpoolRows] = {}
         self._bytes = 0
 
     def accept(self, message: dict) -> dict | None:
@@ -198,7 +229,7 @@ class EventMessageAssembler:
             if self._storage is None:
                 self._storage = _EventStorage()
             if section not in self._rows:
-                self._rows[section] = _EventRows(self._storage)
+                self._rows[section] = SpoolRows(self._storage)
             existing = self._rows[section]
             if type(offset) is not int or offset != len(existing):
                 raise ValueError("Strategy event frame order is invalid")

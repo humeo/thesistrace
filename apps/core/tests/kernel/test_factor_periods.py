@@ -24,6 +24,7 @@ def _day(session, exit_session, *, count, reverse=False):
         "sample_count": count,
         "alpha_exclusions": {},
         "label_exclusions": {},
+        "unscored_label_exclusions": {},
     }
 
 

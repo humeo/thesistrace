@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from time import perf_counter_ns
+from time import perf_counter_ns, time
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -94,13 +94,15 @@ class ResearchAgentHTTPTransport:
     metadata_routes: tuple[BaseRoute, ...]
 
 
-class _ResearcherBoundTokenVerifier:
+class ResearcherBoundTokenVerifier:
     def __init__(self, delegate: TokenVerifier) -> None:
         self._delegate = delegate
 
     async def verify_token(self, token: str) -> AccessToken | None:
         access_token = await self._delegate.verify_token(token)
-        if access_token is None:
+        if access_token is None or (
+            access_token.expires_at and access_token.expires_at < int(time())
+        ):
             return None
         try:
             _token_researcher_id(access_token)
@@ -136,25 +138,12 @@ def create_research_agent_http_transport(
             raise RuntimeError("authenticated Research Agent subject is unavailable")
         return token.subject
 
-    def authenticated_researcher_id(_context: object) -> UUID:
-        token = get_access_token()
-        if token is None:
-            raise RuntimeError("authenticated Research Agent token is unavailable")
-        return _token_researcher_id(token)
-
     def registry_factory(context: object) -> ResearchAgentCapabilityRegistry:
         token = get_access_token()
         if token is None:
             raise RuntimeError("authenticated Research Agent token is unavailable")
-        granted_scopes = frozenset(
-            scope for scope in configuration.supported_scopes if scope.value in token.scopes
-        )
         return ResearchAgentCapabilityRegistry(
-            authority=ResearchAgentAuthority(
-                subject=authenticated_subject(context),
-                researcher_id=authenticated_researcher_id(context),
-                scopes=granted_scopes,
-            ),
+            authority=delegated_actor(token, configuration.supported_scopes),
             modules=modules(),
             allowed_tools=configuration.deployment_tool_allowlist,
         )
@@ -188,7 +177,7 @@ def create_research_agent_http_transport(
     protected_app = AuthContextMiddleware(protected_app)
     protected_app = AuthenticationMiddleware(
         protected_app,
-        backend=BearerAuthBackend(_ResearcherBoundTokenVerifier(configuration.token_verifier)),
+        backend=BearerAuthBackend(ResearcherBoundTokenVerifier(configuration.token_verifier)),
     )
     metadata_routes: Sequence[BaseRoute] = create_protected_resource_routes(
         resource_url=configuration.resource_server_url,
@@ -214,6 +203,14 @@ def _http_url(value: Any, *, field: str) -> AnyHttpUrl:
         return TypeAdapter(AnyHttpUrl).validate_python(value)
     except ValueError as error:
         raise ValueError(f"Research Agent HTTP {field} must be an HTTP URL") from error
+
+
+def delegated_actor(token, supported_scopes):
+    return ResearchAgentAuthority(
+        subject=token.subject,
+        researcher_id=_token_researcher_id(token),
+        scopes=frozenset(scope for scope in supported_scopes if scope.value in token.scopes),
+    )
 
 
 def _token_researcher_id(token: AccessToken) -> UUID:

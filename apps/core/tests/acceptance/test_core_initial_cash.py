@@ -177,7 +177,7 @@ async def _mcp_cash_contract(settings, tmp_path, track_id, command):
                 "initial_cash_cny": "100000.001",
             },
         )
-        assert invalid.is_error and invalid.structured_content["code"] == "INVALID_INPUT"
+        assert invalid.is_error and invalid.structured_content["error"]["code"] == "INVALID_INPUT"
         accepted = await client.call_tool(
             "submit_research_run",
             {

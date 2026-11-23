@@ -24,9 +24,12 @@ export function scriptedPrivacyDecision(options: LanguageModelV3CallOptions): Sc
   if (decision === null) throw new Error("SCRIPTED_PRIVACY_FIXTURE_INVALID");
   if (decision.kind === "text") return { kind: "text", text: PRIVACY_CANARIES.assistant! };
   const input = { ...decision.input };
-  if (decision.name === "diagnose_alpha_formula") input.source = PRIVACY_CANARIES.formula;
-  if (decision.name === "submit_research_run") {
-    input.formula = PRIVACY_CANARIES.formula;
+  if (decision.name === "validate_plan" || decision.name === "run_experiment") {
+    const plan = structuredClone(input.plan) as {task: {signal: {expression: string}}};
+    plan.task.signal.expression = PRIVACY_CANARIES.formula!;
+    input.plan = plan;
+  }
+  if (decision.name === "run_experiment") {
     input.hypothesis = PRIVACY_CANARIES.hypothesis;
     input.name = PRIVACY_CANARIES.mcp_argument;
   }

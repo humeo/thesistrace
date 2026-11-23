@@ -27,8 +27,6 @@ _ARROW_SOURCE_AND_COORDINATE_BYTES = 256
 _DECIMAL_OPEN_OBJECT_BYTES = 128
 _UNIVERSE_MEMBER_BYTES = 32
 _ADJUSTED_OPEN_COLUMNS = 1
-_FORWARD_LABEL_COLUMNS = 3
-_FORWARD_LABEL_STATE_BYTES = 3
 _UNIVERSE_MASK_BYTES = 1
 _BATCH_PROCESS_RUNTIME_MARGIN_BYTES = 96 * 1024**2
 # Shared outcomes are retained as canonical bytes, not nested Python matrices.
@@ -80,9 +78,7 @@ def validate_research_batch_capacity(
         or value.data_admission.generation_manifest_sha256
         != first.data_admission.generation_manifest_sha256
         or value.requested_start_date != first.requested_start_date
-        or value.requested_end_date != first.requested_end_date
         or value.universe != first.universe
-        or (batch_kind != "independent_strategies" and value.neutralization != first.neutralization)
         for value in inputs[1:]
     ):
         raise ValueError("Research Batch child scope is inconsistent")
@@ -90,15 +86,17 @@ def validate_research_batch_capacity(
     maximum_chunk_session_count = min(value.execution_plan.chunk_session_count for value in inputs)
     if not research_calendar or research_calendar != tuple(sorted(set(research_calendar))):
         raise ValueError("Research Batch calendar is invalid")
+    last_session = max(value.requested_end_date for value in inputs)
     research_sessions = tuple(
         session
         for session in research_calendar
-        if first.requested_start_date <= session <= first.requested_end_date
+        if first.requested_start_date <= session <= last_session
     )
     if not research_sessions:
         raise ValueError("Research Batch plan has no Research Sessions")
     context_session_count = max(
         _MAX_PENDING_ALPHA_SESSIONS,
+        max(value.factor_labels.lookahead for value in inputs),
         max(value.expression_admission.effective_lookback for value in inputs),
         2,
     )
@@ -143,10 +141,13 @@ def validate_research_batch_capacity(
     maximum_daily_universe_cardinality = max(
         value.data_admission.universe_instrument_count for value in inputs
     )
-    pending_alpha_session_count = min(_MAX_PENDING_ALPHA_SESSIONS, len(research_sessions))
+    pending_alpha_session_count = min(
+        max(v.factor_labels.lookahead for v in inputs), len(research_sessions)
+    )
     strategy_holdings = (
         [] if batch_kind == "factor_evaluation" else [
             value.data_admission.universe_instrument_count if value.programs
+            else value.strategy["config"]["policy"].get("k",1) if value.strategy["kind"]=="policy"
             else int(value.strategy["holdings_count"]) for value in inputs if value.strategy
         ]
     )
@@ -154,6 +155,7 @@ def validate_research_batch_capacity(
         sum(strategy_holdings) if batch_kind == "independent_strategies"
         else max(strategy_holdings, default=0)
     )
+    label_columns = max(len(v.factor_labels.holding_sessions) for v in inputs)
     for session_count, windows in candidate_windows.items():
         maximum_slice_union = max(count_by_window[window] for window in windows)
         maximum_execution_cardinality = maximum_slice_union + strategy_held_instrument_count
@@ -170,10 +172,18 @@ def validate_research_batch_capacity(
                 maximum_universe_cardinality=maximum_execution_cardinality,
                 effective_lookback=value.expression_admission.effective_lookback,
                 execution_memory_bytes=execution_memory_bytes,
-                decision_mode=("factor_evaluation" if batch_kind == "factor_evaluation"
-                               else value.strategy["kind"]),
-                python_program_count=(0 if batch_kind == "factor_evaluation"
-                                      else len(value.programs)),
+                decision_mode=(
+                    "factor_evaluation"
+                    if batch_kind == "factor_evaluation"
+                    else "framework"
+                    if value.strategy["kind"] == "policy"
+                    else value.strategy["kind"]
+                ),
+                factor_labels=value.factor_labels,
+                available_sessions=len(research_sessions),
+                python_program_count=(
+                    0 if batch_kind == "factor_evaluation" else len(value.programs)
+                ),
             )
             for value in inputs
         )
@@ -194,8 +204,8 @@ def validate_research_batch_capacity(
             _ARROW_SOURCE_AND_COORDINATE_BYTES
             + _DECIMAL_OPEN_OBJECT_BYTES
             + _UNIVERSE_MEMBER_BYTES
-            + _BINARY64_BYTES * (len(field_ids) + _ADJUSTED_OPEN_COLUMNS + _FORWARD_LABEL_COLUMNS)
-            + _FORWARD_LABEL_STATE_BYTES
+            + _BINARY64_BYTES * (len(field_ids) + _ADJUSTED_OPEN_COLUMNS + label_columns)
+            + label_columns
             + _UNIVERSE_MASK_BYTES
         )
         continuation_bytes = (

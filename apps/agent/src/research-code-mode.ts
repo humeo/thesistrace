@@ -7,7 +7,12 @@ import { AgentRunFailure } from "./run-failure.js";
 import { DURABLE_TOOL_FAILURE, DURABLE_TOOL_OUTCOME_FIELD } from "./tool-outcome.js";
 import { CODE_MODE_READ_TOOLS, CODE_MODE_TOOL_NAME, type CodeModeActivity } from "./code-mode-activity.js";
 
-const DIRECT_COMMANDS = new Set(["submit_research_run", "submit_research_batch", "start_daily_track", "refresh_daily_track", "retry_daily_track"]);
+import { confirmReadReference, dispatchedReadReference, HOST_READ_REFERENCES, type ResearchReadReference } from "./code-mode-read-through.js";
+
+const DIRECT_COMMANDS = new Set([
+  "run_experiment", "cancel_experiment", "submit_research_batch", "cancel_research_batch",
+  "start_forward_test", "refresh_forward_test", "stop_forward_test",
+]);
 const READ_TOOLS = new Set<string>(CODE_MODE_READ_TOOLS);
 const MAX_PROGRAM_ERROR_CHARS = 1_024;
 const LIMITS = Object.freeze({ sourceBytes: 64 * 1024, wallMs: 30_000, calls: 32, parallel: 4,
@@ -62,6 +67,11 @@ export function createResearchCodeModeHost() {
       let admitted = false;
       let calls = 0, parallel = 0, receivedBytes = 0;
       const waiting: Array<() => void> = [];
+      let readOrder = 0;
+      const observedReads: ResearchReadReference[] = [];
+      function withReferences<T extends object>(outcome: T) {
+        return observedReads.length ? { ...outcome, [HOST_READ_REFERENCES]: [...observedReads] } : outcome;
+      }
       const pending = new Set<Promise<unknown>>();
       const rejectedReads = new Map<string, McpToolFailure>();
       const fail = (code: AgentFailureCode) => {
@@ -82,10 +92,10 @@ export function createResearchCodeModeHost() {
       try {
         signal.throwIfAborted();
         if (Buffer.byteLength(code, "utf8") > LIMITS.sourceBytes || remaining <= 0) {
-          fail("AGENT_LIMIT"); return failed("AGENT_LIMIT", "Narrow the program to the execution budget.");
+          fail("AGENT_LIMIT"); return withReferences(failed("AGENT_LIMIT", "Narrow the program to the execution budget."));
         }
         if (active || hostPrograms >= LIMITS.hostPrograms) {
-          fail("AGENT_CAPACITY"); return failed("AGENT_CAPACITY", "Code execution capacity is busy.");
+          fail("AGENT_CAPACITY"); return withReferences(failed("AGENT_CAPACITY", "Code execution capacity is busy."));
         }
         active = true; hostPrograms++; admitted = true;
         timer = setTimeout(() => fail("AGENT_LIMIT"), remaining);
@@ -106,39 +116,39 @@ export function createResearchCodeModeHost() {
         const terminal = fatalCode();
         if (terminal) {
           failures.set(parentId, { code: terminal, fatal: true });
-          return failed(terminal, "Code execution stopped; completed research remains available.");
+          return withReferences(failed(terminal, "Code execution stopped; completed research remains available."));
         }
         options.signal.throwIfAborted();
         if (isValidationError(result) || !result || typeof result !== "object" || !("success" in result)) {
           failures.set(parentId, { code: "TOOL_REJECTION", fatal: false });
-          return failed("TOOL_REJECTION", "Correct the TypeScript program and its tool arguments.");
+          return withReferences(failed("TOOL_REJECTION", "Correct the TypeScript program and its tool arguments."));
         }
         if (!result.success) {
           const error = result.error;
           if (error?.name === "TimeoutError" || error?.name === "CodeModeLimitError") {
-            fail("AGENT_LIMIT"); return failed("AGENT_LIMIT", "Narrow the program to the execution budget.");
+            fail("AGENT_LIMIT"); return withReferences(failed("AGENT_LIMIT", "Narrow the program to the execution budget."));
           }
           failures.set(parentId, { code: "TOOL_REJECTION", fatal: false });
-          return failed("TOOL_REJECTION", safeProgramError(error));
+          return withReferences(failed("TOOL_REJECTION", safeProgramError(error)));
         }
         const rejected = rejectedReads.get(createHash("sha256").update(JSON.stringify(result.result) ?? "").digest("hex"));
         if (rejected) {
           failures.set(parentId, rejected);
         }
-        const outcome = rejected ? { ...result, code: rejected.code, [DURABLE_TOOL_OUTCOME_FIELD]: DURABLE_TOOL_FAILURE } : result;
+        const outcome = withReferences(rejected ? { ...result, code: rejected.code, [DURABLE_TOOL_OUTCOME_FIELD]: DURABLE_TOOL_FAILURE } : result);
         if (Buffer.byteLength(JSON.stringify(outcome), "utf8") > LIMITS.resultBytes) {
-          fail("AGENT_LIMIT"); return failed("AGENT_LIMIT", "Return fewer result fields.");
+          fail("AGENT_LIMIT"); return withReferences(failed("AGENT_LIMIT", "Return fewer result fields."));
         }
         return outcome;
       } catch {
         const terminal = fatalCode();
         if (terminal) {
           failures.set(parentId, { code: terminal, fatal: true });
-          return failed(terminal, "Code execution could not finish.");
+          return withReferences(failed(terminal, "Code execution could not finish."));
         }
         if (options.signal.aborted || context.abortSignal?.aborted) throw new AgentRunFailure("AGENT_RUN_INTERRUPTED");
         if (!fatal) fail("TOOL_ERROR");
-        return failed(fatal!, "Code execution could not finish.");
+        return withReferences(failed(fatal!, "Code execution could not finish."));
       } finally {
         if (timer) clearTimeout(timer);
         controller.abort();
@@ -164,6 +174,11 @@ export function createResearchCodeModeHost() {
         }
         signal.throwIfAborted();
         parallel++;
+        const reference = dispatchedReadReference(name, args);
+        if (reference) {
+          reference.started = ++readOrder;
+          observedReads.push(reference);
+        }
         options.onActivity({ toolCallId: childId, name, status: "running" });
         let failure: McpToolFailure | undefined;
         let bytes: number | undefined;
@@ -189,6 +204,10 @@ export function createResearchCodeModeHost() {
             throw new TypeError(message);
           }
           if (failure?.fatal) throw new AgentRunFailure(failure.code);
+          if (reference && !failure) {
+            confirmReadReference(reference, result);
+            reference.finished = ++readOrder;
+          }
           return result;
         } catch (error) {
           failure ??= { code: signal.aborted ? fatalCode() ?? "AGENT_RUN_INTERRUPTED" : "TOOL_ERROR", fatal: signal.aborted };
@@ -213,4 +232,4 @@ function safeProgramError(error: { name?: string; message?: string } | undefined
     ? (error.message ?? "Correct the program.").slice(0, MAX_PROGRAM_ERROR_CHARS) : "Correct the program or its tool arguments.";
 }
 
-const RESEARCH_CODE_MODE_INSTRUCTIONS = `Use execute_typescript for authenticated reads and diagnostics, including a single read. Only the declared external_* functions exist. Filter and rank through list_research_runs before reading selected details. Await every external call before returning; use Promise.all or Promise.allSettled for independent reads. The Host limits each program to 32 calls, four concurrent reads, 30 seconds, 64 KiB of code and 256 KiB of output. Return only needed fields with genuine resource IDs, units, missing/failed items and continuation cursors. Compare Research Kind, dates and Universe before ranking. Do not treat missing metrics as zero, diagnosis valid=false as accepted research, or failed reads as successful data. No console output, modules, network, filesystem or background work. Use the directly provided business commands for submissions and Tracking actions, ask_user for clarification and render_a2ui for fixed resource views. Program output is analysis, never an authoritative Research Result.`;
+const RESEARCH_CODE_MODE_INSTRUCTIONS = `Use execute_typescript for authenticated reads and diagnostics, including a single read. Only the declared external_* functions exist. Filter and rank through list_experiments before reading selected details. Await every external call before returning; use Promise.all or Promise.allSettled for independent reads. The Host limits each program to 32 calls, four concurrent reads, 30 seconds, 64 KiB of code and 256 KiB of output. Return only needed fields with genuine resource IDs, units, missing/failed items and continuation cursors. Sort experiments by the requested metric and report each run with its period. Do not treat missing metrics as zero, diagnosis valid=false as accepted research, or failed reads as successful data. No console output, modules, network, filesystem or background work. Use the directly provided business commands for submissions and Tracking actions, ask_user for clarification and render_a2ui for fixed resource views. Program output is analysis, never an authoritative Research Result.`;

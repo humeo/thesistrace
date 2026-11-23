@@ -17,6 +17,7 @@ from pydantic import (
     Field,
     Tag,
     ValidationError,
+    ValidationInfo,
     model_validator,
 )
 
@@ -24,7 +25,11 @@ from thesistrace.alpha_language.language import MAX_FORMULA_LENGTH
 from thesistrace.research_kernel.builtin_framework import BUILTIN_FRAMEWORK_MODULES
 from thesistrace.research_kernel.direct_strategy import PythonProgram
 from thesistrace.research_kernel.framework_strategy import FrameworkModules
-from thesistrace.research_kernel.kernel_run import DirectStrategyRunInput, StrategyRunInput
+from thesistrace.research_kernel.kernel_run import (
+    DirectStrategyRunInput,
+    PolicyStrategyRunInput,
+    StrategyRunInput,
+)
 from thesistrace.research_kernel.numeric import MAX_INITIAL_CASH_CNY
 from thesistrace.research_kernel.portfolio_weighting import PortfolioWeighting, VolatilityWindow
 from thesistrace.research_kernel.serialization import canonical_json_bytes
@@ -35,24 +40,29 @@ MIN_HOLDINGS_COUNT = 1
 MAX_HOLDINGS_COUNT = 100
 MIN_SELECTION_INTERVAL = 1
 MAX_SELECTION_INTERVAL = 20
-def _normalize_initial_cash(value: str) -> str:
+
+
+def _normalize_equity(value: str) -> str:
     amount = Decimal(value)
-    if amount <= 0 or amount > MAX_INITIAL_CASH_CNY:
-        raise ValueError("Initial Cash must be positive and at most 1000000000 CNY")
+    if amount <= 0:
+        raise ValueError("Starting equity must be positive")
     whole, separator, fraction = format(amount, "f").partition(".")
     fraction = fraction.rstrip("0")
     return whole + ("." + fraction if separator and fraction else "")
 
 
+def _check_funding_limit(value: str, info: ValidationInfo) -> str:
+    if not (info.context or {}).get("settled_assets") and Decimal(value) > MAX_INITIAL_CASH_CNY:
+        raise ValueError("Initial Cash must be positive and at most 1000000000 CNY")
+    return value
+
+
+StartingEquity = Annotated[
+    str, Field(strict=True, pattern=r"^[0-9]+(?:\.[0-9]{1,2})?$"), AfterValidator(_normalize_equity),
+]
 InitialCash = Annotated[
-    str,
-    Field(
-        strict=True, pattern=r"^[0-9]+(?:\.[0-9]{1,2})?$",
-        description=(
-            "CNY decimal string, greater than 0 and at most 1000000000, up to 2 decimal places."
-        ),
-    ),
-    AfterValidator(_normalize_initial_cash),
+    StartingEquity, AfterValidator(_check_funding_limit),
+    Field(description="Cash contribution in CNY, greater than 0 and at most 1000000000."),
 ]
 
 
@@ -303,6 +313,20 @@ class DirectStrategyBacktestSpec(_ResearchSpecBase):
         return False
 
 
+class PolicyStrategySpec(_ResearchSpecBase):
+    research_kind: Literal["strategy_backtest"]
+    strategy_mode: Literal["policy"]
+    config: dict
+    initial_cash_cny: InitialCash
+    costs: SimulationCosts
+    formula: Formula | None = None
+    neutralization: ResearchNeutralization | None = None
+
+    @property
+    def has_alpha(self) -> bool:
+        return self.formula is not None
+
+
 def spec_discriminator(value: object) -> str | None:
     read = value.get if isinstance(value, dict) else lambda name, default=None: getattr(
         value, name, default,
@@ -322,13 +346,17 @@ type ResearchSpec = Annotated[
 
 def kernel_strategy_from_frozen(
     strategy: Mapping[str, object] | None, costs: Mapping[str, str] | None,
-) -> StrategyRunInput | DirectStrategyRunInput | None:
+) -> StrategyRunInput | DirectStrategyRunInput | PolicyStrategyRunInput | None:
     """Translate the accepted definition into the one shared execution contract."""
     if strategy is None:
         return None
     if costs is None:
         raise ValueError("Frozen Strategy requires costs")
     common = {"initial_cash_cny": strategy["initial_cash_cny"], **costs}
+    if strategy["kind"] == "policy":
+        return PolicyStrategyRunInput(
+            canonical_json_bytes({"mode": "policy", **strategy["config"], **common})
+        )
     if strategy["kind"] == "direct":
         return DirectStrategyRunInput(
             program_json=canonical_json_bytes(strategy["program"]),
@@ -358,6 +386,13 @@ def authorable_research_input(immutable: Mapping[str, object]) -> dict[str, obje
     strategy = immutable.get("strategy")
     if strategy is not None:
         value["costs"] = deepcopy(immutable["costs"])
+    if strategy is not None and strategy["kind"] == "policy":
+        if immutable["alpha_expression"] is not None:
+            value.update(
+                formula=immutable["formula_source"], neutralization=immutable["neutralization"]
+            )
+        return {**value, "strategy_mode": "policy", "config": strategy["config"],
+                "initial_cash_cny": strategy["initial_cash_cny"]}
     if strategy is not None and strategy["kind"] == "direct":
         return {
             **value, "strategy_mode": "direct", "program": deepcopy(strategy["program"]),

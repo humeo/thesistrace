@@ -3,6 +3,7 @@ from thesistrace.research_run.diagnostics import (
     ResearchRunDiagnostics,
 )
 from thesistrace.research_run.models import (
+    CancelExperimentReceipt,
     CurrentDataRerunCommand,
     DailyTrackRerunSource,
     FactorEvaluationResearchRunKeyMetrics,
@@ -17,7 +18,6 @@ from thesistrace.research_run.models import (
     ResearchRunAdmissionRejectedOutcome,
     ResearchRunAdmissionRejection,
     ResearchRunCancelCommand,
-    ResearchRunCancelOutcome,
     ResearchRunDetail,
     ResearchRunKeyMetrics,
     ResearchRunList,
@@ -79,7 +79,7 @@ __all__ = [
     "ResearchRunCancelCommand",
     "ResearchRunCancelConflict",
     "ResearchRunCancelIdempotencyConflict",
-    "ResearchRunCancelOutcome",
+    "CancelExperimentReceipt",
     "ResearchRunCancelStateConflict",
     "ResearchRunDiagnosticNotFound",
     "ResearchRunDiagnostics",

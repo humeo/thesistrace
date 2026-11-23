@@ -110,54 +110,6 @@ def test_cursor_rejects_identity_query_version_and_tampering_and_survives_recrea
         pages.page(items, cursor=cursor[:-5] + "xxxxx", **args)
 
 
-def test_catalog_long_fields_are_declared_and_a_maximal_record_remains_readable() -> None:
-    from pydantic import ValidationError
-
-    from thesistrace.alpha_language.models import AlphaBuiltinCatalogEntry
-    from thesistrace.research_agent.models import AlphaCatalogView
-
-    text = "\U0001f4da" * 384
-    payload = {
-        "identifier": "a" * 100,
-        "description": text,
-        "parameters": [
-            {
-                "name": "\U0001f4da" * 100,
-                "value_type": "window",
-                "minimum": -(2**63),
-                "maximum": 2**63 - 1,
-            }
-        ]
-        * 8,
-        "result_type": "numeric_series",
-        "examples": [text] * 4,
-        "missing_value_behavior": text,
-        "numeric_behavior": text,
-        "work_estimate": {"base_operations": 2**63 - 1, "per_window_operations": 2**63 - 1},
-    }
-    item = AlphaBuiltinCatalogEntry.model_validate(payload)
-    page = ResearchAgentPagination(b"p" * 32).page(
-        [item, item],
-        identity="owner",
-        query={"tool": "catalog"},
-        cursor=None,
-        limit=20,
-        build=lambda kept, next_cursor: AlphaCatalogView(
-            industries=[],
-            generation_manifest_sha256=None,
-            fields=[],
-            builtins=kept,
-            unknown_identifiers=["a" * 100] * 50,
-            next_cursor=next_cursor,
-        ),
-    )
-    assert page.builtins == [item]
-    assert page.next_cursor
-    assert len(page.model_dump_json().encode("utf-8")) <= 32 * 1024
-    with pytest.raises(ValidationError):
-        AlphaBuiltinCatalogEntry.model_validate(payload | {"description": text + "x"})
-
-
 def test_research_notes_reject_oversize_at_single_and_batch_admission() -> None:
     from pydantic import ValidationError
 
@@ -293,61 +245,38 @@ def test_complete_provenance_with_maximum_text_preserves_every_character_under_b
     )
 
 
-@pytest.mark.parametrize("kind", ["field", "builtin"])
-def test_worst_json_escaping(kind):
-    from thesistrace.alpha_language.models import AlphaBuiltinCatalogEntry, AlphaFieldCatalogEntry
-    from thesistrace.research_agent.models import AlphaCatalogView
+@pytest.mark.parametrize("character", ["📚", "\x01"])
+@pytest.mark.parametrize("identifier", ["close", "ts_mean"])
+def test_catalog_fits_complete_unicode_definitions_with_authenticated_continuation(
+    character, identifier,
+):
+    from jsonschema import Draft202012Validator
 
-    text = "\x01" * 384
-    if kind == "field":
-        item = AlphaFieldCatalogEntry(
-            identifier="\x01" * 100,
-            field_id="\x01" * 200,
-            description=text,
-            unit="\x01" * 64,
-            family_id="\x01" * 128,
-            research_category="financial",
-            display_name="\x01" * 128,
-            research_purpose="\x01" * 64,
-            source_unit="\x01" * 64,
-            source_endpoint="\x01" * 64,
-            source_column="\x01" * 100,
-            source_lineage="\x01" * 256,
-            reporting_scope="\x01" * 128,
-            availability=text,
-            report_period_selection=text,
-            applicable_company_types=["\x01" * 64] * 16,
-            missingness=text,
-            example=text,
+    from thesistrace.research_authoring.catalog import CatalogPage, definitions
+    from thesistrace.research_contract import tool_schema
+
+    catalog_ref, entries, _ = definitions()
+    entry = next(row for row in entries if row.id == identifier)
+    items = [entry.model_copy(update={"id": f"{identifier}{i}", "summary": character * 1024})
+             for i in range(20)]
+    pagination = ResearchAgentPagination(b"a" * 32)
+    cursor = None
+    seen = []
+    while True:
+        page = pagination.page(
+            items, identity="owner", query={"kinds": [entry.kind]}, cursor=cursor, limit=20,
+            build=lambda kept, token: CatalogPage(
+                catalog_ref=catalog_ref, data_ref=None, data_source_ref="cn_a_daily", view="detail",
+                items=kept, next_cursor=token,
+            ),
         )
-    else:
-        item = AlphaBuiltinCatalogEntry(
-            identifier="\x01" * 100,
-            description=text,
-            parameters=[
-                dict(name="\x01" * 100, value_type="window", minimum=-(2**63), maximum=2**63 - 1)
-            ]
-            * 8,
-            result_type="numeric_series",
-            examples=[text] * 4,
-            missing_value_behavior=text,
-            numeric_behavior=text,
-            work_estimate=dict(base_operations=2**63 - 1, per_window_operations=2**63 - 1),
+        Draft202012Validator(tool_schema("lookup_catalog", "outputSchema")).validate(
+            page.model_dump(mode="json"),
         )
-    page = ResearchAgentPagination(b"a" * 32).page(
-        [item, item],
-        identity="owner",
-        query={},
-        cursor=None,
-        limit=20,
-        build=lambda kept, cursor: AlphaCatalogView(
-            industries=[],
-            generation_manifest_sha256=None,
-            fields=kept if kind == "field" else [],
-            builtins=kept if kind == "builtin" else [],
-            unknown_identifiers=["a" * 100] * 50,
-            next_cursor=cursor,
-        ),
-    )
-    assert page.next_cursor
-    assert len(page.model_dump_json().encode()) <= 32768
+        assert len(page.model_dump_json().encode()) <= 32 * 1024
+        seen.extend(page.items)
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+        assert len(page.items) < len(items)
+    assert seen == items

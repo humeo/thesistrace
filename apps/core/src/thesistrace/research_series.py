@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -16,6 +16,10 @@ SeriesValue = TypeVar("SeriesValue")
 # Shared allowance for retained immutable history projections: Data owns the
 # cache, while the storage-independent capacity planner reserves this budget.
 HISTORY_PROJECTION_CACHE_BYTES = 32 * 1024**2
+
+
+class OpenTimeUnverifiable(RuntimeError):
+    """The selected data cannot establish whether a pending order could have traded."""
 
 
 def ttm_window_column(field_id: str) -> str:
@@ -35,6 +39,7 @@ def decimal_to_binary64(value: Decimal) -> float:
 class InstrumentProfile:
     board: str
     listed_to: str
+    listed_from: str = ""
 
 
 @dataclass(frozen=True)
@@ -64,6 +69,18 @@ class AlignedResearchData:
     price_limits: dict[Coordinate, PriceLimit]
     ttm_windows: dict[str, dict[Coordinate, str]] = field(default_factory=dict)
 
+    close_execution_prices: dict[Coordinate, ExecutionPrice] = field(default_factory=dict)
+
+    first_trades: dict[Coordinate, str] = field(default_factory=dict)
+
+    first_trade_loader: Callable | None = field(default=None, repr=False, compare=False)
+
+    def first_trade_times(self, session, assets):
+        if self.first_trade_loader is not None:
+            return self.first_trade_loader(session, assets)
+        return {asset: self.first_trades[(session, asset)] for asset in assets
+                if (session, asset) in self.first_trades}
+
     def snapshot(self) -> AlignedResearchData:
         return deepcopy(self)
 
@@ -78,6 +95,8 @@ class ColumnarResearchSeries(Protocol):
     execution_prices: Mapping[Coordinate, ExecutionPrice]
     trading_states: Mapping[Coordinate, str]
     price_limits: Mapping[Coordinate, PriceLimit]
+
+    def first_trade_times(self, session, assets): ...
 
     def snapshot(self) -> ColumnarResearchSeries: ...
 
@@ -124,6 +143,8 @@ def slice_research_sessions(
 
     return AlignedResearchData(
         sessions=selected_sessions,
+        first_trade_loader=data.first_trade_loader,
+        first_trades={k: v for k, v in data.first_trades.items() if k[0] in selected},
         instruments=deepcopy(data.instruments),
         fields={
             field_id: {
@@ -144,6 +165,7 @@ def slice_research_sessions(
             coordinate: value for coordinate, value in selected_coordinates(data.industries).items()
         },
         execution_prices=selected_coordinates(data.execution_prices),
+        close_execution_prices=selected_coordinates(data.close_execution_prices),
         trading_states={
             coordinate: str(value)
             for coordinate, value in selected_coordinates(data.trading_states).items()

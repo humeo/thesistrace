@@ -84,7 +84,13 @@ class TushareBenchmarkSource:
                         detail_code="DUPLICATE_BENCHMARK_LEVEL",
                     )
                 seen.add(session)
-                levels.append(BenchmarkLevel(session=session, open_level=str(row["open"])))
+                levels.append(
+                    BenchmarkLevel(
+                        session,
+                        str(row["open"]),
+                        None if row.get("close") is None else str(row["close"]),
+                    )
+                )
         except DataSourceError:
             raise
         except (KeyError, TypeError, ValueError) as error:

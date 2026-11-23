@@ -255,7 +255,9 @@ class ResearchBatchScope(BaseModel):
 
 
 class ResearchBatchStorageScope(ResearchBatchScope):
+    source_grants: list[list[str]] = Field(default_factory=list)
     data_generation_id: str
+    research_scope: dict | None = None
 
 
 class ResearchBatchItemSummary(BaseModel):

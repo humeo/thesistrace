@@ -476,8 +476,8 @@ class ResearchBatchService:
                         "item_common_input_chunk_succeeded",
                         "item_strategy_chunk_succeeded",
                     }:
-                        if message.get("status") == "item_strategy_chunk_succeeded":
-                            self._stage_strategy_partition(claim, message)
+                        if message.get("strategy_partition") is not None:
+                            self._stage_strategy_partition(claim, message, evidence[ordinal])
                         evidence[ordinal].append_batch_chunk(
                             message, self._publication,
                             staging_authority=lambda: self._authorize_claim_staging(claim),
@@ -725,7 +725,7 @@ class ResearchBatchService:
         command: ResearchBatchAdmissionCommand,
     ) -> ResearchBatchAdmissionOutcome:
         fingerprint = _admission_fingerprint(command)
-        replay = self._locked_receipt(researcher_id, command.request_id, fingerprint)
+        replay = self.admission_receipt(researcher_id, command.request_id, fingerprint)
         if replay is not None:
             return replay
 
@@ -749,6 +749,18 @@ class ResearchBatchService:
         if issues:
             raise ResearchBatchAdmissionRejected(_deduplicated_issues(issues))
         _validate_duplicate_computation(command, prepared)
+        return self.admit_prepared(
+            researcher_id,
+            command,
+            fingerprint,
+            dataset,
+            [key for key, _ in child_commands],
+            prepared,
+        )
+
+    def admit_prepared(
+        self, researcher_id, command, fingerprint, dataset, keys, prepared, *, research_scope=None
+    ):
         assert dataset is not None
         try:
             capacity = validate_research_batch_capacity(
@@ -783,11 +795,19 @@ class ResearchBatchService:
         ]
 
         batch_id = f"batch_{uuid4().hex[:20]}"
-        scope = _scope(prepared)
+        grants = sorted(
+            {
+                tuple(group)
+                for item in prepared
+                if item.immutable_input.research_plan is not None
+                for group in item.immutable_input.research_plan.source_grants
+            }
+        )
+        scope = _scope(prepared).model_copy(
+            update={"research_scope": research_scope, "source_grants": [list(g) for g in grants]}
+        )
         with self._database.transaction() as transaction:
             _lock_admission(transaction, researcher_id, command.request_id)
-            if _cancel_receipt_exists(transaction, researcher_id, command.request_id):
-                raise ResearchBatchAdmissionConflict("Research Batch request_id conflicts")
             receipt = _receipt(transaction, researcher_id, command.request_id)
             if receipt is not None:
                 return _admission_outcome(
@@ -824,8 +844,8 @@ class ResearchBatchService:
                 ),
             ).fetchone()
             assert batch_row is not None
-            for ordinal, ((item_key, _), child) in enumerate(
-                zip(child_commands, prepared, strict=True),
+            for ordinal, (item_key, child) in enumerate(
+                zip(keys, prepared, strict=True),
                 start=1,
             ):
                 self._research_runs.admit_prepared_child_in_transaction(
@@ -1066,10 +1086,6 @@ class ResearchBatchService:
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                 (f"research_batches.request:{researcher_id}:{command.request_id}",),
             ).fetchone()
-            if _receipt(transaction, researcher_id, command.request_id) is not None:
-                raise ResearchBatchCancelIdempotencyConflict(
-                    "Research Batch Cancel request_id conflicts"
-                )
             receipt = transaction.execute(
                 """
                 SELECT request_fingerprint, batch_id, outcome
@@ -1600,6 +1616,41 @@ class ResearchBatchService:
             generation_ids = {item[2].data_generation_id for item in claimed_items}
             if len(generation_ids) != 1:
                 raise RuntimeError("Factor Batch Generation is inconsistent")
+            if batch_kind == "strategy_sweep":
+                cache = transaction.execute(
+                    "SELECT binding,binding_checksum "
+                    "FROM research_batches.private_alpha_factor_artifacts "
+                    "WHERE batch_id=%s FOR UPDATE",
+                    (batch_id,),
+                ).fetchone()
+                new_end = claimed_items[0][2].immutable_input.data_admission.last_research_session
+                if cache:
+                    period = cache["binding"].get("research_period", {})
+                    if (
+                        isinstance(period, dict)
+                        and isinstance(period.get("first_session"), str)
+                        and isinstance(period.get("last_session"), str)
+                        and period["last_session"] != new_end.isoformat()
+                        and hashlib.sha256(canonical_json_bytes(cache["binding"])).hexdigest()
+                        == cache["binding_checksum"]
+                        and transaction.execute(
+                            "SELECT 1 FROM research_batches.items i JOIN research_runs.runs r "
+                            "ON r.id=i.research_run_id WHERE i.batch_id=%s "
+                            "AND i.outcome IS NOT NULL "
+                            "AND r.immutable_input#>>'{data_admission,last_research_session}'=%s "
+                            "AND r.immutable_input#>>'{data_admission,first_research_session}'=%s "
+                            "LIMIT 1",
+                            (batch_id, period["last_session"], period["first_session"]),
+                        ).fetchone()
+                    ):
+                        self._release_private_artifact_in_transaction(transaction, batch_id)
+                transaction.execute(
+                    "UPDATE research_batches.progress SET shared_alpha_factor_status='pending' "
+                    "WHERE batch_id=%s AND shared_alpha_factor_status='succeeded' AND NOT EXISTS "
+                    "(SELECT FROM research_batches.private_alpha_factor_artifacts "
+                    "WHERE batch_id=%s)",
+                    (batch_id, batch_id),
+                )
             updated = transaction.execute(
                 """
                 UPDATE research_batches.batches
@@ -2540,6 +2591,7 @@ class ResearchBatchService:
         self,
         claim: _ResearchBatchClaim,
         message: Mapping[str, object],
+        evidence: ResultEvidence,
     ) -> None:
         item_ordinal = message.get("item_ordinal")
         descriptor = message.get("strategy_partition")
@@ -2574,6 +2626,8 @@ class ResearchBatchService:
         )
         if path_value != str(expected_path) or not expected_path.is_file():
             raise RuntimeError("Strategy output partition evidence is invalid")
+        sessions = evidence.scope.batch_sessions(chunk_ordinal)
+        evidence.observe_closes(expected_path, evidence.scope.valuation_sessions(sessions))
         staged = self._publication.stage_file(
             expected_path,
             media_type="application/vnd.apache.parquet",
@@ -3024,6 +3078,15 @@ class ResearchBatchService:
         )
         if updated.rowcount != 1:
             raise RuntimeError("Research Batch item task was already complete")
+        if claim.batch_kind == "strategy_sweep":
+            next_item = next((run for number, _, run in claim.items if number > ordinal), None)
+            if next_item and (
+                next_item.immutable_input.requested_end_date
+                != claim.items[0][2].immutable_input.requested_end_date
+            ):
+                # The next attempt starts at the first unfinished member. Its score
+                # cache must bind that member's actual calculation interval.
+                self._release_private_artifact_in_transaction(transaction, claim.batch_id)
         progress = transaction.execute(
             """
             SELECT completed_items, total_items
@@ -3723,7 +3786,7 @@ class ResearchBatchService:
             still_referenced=False,
         )
 
-    def _locked_receipt(
+    def admission_receipt(
         self,
         researcher_id: UUID,
         request_id: str,
@@ -3731,8 +3794,6 @@ class ResearchBatchService:
     ) -> ResearchBatchAdmissionOutcome | None:
         with self._database.transaction() as transaction:
             _lock_admission(transaction, researcher_id, request_id)
-            if _cancel_receipt_exists(transaction, researcher_id, request_id):
-                raise ResearchBatchAdmissionConflict("Research Batch request_id conflicts")
             receipt = _receipt(transaction, researcher_id, request_id)
             return (
                 None
@@ -3760,8 +3821,6 @@ class ResearchBatchService:
         )
         with self._database.transaction() as transaction:
             _lock_admission(transaction, researcher_id, command.request_id)
-            if _cancel_receipt_exists(transaction, researcher_id, command.request_id):
-                raise ResearchBatchAdmissionConflict("Research Batch request_id conflicts")
             receipt = _receipt(transaction, researcher_id, command.request_id)
             if receipt is not None:
                 return _admission_outcome(
@@ -4031,24 +4090,6 @@ def _receipt(
     ).fetchone()
 
 
-def _cancel_receipt_exists(
-    transaction: PostgresTransaction,
-    researcher_id: UUID,
-    request_id: str,
-) -> bool:
-    return (
-        transaction.execute(
-            """
-            SELECT 1
-            FROM research_batches.cancel_receipts
-            WHERE researcher_id = %s AND request_id = %s
-            """,
-            (researcher_id, request_id),
-        ).fetchone()
-        is not None
-    )
-
-
 def _admission_outcome(
     transaction: PostgresTransaction,
     receipt: Mapping[str, object],
@@ -4109,7 +4150,7 @@ def _summary_from_row(row: Mapping[str, object]) -> ResearchBatchSummary:
 def _public_scope(value: object) -> ResearchBatchScope:
     stored = ResearchBatchStorageScope.model_validate(value)
     return ResearchBatchScope.model_validate(
-        stored.model_dump(exclude={"data_generation_id"})
+        stored.model_dump(exclude={"data_generation_id", "research_scope", "source_grants"})
     )
 
 

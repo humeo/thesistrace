@@ -31,8 +31,6 @@ from thesistrace.research_agent.models import (
     ResearchAgentErrorCode,
     ResearchAgentToolError,
     ResearchAgentToolErrorContext,
-    SubmitResearchBatchRejected,
-    SubmitResearchRunRejected,
 )
 from thesistrace.research_agent.registry import (
     RESEARCH_AGENT_TOOL_NAMES,
@@ -42,7 +40,6 @@ from thesistrace.research_agent.safe_context import (
     digested_identifier,
     safe_tool_call_context,
 )
-from thesistrace.research_authoring.reference import EXECUTION_RECOMMENDATIONS
 
 type ResearchAgentRegistryFactory = Callable[
     [ServerRequestContext[object]],
@@ -60,23 +57,11 @@ RESEARCH_AGENT_MAX_CALLS_PER_WINDOW = 120
 RESEARCH_AGENT_MAX_CONCURRENT_CALLS = 4
 RESEARCH_AGENT_TOOL_OUTCOME_META_KEY = "thesistrace/tool-outcome"
 RESEARCH_AGENT_INSTRUCTIONS = (
-    "QAgentis performs researcher-owned research and simulated Daily Tracking. "
-    "For new research, use available get_research_context/get_alpha_catalog information, "
-    "read get_authoring_reference for unfamiliar Formula syntax or Python SDK members, "
-    "then diagnose_research_spec before submit_research_run or submit_research_batch. "
-    f"{' '.join(EXECUTION_RECOMMENDATIONS)} "
-    "Use only tools exposed to this caller. Reuse request_id with identical arguments when "
-    "retrying an uncertain submission; use a new request_id for changed research or a new action. "
-    "Acceptance is not completion: follow next_tool and retry_after_seconds until terminal, "
-    "then read only the Result sections needed. Tool errors and rejected submissions contain "
-    "issues to correct; do not treat them as accepted work. Diagnostic valid=false means "
-    "the diagnosis completed and found problems. Large Result sections return section=result_page. "
-    "Continue the same result tool with section=result_page, query set to the original section "
-    "arguments, and result_cursor=next_result_cursor. Concatenate json_fragment values in offset "
-    "order, verify total_bytes/checksum_sha256, then parse JSON. If the cursor is invalid, restart "
-    "the original query; never join different results. After reconstructing a collection page, "
-    "its own next_cursor continues the collection. Refresh, retry, cancellation and stop require "
-    "explicit user intent and the corresponding authority; reading never starts a rerun."
+    "Use lookup_catalog to read relevant fields, operators, rules and metrics. Validate a plan "
+    "with validate_plan before run_experiment. Poll get_experiment, then use read_result for "
+    "the report and its tables. Use read_evidence only for the detail needed and follow the "
+    "returned cursor when paging. Reuse each request_id for an identical retry. Start, refresh "
+    "or stop forward tracking only when explicitly requested by the researcher."
 )
 
 
@@ -331,15 +316,11 @@ async def _invoke_admitted_tool(
         )
     assert invocation.result is not None
     structured_result = invocation.result.model_dump(mode="json")
-    rejected = isinstance(
-        invocation.result, (SubmitResearchRunRejected, SubmitResearchBatchRejected),
-    )
-    outcome = "failed" if rejected else "succeeded"
     result = CallToolResult(
         content=[TextContent(type="text", text=_model_result_text(structured_result))],
         structured_content=structured_result,
-        is_error=rejected,
-        meta={RESEARCH_AGENT_TOOL_OUTCOME_META_KEY: outcome},
+        is_error=False,
+        meta={RESEARCH_AGENT_TOOL_OUTCOME_META_KEY: "succeeded"},
     )
     wire_bytes = _wire_response_bytes(context, method="tools/call", result=result)
     if wire_bytes > RESEARCH_AGENT_MAX_WIRE_RESPONSE_BYTES:
@@ -362,8 +343,8 @@ async def _invoke_admitted_tool(
     _emit_completion(
         event_sink,
         duration_ms=(monotonic_ns() - started) // 1_000_000,
-        outcome=outcome,
-        failure_code=ResearchAgentErrorCode.INVALID_INPUT.value if rejected else None,
+        outcome="succeeded",
+        failure_code=None,
         call_context=_safe_call_context(params, response=result),
         response=result,
         subject=subject,
@@ -462,7 +443,7 @@ def _failure_result(
 
 
 def _tool_error_result(error: ResearchAgentToolError) -> CallToolResult:
-    structured_error = error.model_dump(mode="json")
+    structured_error = error.response().model_dump(mode="json")
     return CallToolResult(
         content=[TextContent(type="text", text=_model_result_text(structured_error))],
         structured_content=structured_error,
