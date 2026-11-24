@@ -4,6 +4,7 @@ import { sessionEncryption } from "@workos/authkit-session";
 import { loadMomentumReport, publishMomentumFixture } from "./momentum-fixture.mjs";
 import { workspaceClient } from "./workspace-client.mjs";
 import {seedReaderBoundaries,verifyReaderBoundaries} from "./reader-qualification.mjs";
+import {createDelegateVerifier} from "../identity.mjs";
 
 test("an AuthKit session and an independently authorized MCP client read the same published version", async t => {
   const { env, origin, rest, subject, account, clientFor, signed, sessionIssuer, revoke } = await workspaceClient(t);
@@ -74,6 +75,9 @@ test("an unexpected MCP authorization failure leaves a redacted operational diag
       throw new TypeError(privateDetail);
     }
     return fixtureFetch(input,init);
+  });
+  await assert.rejects(createDelegateVerifier(env)("Bearer "+token),{
+    name:"TypeError",message:privateDetail,
   });
   const log=t.mock.method(console,"error",()=>{});
   const response=await rest("/mcp",{method:"POST",headers:{Authorization:"Bearer "+token}});

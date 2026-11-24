@@ -98,7 +98,7 @@ export function createDelegateVerifier(env) {
     const token = /^Bearer ([^\s,]+)$/i.exec(authorization ?? "")?.[1];
     if (!token) return null;
     let claims;
-    reportStage("jwt_verification");
+    reportStage?.("jwt_verification");
     try {
       ({ payload: claims } = await jwtVerify(token, keys, {
         issuer, audience, algorithms: ["RS256"], requiredClaims: ["sub", "exp", "client_id"],
@@ -108,7 +108,7 @@ export function createDelegateVerifier(env) {
       throw new ResearchError("TEMPORARILY_UNAVAILABLE", "Authorization service unavailable");
     }
     if (typeof claims.sub !== "string" || !claims.sub.startsWith("user_") || claims.sub_profile === "ai_agent") return null;
-    reportStage("token_introspection");
+    reportStage?.("token_introspection");
     const res = await fetch(new URL("/oauth2/introspection", issuer), {
       method: "POST",
       redirect: "error",
