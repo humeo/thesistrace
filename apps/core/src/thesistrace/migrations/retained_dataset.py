@@ -115,7 +115,7 @@ def prepare_retained(
         raise ValueError("Retained financial family does not cover the closing session")
     for phase in ("market", "benchmark", "financial", "industry"):
         progress(phase, "succeeded", through)
-    return generation, benchmark
+    return generation, benchmark, source.manifest_sha256
 
 
 def main():

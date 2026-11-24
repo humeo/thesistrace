@@ -136,7 +136,7 @@ def stage_forward_coverage(store, generation, put, check):
 
 
 def stage_settlement_coverage(store, generation, put, check):
-    """Precompute availability only. Instruments with the same coverage share one R2 object."""
+    """Precompute availability, sharing one document across sessions with identical coverage."""
     sessions, gaps, staged = {}, [], set()
     factor_family = None
     for day, continuous, family, record in store.settlement_coverage(generation):

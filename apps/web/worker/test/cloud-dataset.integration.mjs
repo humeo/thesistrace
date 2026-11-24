@@ -16,6 +16,8 @@ import { workspaceClient } from "./workspace-client.mjs";
 const run=promisify(execFile);
 const root=fileURLToPath(new URL("../../../../",import.meta.url));
 const fixtures=path.join(root,"tests/fixtures");
+const inputPrefixes=["data/","data-refresh/"];
+const isDatasetInput=key=>inputPrefixes.some(prefix=>key.startsWith(prefix));
 
 test("operator publishes mounted datasets and a restarted research node uses its frozen version",async t=>{
   const {env,rest,restFor,subject,clientFor}=await workspaceClient(t);
@@ -32,7 +34,7 @@ test("operator publishes mounted datasets and a restarted research node uses its
   env.DATASETS=await mountedDatasetBinding(t,mount);
   const publicationReads=[];
   const publicationWrites=[];
-  const origin=await nodeBridge(t,env,{rejectRead:key=>key.startsWith("data/"),rejectUpload:key=>key.startsWith("data/"),beforeGateway(route){
+  const origin=await nodeBridge(t,env,{rejectRead:isDatasetInput,rejectUpload:isDatasetInput,beforeGateway(route){
     if(!/^\/internal\/compute\/datasets\/leases\/[^/]+\/publish$/.test(route)) return;
     const reads=[];
     publicationReads.push(reads);
@@ -177,7 +179,7 @@ test("operator publishes mounted datasets and a restarted research node uses its
     assert.equal((await res.json()).status,"succeeded");
   }
   assert.equal((await localJson("versions/"+v1+".json")).data_ref,v1);
-  assert.deepEqual((await env.REPORTS.list({prefix:"data/"})).objects,[]);
+  for(const prefix of inputPrefixes)assert.deepEqual((await env.REPORTS.list({prefix})).objects,[]);
   assert.equal((await env.DATASETS.fetch("http://dataset.internal/data/objects/sha256/sample.parquet")).status,404);
   if(process.env.THESISTRACE_TEST_DESKTOP==="1") {
     const {checkOperatorDataDesktop}=await import("./workspace-desktop.mjs");
@@ -231,7 +233,7 @@ print(json.dumps({
       return rejectReceipt && new URL(url).pathname.startsWith("/data-refresh/")
         ? new Response(null,{status:404}) : env.DATASETS.fetch(url);
     }};
-    const targetOrigin=await nodeBridge(t,targetEnv,{rejectRead:key=>key.startsWith("data/"),rejectUpload:key=>key.startsWith("data/")});
+    const targetOrigin=await nodeBridge(t,targetEnv,{rejectRead:isDatasetInput,rejectUpload:isDatasetInput});
     for(const [id,role,credential] of [["collector","dataset",token],["research","research",researchToken]]) {
       await targetEnv.DB.prepare("INSERT INTO compute_nodes(node_id,role,token_sha256) VALUES(?,?,?)")
         .bind(id,role,createHash("sha256").update(credential).digest("hex")).run();
@@ -282,6 +284,6 @@ print(json.dumps({
     assert.equal(detail.state,"succeeded",JSON.stringify(detail));
     const result=await (await target.rest("/api/results/"+detail.result_ref)).json();
     assert.equal(result.data_ref,imported.data_ref);
-    assert.deepEqual((await targetEnv.REPORTS.list({prefix:"data/"})).objects,[]);
+    for(const prefix of inputPrefixes)assert.deepEqual((await targetEnv.REPORTS.list({prefix})).objects,[]);
   });
 });

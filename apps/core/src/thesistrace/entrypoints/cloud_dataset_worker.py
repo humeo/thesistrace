@@ -66,8 +66,16 @@ def run_dataset_claim(gateway, mount, prepare, *, initial_import_key=None):
             ).raise_for_status()
 
         try:
-            generation, benchmark_body = prepare(store, claim, progress, check)
-            store.validate_generation(generation.manifest_sha256)
+            generation, benchmark_body, published_predecessor = prepare(
+                store, claim, progress, check
+            )
+            check()
+            if published_predecessor is None:
+                store.validate_generation(generation.manifest_sha256)
+            else:
+                store.validate_refresh_candidate(
+                    generation.manifest_sha256, predecessor_manifest_sha256=published_predecessor
+                )
             receipt = stage_mounted_dataset(
                 store,
                 generation.manifest_sha256,
@@ -151,7 +159,7 @@ def prepare_refresh(
     benchmark_body = encode_benchmark_snapshot(
         benchmark.levels, published_at=datetime.fromisoformat(benchmark.published_at)
     )
-    return generation, benchmark_body
+    return generation, benchmark_body, previous
 
 
 def run_dataset_worker(*, once, stop, provider, financial_source, bootstrap_contract=None):

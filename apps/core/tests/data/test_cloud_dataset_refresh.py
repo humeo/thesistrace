@@ -1,8 +1,10 @@
 import json
 from datetime import UTC, date, datetime
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 
+import httpx
 import pytest
 
 from thesistrace.adapters.tushare_benchmark import TushareBenchmarkSource
@@ -27,6 +29,8 @@ from thesistrace.data.financial_collection import (
 from thesistrace.data.financial_indicator_candidate import FinancialIndicatorCandidateStore
 from thesistrace.data.generation_store import MountedGenerationStore
 from thesistrace.data.head_store import MountedDatasetHeadStore
+from thesistrace.data.io_metrics import measure_data_io
+from thesistrace.entrypoints.cloud_dataset_worker import run_dataset_claim
 from thesistrace.migrations.retained_dataset import convert_benchmark, prepare_retained
 
 FIXTURES = Path(__file__).resolve().parents[4] / "tests/fixtures"
@@ -226,7 +230,8 @@ def test_initial_import_preserves_the_pinned_families_without_filling_benchmark_
     with pytest.raises(ValueError, match="Could not read the retained Head or benchmark snapshot"):
         prepare(legacy.manifest_sha256, claim)
     old_benchmark.write_bytes(body)
-    imported, benchmark_body = prepare(legacy.manifest_sha256, claim)
+    imported, benchmark_body, predecessor = prepare(legacy.manifest_sha256, claim)
+    assert predecessor == pinned.generation_manifest_sha256
     assert imported.data_identity == legacy.data_identity
     assert imported.industry_publication_coordinate == current.industry_publication_coordinate
     assert heads.current_pointer() == pinned
@@ -243,6 +248,34 @@ def test_initial_import_preserves_the_pinned_families_without_filling_benchmark_
         (phase, "succeeded", legacy.data_through_session)
         for phase in ("market", "benchmark", "financial", "industry")
     ]
+
+    publications = []
+
+    def gateway_response(request):
+        if request.url.path.endswith("/claim"):
+            assert request.url.params["initial_import_key"] == "retained"
+            return httpx.Response(200, json={
+                **claim, "lease_id": "retained-lease", "idempotency_key": "retained",
+            })
+        if request.url.path.endswith("/publish"):
+            publications.append(json.loads(request.content))
+        return httpx.Response(200)
+
+    preparer = partial(
+        prepare_retained, legacy.manifest_sha256, current.industry_publication_coordinate,
+        old_benchmark, benchmark_sha256,
+    )
+    with (
+        httpx.Client(transport=httpx.MockTransport(gateway_response), base_url="http://gateway")
+        as gateway,
+        measure_data_io() as io,
+    ):
+        assert run_dataset_claim(gateway, tmp_path, preparer, initial_import_key="retained")
+    release = tmp_path / "data-refresh" / "retained-lease" / "release.json"
+    assert publications == [{"release_sha256": sha256(release.read_bytes()).hexdigest()}]
+    # The fixture still checks the retained indicator batches, without auditing all PIT raw facts.
+    assert io.raw_financial_batch_opens <= 2
+
     objects = {}
 
     def reject_reprojection(*_args):
