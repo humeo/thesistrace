@@ -104,7 +104,7 @@ uv run --project apps/core python tooling/test/verify_cloud_timings.py race "$EX
 node tooling/dev/runtime.mjs qualification run research-a python - cache "$PARQUET_SHA256" < tooling/test/qualify_cloud_node.py
 ```
 
-浏览器 P95 使用两个已经处于 running 的不同策略回测。先用计时执行器分别领取这两项长回测并记录 `load-a.jsonl`、`load-b.jsonl`。对齐浏览器和 Contabo 的 UTC 时钟。运行下列命令后，在打开的桌面浏览器登录资格域名。每组样本并发提交一次内联策略方案、读取一份已发布报告，使用唯一请求编号并占用一次实验额度。按资格账号的可用额度明确指定样本数。任一背景实验提前终结会使本轮测量失败。浏览器逐项记下请求和受理编号。最后以两份节点日志核对不同租约的实际计算覆盖整个浏览器时段，校验成功才采用最近秩法 P95。资格环境授信和地址见[部署说明](deploy/README.md)。
+浏览器 P95 使用两个已经处于 running 的不同策略回测。先用计时执行器分别领取这两项长回测并记录 `load-a.jsonl`、`load-b.jsonl`。对齐浏览器和 Contabo 的 UTC 时钟。运行下列命令后，在打开的桌面浏览器登录资格域名。每组样本并发提交一次内联策略方案、读取一份已发布报告，使用唯一请求编号并占用一次实验额度。按资格账号的可用额度明确指定样本数。任一背景实验提前终结会使本轮测量失败。浏览器逐项记下请求和受理编号。最后以两份节点日志核对不同租约的实际计算覆盖整个浏览器时段，校验器逐条比对提交和受理回执，从原始耗时行复算最近秩法 P95。两份节点日志与浏览器回执都通过才采用该结果。资格环境授信和地址见[部署说明](deploy/README.md)。
 
 ```sh
 node apps/web/scripts/qualification-browser-latency.mjs strategy-request.json "$REPORT_ID" "$RUNNING_A" "$RUNNING_B" "$SAMPLE_COUNT" > browser.jsonl

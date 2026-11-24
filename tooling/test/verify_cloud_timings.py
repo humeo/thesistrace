@@ -3,6 +3,7 @@
 import argparse
 import json
 from datetime import UTC, datetime
+from math import ceil, isfinite
 from pathlib import Path
 
 
@@ -38,9 +39,49 @@ def verify_race(task, nodes):
     return {"race_verified": task, "winning_lease": winner["lease"]}
 
 
+def browser_measurements(rows, summary):
+    samples = summary["samples"]
+    if not 1 <= len(samples) <= 100 or len(samples) != summary["sample_count"]:
+        raise ValueError("Browser sample count does not match the captured rows")
+    request_ids = [sample["request_id"] for sample in samples]
+    experiments = [sample["experiment"] for sample in samples]
+    if (
+        any(not isinstance(value, str) or not value for value in request_ids + experiments)
+        or len(set(request_ids)) != len(samples)
+        or len(set(experiments)) != len(samples)
+    ):
+        raise ValueError("Browser samples must identify distinct requests and experiments")
+    expected = []
+    for request_id, experiment_id in zip(request_ids, experiments, strict=True):
+        expected.extend([("submitting", request_id, None), ("accepted", request_id, experiment_id)])
+    recorded = [
+        (row["event"], row.get("request_id"), row.get("experiment_id"))
+        for row in rows
+        if row.get("event") in {"submitting", "accepted"}
+    ]
+    if recorded != expected:
+        raise ValueError("Browser submission and acceptance receipts do not match the samples")
+    rank = ceil(len(samples) * 0.95) - 1
+    result = {"sample_count": len(samples)}
+    for duration, metric in (
+        ("submit_ms", "submit_p95_ms"),
+        ("report_ms", "read_p95_ms"),
+    ):
+        times = [sample[duration] for sample in samples]
+        if any(
+            type(value) not in (int, float) or not isfinite(value) or value < 0 for value in times
+        ):
+            raise ValueError("Browser samples must contain finite nonnegative durations")
+        result[metric] = sorted(times)[rank]
+        if result[metric] != summary[metric]:
+            raise ValueError("Browser P95 does not match the captured durations")
+    return result
+
+
 def verify_load(browser, nodes):
     sample = one(
-        [r for r in browser if r.get("event") == "browser_samples"], "completed browser measurement"
+        [r for r in browser if r.get("event") == "browser_samples"],
+        "completed browser measurement",
     )
     start, end = utc(sample["start_utc"]), utc(sample["end_utc"])
     if start >= end:
@@ -79,9 +120,7 @@ def verify_load(browser, nodes):
         raise ValueError("Expected two matching strategy backtests on distinct nodes")
     return {
         "load_verified": True,
-        "sample_count": sample["sample_count"],
-        "submit_p95_ms": sample["submit_p95_ms"],
-        "read_p95_ms": sample["read_p95_ms"],
+        **browser_measurements(browser, sample),
     }
 
 

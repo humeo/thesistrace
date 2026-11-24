@@ -44,7 +44,36 @@ def test_running_status_alone_or_wrong_lease_cannot_qualify_browser_latency():
         ]
         for n, e in [("a", "E1"), ("b", "E2")]
     ]
-    browser = [
+    browser = browser_receipts()
+    assert timings.verify_load(browser, nodes)["load_verified"] is True
+    with pytest.raises(ValueError, match="did not span"):
+        timings.verify_load(
+            [*browser[:-1], {**browser[-1], "end_utc": "2026-01-01T00:00:15Z"}], nodes
+        )
+    nodes[1][1]["lease"] = "replacement"
+    with pytest.raises(ValueError, match="ownership changed"):
+        timings.verify_load(browser, nodes)
+
+
+def browser_receipts():
+    samples = [
+        {"request_id": "req-1", "experiment": "E3", "submit_ms": 110, "report_ms": 35},
+        {"request_id": "req-2", "experiment": "E4", "submit_ms": 30, "report_ms": 80},
+        {"request_id": "req-3", "experiment": "E5", "submit_ms": 25, "report_ms": 40},
+    ]
+    rows = []
+    for sample in samples:
+        rows.extend(
+            [
+                {"event": "submitting", "request_id": sample["request_id"]},
+                {
+                    "event": "accepted",
+                    "request_id": sample["request_id"],
+                    "experiment_id": sample["experiment"],
+                },
+            ]
+        )
+    rows.append(
         {
             "event": "browser_samples",
             "start_utc": "2026-01-01T00:00:04Z",
@@ -53,11 +82,35 @@ def test_running_status_alone_or_wrong_lease_cannot_qualify_browser_latency():
             "sample_count": 3,
             "submit_p95_ms": 110,
             "read_p95_ms": 80,
+            "samples": samples,
         }
+    )
+    return rows
+
+
+@pytest.mark.parametrize(
+    "damage", ["missing_receipt", "wrong_p95", "wrong_count", "reused_experiment"]
+)
+def test_browser_summary_requires_complete_admissions_and_reproducible_p95(damage):
+    browser = browser_receipts()
+    nodes = [
+        [
+            receipt(node, experiment, "claim", 0, 1),
+            {
+                **receipt(node, experiment, "publish", 12, 13),
+                "result_ref": "r-" + experiment,
+            },
+        ]
+        for node, experiment in [("a", "E1"), ("b", "E2")]
     ]
-    assert timings.verify_load(browser, nodes)["load_verified"] is True
-    with pytest.raises(ValueError, match="did not span"):
-        timings.verify_load([{**browser[0], "end_utc": "2026-01-01T00:00:15Z"}], nodes)
-    nodes[1][1]["lease"] = "replacement"
-    with pytest.raises(ValueError, match="ownership changed"):
+    if damage == "missing_receipt":
+        del browser[3]
+    elif damage == "wrong_p95":
+        browser[-1]["read_p95_ms"] = 1
+    elif damage == "wrong_count":
+        browser[-1]["sample_count"] = 30
+    else:
+        browser[3]["experiment_id"] = "E3"
+        browser[-1]["samples"][1]["experiment"] = "E3"
+    with pytest.raises(ValueError, match="Browser"):
         timings.verify_load(browser, nodes)
