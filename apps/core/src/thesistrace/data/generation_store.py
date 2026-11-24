@@ -2529,7 +2529,6 @@ class MountedGenerationStore:
         if generation in references:
             return
         root = self._read_family_generation_root(manifest_sha256)
-        _family_generation_descriptor_from_root(manifest_sha256, root)
         references.add(generation)
         families = root["families"]
         assert isinstance(families, list)
