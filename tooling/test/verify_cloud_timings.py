@@ -24,6 +24,44 @@ def one(rows, label):
     return rows[0]
 
 
+def verify_publication(claim, rows):
+    published = one(requests(rows, "publish"), "publication from the claiming node")
+    if any(
+        row.get("event") == "request" and row["phase"] not in {"claim", "renew", "publish"}
+        for row in rows
+    ):
+        raise ValueError("Unexpected request in the successful node log")
+    renewals = requests(rows, "renew")
+    publish_started, publish_finished = utc(published["start_utc"]), utc(published["end_utc"])
+    if not any(r["http"] == 200 and utc(r["end_utc"]) <= publish_started for r in renewals):
+        raise ValueError("Expected an acknowledged renewal before publication")
+    claimed_at = utc(claim["end_utc"])
+    expires = claim["lease_expires"]
+    for entry in sorted(renewals + [published], key=lambda r: utc(r["end_utc"])):
+        if any(entry.get(key) != claim[key] for key in ("node_fingerprint", "task", "lease")):
+            raise ValueError("The lease ownership changed")
+        started_at, ended_at = utc(entry["start_utc"]), utc(entry["end_utc"])
+        if not claimed_at <= started_at <= ended_at:
+            raise ValueError("Lease requests must follow the successful claim")
+        is_renewal = entry["phase"] == "renew"
+        if is_renewal and started_at >= publish_finished:
+            raise ValueError("A renewal was sent after publication")
+        # A heartbeat that overlaps publication can receive 409 when the task becomes terminal.
+        if is_renewal and entry["http"] == 409 and ended_at > publish_started:
+            continue
+        if entry["http"] != 200:
+            raise ValueError("A lease request did not succeed")
+        if ended_at >= datetime.fromtimestamp(expires, UTC):
+            raise ValueError("Continuous lease coverage could not be established")
+        if is_renewal:
+            expires = entry.get("lease_expires")
+            if type(expires) is not int:
+                raise ValueError("A renewal receipt lacks a valid lease expiry")
+    if published.get("result_ref") != "result_" + claim["lease"]:
+        raise ValueError("Publication does not identify the report for the claimed lease")
+    return published
+
+
 def verify_race(task, nodes):
     claims = [one(requests(rows, "claim"), "claim from each node") for rows in nodes]
     if len({r["node_fingerprint"] for r in claims}) != 2 or sorted(r["http"] for r in claims) != [
@@ -36,7 +74,15 @@ def verify_race(task, nodes):
     winner = next(r for r in claims if r["http"] == 200)
     if winner.get("task") != task or not winner.get("lease"):
         raise ValueError("The winner did not claim the specified experiment")
-    return {"race_verified": task, "winning_lease": winner["lease"]}
+    winner_rows, idle_rows = nodes if claims[0]["http"] == 200 else reversed(nodes)
+    if any(row.get("event") == "request" and row["phase"] != "claim" for row in idle_rows):
+        raise ValueError("The idle node made another task request after its claim")
+    published = verify_publication(winner, winner_rows)
+    return {
+        "race_verified": task,
+        "winning_lease": winner["lease"],
+        "result_ref": published["result_ref"],
+    }
 
 
 def browser_measurements(rows, summary):
@@ -89,7 +135,6 @@ def verify_load(browser, nodes):
     tasks, identities = set(), set()
     for rows in nodes:
         first = one(requests(rows, "claim"), "background claim")
-        published = one(requests(rows, "publish"), "background publication")
         if (
             first["kind"] != "strategy_backtest"
             or first["http"] != 200
@@ -98,22 +143,9 @@ def verify_load(browser, nodes):
             raise ValueError(
                 "The background strategy had not started before the browser measurement"
             )
-        if (
-            published["http"] != 200
-            or not published.get("result_ref")
-            or utc(published["start_utc"]) < end
-        ):
+        published = verify_publication(first, rows)
+        if utc(published["start_utc"]) < end:
             raise ValueError("The background strategy did not span the browser measurement")
-        expires = first["lease_expires"]
-        for entry in sorted(requests(rows, "renew") + [published], key=lambda r: utc(r["end_utc"])):
-            if (
-                any(entry.get(key) != first[key] for key in ("node_fingerprint", "task", "lease"))
-                or entry["http"] != 200
-            ):
-                raise ValueError("Background lease ownership changed")
-            if utc(entry["end_utc"]) >= datetime.fromtimestamp(expires, UTC):
-                raise ValueError("Continuous lease coverage could not be established")
-            expires = entry.get("lease_expires", expires)
         tasks.add(first["task"])
         identities.add(first["node_fingerprint"])
     if len(identities) != 2 or len(tasks) != 2 or tasks != set(sample["background_backtests"]):

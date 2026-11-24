@@ -96,7 +96,7 @@ TuShare 固定原始值回归使用 `tests/fixtures/tushare-recorded-values/` �
 
 ### 云端发布资格测量
 
-在隔离资格环境记录测量的 Git 提交、Worker 部署版本、Contabo 镜像摘要、行情版本及并发度。在专用队列只放一项指定实验，停下资格环境的常驻研究执行器后，在两个终端对两个身份使用同一预期实验和同一 UTC 起跑时刻（第二个终端换为 `research-b`，日志换为 `node-b.jsonl`）。命令逐条保存领取和续租回执，即使节点中断也可核对。用 `verify_cloud_timings.py race` 核实两次领取区间重叠、身份不同、一端获选、一端空闲。租约接手场景还要单独中断持有者并等待原租约实际到期，由另一个节点发布同一实验。领取脚本会计时一次真实续租和发布。`input` 按已发布 Parquet 的 SHA-256 记录 Contabo 挂载卷首次及重复读取的耗时和字节数。`report` 按已发布报告的清单对象键记录 R2 读回。
+在隔离资格环境记录测量的 Git 提交、Worker 部署版本、Contabo 镜像摘要、行情版本及并发度。在专用队列只放一项指定实验，停下资格环境的常驻研究执行器后，在两个终端对两个身份使用同一预期实验和同一 UTC 起跑时刻（第二个终端换为 `research-b`，日志换为 `node-b.jsonl`）。命令逐条保存领取、续租和发布回执，即使节点中断也可核对。用 `verify_cloud_timings.py race` 核实两次领取区间重叠、身份不同、一端取得有效租约并唯一发布指定实验、一端空闲。校验通过时记录报告引用 `result_ref`。租约接手场景还要单独中断持有者并等待原租约实际到期，由另一个节点发布同一实验。`input` 按已发布 Parquet 的 SHA-256 记录 Contabo 挂载卷首次及重复读取的耗时和字节数。`report` 按已发布报告的清单对象键记录 R2 读回。
 
 ```sh
 node tooling/dev/runtime.mjs qualification run research-a python - claim "$EXPERIMENT_ID" --start-at "$START_UTC" < tooling/test/qualify_cloud_node.py > node-a.jsonl
