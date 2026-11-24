@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import { test } from "node:test";
 import {fileURLToPath} from "node:url";
 import { sessionEncryption } from "@workos/authkit-session";
-import {createTestHarness} from "wrangler";
+import {exportJWK,generateKeyPair,SignJWT} from "jose";
+import {createTestHarness,unstable_readConfig} from "wrangler";
 import { loadMomentumReport, publishMomentumFixture } from "./momentum-fixture.mjs";
 import { workspaceClient } from "./workspace-client.mjs";
 import {seedReaderBoundaries,verifyReaderBoundaries} from "./reader-qualification.mjs";
@@ -96,20 +100,67 @@ test("an unexpected MCP authorization failure leaves a redacted operational diag
 });
 
 test("Workerd introspects a valid bearer and rejects an upstream redirect",async t=>{
-  const root=fileURLToPath(new URL("../../",import.meta.url));
-  const harness=createTestHarness({root,workers:[{config:{
-    name:"workos-introspection-acceptance",main:"worker/test/workos-introspection-worker-fixture.mjs",
-    compatibility_date:"2026-11-19",compatibility_flags:["nodejs_compat"],
-  }}]});
-  await harness.listen();
-  t.after(()=>harness.close());
-  const worker=harness.getWorker();
-  const accepted=await worker.fetch("https://workspace-fixture.invalid/accepted");
-  assert.equal(accepted.status,200,await accepted.clone().text());
-  assert.deepEqual(await accepted.json(),{
-    subject:"user_fixture",scopes:["research:read"],introspectionModes:["manual"],
+  const {compatibility_date,compatibility_flags}=unstable_readConfig({
+    config:fileURLToPath(new URL("../../wrangler.jsonc",import.meta.url)),
   });
-  const redirected=await worker.fetch("https://workspace-fixture.invalid/redirected");
+  const issuer="https://workos-fixture.invalid";
+  const origin="https://workspace-fixture.invalid";
+  const destination="https://redirect-fixture.invalid/";
+  const subject="user_fixture";
+  const gatewayClientId="client_gateway";
+  const gatewayClientSecret="fixture-secret";
+  const clientId="client_reader";
+  const {privateKey,publicKey}=await generateKeyPair("RS256");
+  const jwk={...await exportJWK(publicKey),alg:"RS256",kid:"fixture"};
+  const token=await new SignJWT({scope:"research:read",client_id:clientId})
+    .setProtectedHeader({alg:"RS256",kid:jwk.kid}).setIssuer(issuer)
+    .setAudience(origin+"/mcp").setSubject(subject).setExpirationTime("5m").sign(privateKey);
+  const grant={active:true,token_type:"access_token",iss:issuer,sub:subject,client_id:clientId};
+  const introspected=new Set();
+  let destinationRequests=0;
+  let redirect=false;
+  // Wrangler forwards outbound requests to the host after Workerd handles fetch options.
+  t.mock.method(globalThis,"fetch",async (input,request)=>{
+    if(input===issuer+"/oauth2/jwks")return Response.json({keys:[jwk]});
+    if(input===issuer+"/oauth2/introspection"){
+      const form=new URLSearchParams(await request.text());
+      assert.equal(request.method,"POST");
+      assert.ok(form.get("token")===token,"introspection must submit the presented bearer");
+      assert.ok(form.get("client_id")===gatewayClientId &&
+        form.get("client_secret")===gatewayClientSecret,"introspection must use the gateway client");
+      introspected.add(redirect ? "redirected" : "accepted");
+      return redirect ? Response.redirect(destination,307) : Response.json(grant);
+    }
+    if(input===destination){
+      destinationRequests++;
+      return Response.json(grant);
+    }
+    throw new Error("Unexpected outbound fixture request");
+  });
+  const root=await mkdtemp(join(tmpdir(),"thesistrace-workerd-"));
+  const harness=createTestHarness({root,workers:[{config:{
+    name:"workos-introspection-acceptance",
+    main:fileURLToPath(new URL("./workos-introspection-worker-fixture.mjs",import.meta.url)),
+    compatibility_date,compatibility_flags,
+    vars:{
+      THESISTRACE_PUBLIC_ORIGIN:origin,WORKOS_CONNECT_ISSUER:issuer,
+      WORKOS_CONNECT_CLIENT_ID:gatewayClientId,WORKOS_CONNECT_CLIENT_SECRET:gatewayClientSecret,
+    },
+  }}]});
+  t.after(async ()=>{
+    try{await harness.close();}
+    finally{await rm(root,{recursive:true,force:true});}
+  });
+  await harness.listen();
+  const worker=harness.getWorker();
+  const requestOptions={headers:{Authorization:"Bearer "+token}};
+  const accepted=await worker.fetch(origin,requestOptions);
+  assert.equal(accepted.status,200,await accepted.clone().text());
+  assert.deepEqual(await accepted.json(),{subject,scopes:["research:read"]});
+  redirect=true;
+  const redirected=await worker.fetch(origin,requestOptions);
   assert.equal(redirected.status,503);
-  assert.deepEqual(await redirected.json(),{error:"TEMPORARILY_UNAVAILABLE",introspectionModes:["manual"]});
+  assert.deepEqual(await redirected.json(),{error:"TEMPORARILY_UNAVAILABLE",stage:"token_introspection"});
+  assert.deepEqual(introspected,new Set(["accepted","redirected"]));
+  assert.equal(destinationRequests,0);
 });
