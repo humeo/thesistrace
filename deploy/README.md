@@ -19,9 +19,14 @@
 ```sh
 pnpm --dir apps/web build
 node apps/web/scripts/cloud-release.mjs qualification-config "$QUALIFICATION_D1_UUID"
-export QA_CONFIG="$PWD/apps/web/.wrangler/qualification/wrangler.json"
-pnpm --dir apps/web exec wrangler deploy --dry-run --config "$QA_CONFIG"
-pnpm --dir apps/web exec wrangler d1 migrations apply thesistrace-qualification --remote --config "$QA_CONFIG"
+```
+
+将资格环境已确认的数据读取服务以 `DATASETS` 绑定添加到生成的资格配置，然后运行预演和部署。发布命令要求每个环境恰好配置一个支持 HTTP `fetch` 的 `DATASETS` 服务，资格配置不得复用正式环境的数据服务。网关通过该绑定读取 Contabo 的数据目录和索引。[Cloudflare 服务绑定](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/http/) · [Cloudflare VPC Service](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/)
+
+```sh
+QA_CONFIG=$(node apps/web/scripts/cloud-release.mjs check qualification) &&
+pnpm --dir apps/web exec wrangler deploy --dry-run --env="" --config "$QA_CONFIG" &&
+pnpm --dir apps/web exec wrangler d1 migrations apply thesistrace-qualification --remote --env="" --config "$QA_CONFIG" &&
 node apps/web/scripts/cloud-release.mjs deploy qualification /etc/thesistrace/qualification-worker.json
 ```
 
@@ -48,7 +53,8 @@ node tooling/dev/runtime.mjs qualification node-identities > /etc/thesistrace/qu
 将指纹文件交给运行 Wrangler 的发布机，再向目标数据库登记。相同指纹可重复登记；同名节点的指纹改变时整条登记失败。旧指纹在分配角色后重新启用。研究节点只领取研究与跟踪任务，数据节点只领取数据更新。随后在 Contabo 启动并检查节点；容器健康状态取决于最近一次获网关确认的领取或续租。
 
 ```sh
-pnpm --dir apps/web exec wrangler d1 execute thesistrace-qualification --config "$QA_CONFIG" --remote --file /path/to/qualification-identities.sql
+QA_CONFIG=$(node apps/web/scripts/cloud-release.mjs check qualification) &&
+pnpm --dir apps/web exec wrangler d1 execute thesistrace-qualification --env="" --config "$QA_CONFIG" --remote --file /path/to/qualification-identities.sql
 ```
 
 需要接入保留数据时，先执行[首次接入保留的回测输入](#首次接入保留的回测输入)。资格数据执行器此时应处于停止状态。
@@ -84,9 +90,12 @@ pnpm qualification run --volume "$RETAINED_BENCHMARK_FILE:/retained-index.json:r
 
 结束验收计算任务后，在 Contabo 用 `pnpm qualification down` 停止资格节点。为正式环境选择 `/etc/thesistrace/compute.env` 并执行 `pnpm config:init --production`，填写正式网关及存储凭据。用 `node tooling/dev/runtime.mjs production node-identities` 生成正式节点指纹。进入切换窗口后从通过验收的部署分支执行下列命令。需要接入保留数据时，先用 `pnpm prod run` 完成[首次接入保留的回测输入](#首次接入保留的回测输入)，再用 `pnpm prod validate` 和 `pnpm prod up` 启动正式计算节点。
 
+进入正式切换前，先在 `apps/web/wrangler.jsonc` 配置并核对正式环境的 `DATASETS` 绑定。配置检查通过后再执行 D1 迁移及节点登记。
+
 ```sh
-pnpm --dir apps/web exec wrangler d1 migrations apply thesistrace-workspace --config wrangler.jsonc --remote
-pnpm --dir apps/web exec wrangler d1 execute thesistrace-workspace --config wrangler.jsonc --remote --file /path/to/product-identities.sql
+node apps/web/scripts/cloud-release.mjs check product &&
+pnpm --dir apps/web exec wrangler d1 migrations apply thesistrace-workspace --env="" --config wrangler.jsonc --remote &&
+pnpm --dir apps/web exec wrangler d1 execute thesistrace-workspace --env="" --config wrangler.jsonc --remote --file /path/to/product-identities.sql &&
 node apps/web/scripts/cloud-release.mjs deploy product /etc/thesistrace/product-worker.json
 ```
 
