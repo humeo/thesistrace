@@ -6,6 +6,7 @@ import {dailyChildren,datasetKey,manifestChildren,permittedMember} from "./datas
 import {createHash} from "node:crypto";
 import {MiB,streamManifest} from "./large-manifest.mjs";
 import {validBenchmark} from "./benchmark-contract.mjs";
+import {datasetRequestKey} from "./operator-data.mjs";
 
 const digest=z.string().regex(/^[0-9a-f]{64}$/);
 const identifier=z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/);
@@ -214,7 +215,7 @@ export function mountDatasetCompute(app) {
   const base="/internal/compute/datasets";
   app.post(base+"/claim",async c=>{
     const initialImportKey=c.req.query("initial_import_key") ?? null;
-    if(initialImportKey!==null && !identifier.safeParse(initialImportKey).success)
+    if(initialImportKey!==null && !datasetRequestKey.safeParse(initialImportKey).success)
       throw new ResearchError("INVALID_INPUT","Invalid initial import request key");
     const row=await c.env.DB.prepare(`UPDATE dataset_refreshes SET status='running',phase='preparation',attempt_count=attempt_count+1,
       base_ref=${head},lease_node=?,lease_id=?,lease_expires=unixepoch()+120,release_sha256=NULL,verified_pages=0,

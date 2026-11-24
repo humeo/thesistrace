@@ -147,21 +147,22 @@ test("an initial import claims only its designated request while the dataset hea
   };
   const claim=key=>gateway.fetch(new Request(origin+"/internal/compute/datasets/claim?"+
     new URLSearchParams({initial_import_key:key}),{method:"POST",headers:{Authorization:"Bearer "+token}}),env);
+  const importKey="导入: Contabo";
   await post("first-ordinary-update");
-  await post("initial-import");
+  await post(importKey);
   assert.equal((await claim("different-request")).status,204);
-  const response=await claim("initial-import");
+  const response=await claim(importKey);
   assert.equal(response.status,200);
   const lease=await response.json();
-  assert.equal(lease.idempotency_key,"initial-import");
+  assert.equal(lease.idempotency_key,importKey);
   assert.equal(lease.base_ref,null);
   assert.equal(await env.DB.prepare("SELECT status FROM dataset_refreshes WHERE idempotency_key=?")
     .bind("first-ordinary-update").first("status"),"accepted");
 
   await env.DB.prepare("UPDATE dataset_refreshes SET lease_expires=0 WHERE idempotency_key=?")
-    .bind("initial-import").run();
+    .bind(importKey).run();
   await publishRunFixture(env);
-  assert.equal((await claim("initial-import")).status,204);
+  assert.equal((await claim(importKey)).status,204);
   assert.equal(await env.DB.prepare("SELECT attempt_count FROM dataset_refreshes WHERE idempotency_key=?")
-    .bind("initial-import").first("attempt_count"),1);
+    .bind(importKey).first("attempt_count"),1);
 });

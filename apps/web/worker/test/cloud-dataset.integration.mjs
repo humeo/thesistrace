@@ -36,21 +36,23 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
     assert.equal(response.status,200,await response.clone().text());
     return response.json();
   };
-  function python(cache,args,nodeToken=token) {
+  function python(cache,args,nodeToken=token,nodeOrigin=origin) {
     const machine={
-      AWS_EC2_METADATA_DISABLED:"true",THESISTRACE_INTERNAL_API_ORIGIN:origin,
+      AWS_EC2_METADATA_DISABLED:"true",THESISTRACE_INTERNAL_API_ORIGIN:nodeOrigin,
       THESISTRACE_COMPUTE_TOKEN:nodeToken,THESISTRACE_DATA_MOUNT:path.join(dir,cache),
-      THESISTRACE_S3_ENDPOINT_URL:origin,THESISTRACE_S3_BUCKET:"test-bucket",THESISTRACE_S3_REGION:"auto",
+      THESISTRACE_S3_ENDPOINT_URL:nodeOrigin,THESISTRACE_S3_BUCKET:"test-bucket",THESISTRACE_S3_REGION:"auto",
       THESISTRACE_S3_ACCESS_KEY_ID:"fixture",THESISTRACE_S3_SECRET_ACCESS_KEY:"not-an-external-key"};
     const image=process.env.THESISTRACE_TEST_COMPUTE_IMAGE;
-    if(!image) return run("uv",["run","--project","apps/core","python","-m",...args],{
+    const pythonArgs=args[0]==="-c" ? args : ["-m",...args];
+    if(!image) return run("uv",["run","--project","apps/core","python",...pythonArgs],{
       cwd:root,env:{...process.env,...machine,PYTHONPATH:path.join(root,"apps/core/src")}});
-    const host=origin.replace("127.0.0.1","host.docker.internal");
+    const host=nodeOrigin.replace("127.0.0.1","host.docker.internal");
     const bindings={...machine,THESISTRACE_INTERNAL_API_ORIGIN:host,THESISTRACE_S3_ENDPOINT_URL:host,
       THESISTRACE_DATA_MOUNT:"/case/"+cache};
     const paths=args.slice(1).map(arg=>arg.replace(fixtures,"/fixtures").replace(dir,"/case"));
     const binary=args[0]==="thesistrace.entrypoints.data_operator" ? ["thesistrace-data-operator"] :
-      args[0]==="thesistrace.entrypoints.worker" ? ["thesistrace-core-worker"] : ["python","-m",args[0]];
+      args[0]==="thesistrace.entrypoints.worker" ? ["thesistrace-core-worker"] :
+      args[0]==="-c" ? ["python","-c"] : ["python","-m",args[0]];
     return run("docker",["run","--rm","--cpus=2","--memory=2g","-v",dir+":/case","-v",fixtures+":/fixtures:ro",
       ...Object.keys(bindings).flatMap(key=>["--env",key]),image,...binary,...paths],{cwd:root,env:{...process.env,...bindings}});
   }
@@ -177,4 +179,89 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
     await checkOperatorDataDesktop(t,operator);
   }
   await checkDatasetVariant(env,operator,token,published,"large-indicator");
+
+  await t.test("initial import publishes retained inputs and a fresh research node reads them",async t=>{
+    const index=await (await env.REPORTS.get("data/benchmarks/"+admission.benchmark_sha256+".json")).json();
+    const legacyIndex=JSON.stringify({...index,version:1,contract_version:"tushare-csi300-price-index-open-v1",
+      levels:index.levels.map(({session,open_level})=>({session,open_level}))});
+    const benchmarkDigest=createHash("sha256").update(legacyIndex).digest("hex");
+    const legacyPath=path.join(dir,"retained-index.json");
+    await writeFile(legacyPath,legacyIndex);
+    const prepareLegacyHead=`
+import json
+import os
+import sys
+from datetime import datetime
+from thesistrace.data.generation_store import MountedGenerationStore
+from thesistrace.data.head_store import MountedDatasetHeadStore
+
+root = os.environ["THESISTRACE_DATA_MOUNT"]
+store = MountedGenerationStore(root)
+heads = MountedDatasetHeadStore(root)
+generation, benchmark, at = sys.argv[1:]
+source = store.inspect_root(generation)
+industry = next(f for f in source.families if f.family_id == "equity.industry_membership")
+clock = datetime.fromisoformat(at)
+legacy = store.compose_industry_candidate(
+    generation, industry.manifest_sha256, prepared_at=clock, publication_coordinate="0" * 64
+)
+with heads.resolved_descriptor_candidate(legacy.manifest_sha256) as head:
+    heads.compare_and_swap_pointer_resolved(
+        expected_generation_manifest_sha256=None, candidate=head, prepared_at=clock,
+        benchmark_snapshot_sha256=benchmark,
+    )
+print(json.dumps({
+    "generation": legacy.manifest_sha256,
+    "industry": source.industry_publication_coordinate,
+    "data_identity": source.data_identity,
+}))
+`;
+    const {stdout}=await python("node-a",["-c",prepareLegacyHead,admission.generation_sha256,benchmarkDigest,index.published_at]);
+    const source=JSON.parse(stdout);
+    const target=await workspaceClient(t);
+    const targetEnv=target.env;
+    targetEnv.WORKOS_OPERATOR_ORGANIZATION_ID="org_operations";
+    const targetOperator=await target.restFor(target.subject,{org_id:"org_operations",permissions:["data:manage"]});
+    const targetOrigin=await nodeBridge(t,targetEnv);
+    for(const [id,role,credential] of [["collector","dataset",token],["research","research",researchToken]]) {
+      await targetEnv.DB.prepare("INSERT INTO compute_nodes(node_id,role,token_sha256) VALUES(?,?,?)")
+        .bind(id,role,createHash("sha256").update(credential).digest("hex")).run();
+    }
+    const send=(suffix,body)=>targetOperator("/api/operator/data/refreshes/"+suffix,{method:"POST",body:JSON.stringify(body)});
+    const targetDetail=async command=>(await targetOperator("/api/operator/data/refreshes/dataset?"+new URLSearchParams(command))).json();
+    const original={...first,idempotency_key:"retained-import"};
+    const importOnce=(key,file)=>python("node-a",["thesistrace.migrations.retained_dataset","--request-key",key,
+      "--generation-sha256",source.generation,"--industry-source-sha256",source.industry,
+      "--benchmark-sha256",benchmarkDigest,"--benchmark-file",file],token,targetOrigin);
+    assert.equal((await send("dataset",original)).status,202);
+    await assert.rejects(importOnce(original.idempotency_key,path.join(dir,"missing-index.json")),error=>error.code===1);
+    assert.equal((await targetDetail(original)).status,"failed");
+    assert.equal(await targetEnv.DB.prepare("SELECT COUNT(*) AS n FROM data_versions").first("n"),0);
+
+    const retry={kind:"dataset",target:original.as_of,source_idempotency_key:original.idempotency_key,new_idempotency_key:"retry-retained"};
+    assert.equal((await send("retry",retry)).status,202);
+    await importOnce(retry.new_idempotency_key,legacyPath);
+    const imported=await targetDetail({...original,idempotency_key:retry.new_idempotency_key});
+    assert.equal(imported.status,"succeeded",JSON.stringify(imported));
+    assert.equal((await send("retry",retry)).status,202);
+    assert.equal((await targetDetail({...original,idempotency_key:retry.new_idempotency_key})).data_ref,imported.data_ref);
+    assert.equal(await targetEnv.DB.prepare("SELECT COUNT(*) AS n FROM data_versions").first("n"),1);
+    assert.notEqual(imported.data_ref,v1);
+    const importedAdmission=await (await targetEnv.REPORTS.get("data/versions/"+imported.data_ref+".json")).json();
+    const importedGeneration=importedAdmission.generation_sha256;
+    const importedRootKey="data/manifests/sha256/"+importedGeneration.slice(0,2)+"/"+importedGeneration+".json";
+    const importedRoot=await (await targetEnv.REPORTS.get(importedRootKey)).json();
+    assert.equal(importedRoot.data_identity,source.data_identity);
+    const importedIndex=await (await targetEnv.REPORTS.get("data/benchmarks/"+importedAdmission.benchmark_sha256+".json")).json();
+    assert.deepEqual(importedIndex.levels,JSON.parse(legacyIndex).levels.map(level=>({...level,close_level:null})));
+
+    const submitted=await target.rest("/api/experiments",{method:"POST",body:JSON.stringify({...experiment,request_id:"read-retained"})});
+    assert.equal(submitted.status,202,await submitted.clone().text());
+    const receipt=await submitted.json();
+    await python("cold-retained-research",["thesistrace.entrypoints.worker","--role","research","--once"],researchToken,targetOrigin);
+    const detail=await (await target.rest("/api/experiments/"+receipt.experiment_id)).json();
+    assert.equal(detail.state,"succeeded",JSON.stringify(detail));
+    const result=await (await target.rest("/api/results/"+detail.result_ref)).json();
+    assert.equal(result.data_ref,imported.data_ref);
+  });
 });

@@ -22,7 +22,7 @@ from thesistrace.data.financial_collection import (
 )
 from thesistrace.data.generation_store import MountedGenerationStore
 from thesistrace.data.head_store import MountedDatasetHeadStore
-from thesistrace.migrations.retained_dataset import prepare_retained
+from thesistrace.migrations.retained_dataset import convert_benchmark, prepare_retained
 
 FIXTURES = Path(__file__).resolve().parents[4] / "tests/fixtures"
 NOW = datetime(2026, 8, 12, tzinfo=UTC)
@@ -185,11 +185,12 @@ def test_initial_import_preserves_the_pinned_families_without_filling_benchmark_
         ],
     }).encode()
     old_benchmark.write_bytes(body)
+    benchmark_sha256 = sha256(body).hexdigest()
     heads = MountedDatasetHeadStore(tmp_path)
     with heads.resolved_descriptor_candidate(legacy.manifest_sha256) as head:
         pinned = heads.compare_and_swap_pointer_resolved(
             expected_generation_manifest_sha256=None, candidate=head, prepared_at=NOW,
-            benchmark_snapshot_sha256=sha256(body).hexdigest(),
+            benchmark_snapshot_sha256=benchmark_sha256,
         )
     stages = []
     claim = {"base_ref": None, "as_of": "2026-08-05T07:00:00Z"}
@@ -197,7 +198,8 @@ def test_initial_import_preserves_the_pinned_families_without_filling_benchmark_
     def prepare(selected_head, request):
         return prepare_retained(
             selected_head, current.industry_publication_coordinate, old_benchmark,
-            store, request, None, lambda *event: stages.append(event), lambda: None,
+            benchmark_sha256, store, request, None,
+            lambda *event: stages.append(event), lambda: None,
         )
 
     with pytest.raises(ValueError, match="pinned source Head"):
@@ -210,6 +212,9 @@ def test_initial_import_preserves_the_pinned_families_without_filling_benchmark_
     with pytest.raises(ValueError, match="pinned Head"):
         prepare(legacy.manifest_sha256, claim)
     assert stages == []
+    old_benchmark.unlink()
+    with pytest.raises(ValueError, match="Could not read the retained Head or benchmark snapshot"):
+        prepare(legacy.manifest_sha256, claim)
     old_benchmark.write_bytes(body)
     imported, benchmark_body = prepare(legacy.manifest_sha256, claim)
     assert imported.data_identity == legacy.data_identity
@@ -217,6 +222,9 @@ def test_initial_import_preserves_the_pinned_families_without_filling_benchmark_
     assert heads.current_pointer() == pinned
     benchmark = decode_snapshot(benchmark_body)
     assert tuple(benchmark.level_by_session) == legacy.research_sessions
+    non_earliest_market = legacy.research_sessions[1:]
+    assert non_earliest_market
+    assert convert_benchmark(body, benchmark_sha256, non_earliest_market) == benchmark_body
     assert all(level.close_level is None for level in benchmark.levels)
     assert stages == [
         (phase, "succeeded", legacy.data_through_session)
@@ -241,3 +249,16 @@ def test_initial_import_preserves_the_pinned_families_without_filling_benchmark_
     )
     assert cold.validate_generation(restored).data_identity == legacy.data_identity
     assert restored_benchmark == benchmark
+
+    # The source operator can otherwise rebind another index under the same data generation.
+    replacement = body.replace(b'"3000"', b'"3001"')
+    old_benchmark.write_bytes(replacement)
+    with heads.resolved_descriptor_candidate(legacy.manifest_sha256) as head:
+        heads.compare_and_swap_pointer_resolved(
+            expected_generation_manifest_sha256=legacy.manifest_sha256,
+            candidate=head,
+            prepared_at=NOW,
+            benchmark_snapshot_sha256=sha256(replacement).hexdigest(),
+        )
+    with pytest.raises(ValueError, match="pinned source Head"):
+        prepare(legacy.manifest_sha256, claim)

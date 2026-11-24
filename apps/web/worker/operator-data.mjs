@@ -4,11 +4,11 @@ import {dataOverview} from "./catalog.mjs";
 import {ResearchError} from "./errors.mjs";
 
 const timestamp=z.string().datetime({offset:true}).transform(value=>new Date(value).toISOString());
-const key=z.string().min(1).max(512).refine(value=>value.trim()===value);
-const submit=z.object({as_of:timestamp,idempotency_key:key}).strict();
-const action=z.object({kind:z.literal("dataset"),target:timestamp,source_idempotency_key:key}).strict();
-const retry=action.extend({new_idempotency_key:key}).refine(v=>v.new_idempotency_key!==v.source_idempotency_key);
-const familyQuery=z.object({idempotency_key:key,observation_through_session:z.string().date()}).strict();
+export const datasetRequestKey=z.string().min(1).max(512).refine(value=>value.trim()===value);
+const submit=z.object({as_of:timestamp,idempotency_key:datasetRequestKey}).strict();
+const action=z.object({kind:z.literal("dataset"),target:timestamp,source_idempotency_key:datasetRequestKey}).strict();
+const retry=action.extend({new_idempotency_key:datasetRequestKey}).refine(v=>v.new_idempotency_key!==v.source_idempotency_key);
+const familyQuery=z.object({idempotency_key:datasetRequestKey,observation_through_session:z.string().date()}).strict();
 const statusQuery=z.object({cursor:z.string().max(2048).optional()}).strict();
 const modified="strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 const conflict=()=>new ResearchError("IDEMPOTENCY_CONFLICT","The key refers to a different update");

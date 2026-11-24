@@ -47,6 +47,11 @@ node tooling/dev/runtime.mjs qualification node-identities > /etc/thesistrace/qu
 
 ```sh
 pnpm --dir apps/web exec wrangler d1 execute thesistrace-qualification --config "$QA_CONFIG" --remote --file /path/to/qualification-identities.sql
+```
+
+需要接入保留数据时，先执行[首次接入保留的回测输入](#首次接入保留的回测输入)。资格数据执行器此时应处于停止状态。
+
+```sh
 pnpm qualification up
 pnpm qualification status
 ```
@@ -63,6 +68,7 @@ pnpm qualification run --volume "$RETAINED_BENCHMARK_FILE:/retained-index.json:r
   --request-key "$DATA_REQUEST_KEY" \
   --generation-sha256 "$RETAINED_GENERATION_SHA256" \
   --industry-source-sha256 "$RETAINED_INDUSTRY_SHA256" \
+  --benchmark-sha256 "$RETAINED_BENCHMARK_SHA256" \
   --benchmark-file /retained-index.json
 ```
 
@@ -72,7 +78,7 @@ pnpm qualification run --volume "$RETAINED_BENCHMARK_FILE:/retained-index.json:r
 
 在资格环境完成真实授权、双节点争领和接手、跨云耗时、研究发布、通知及恢复验收，记录镜像摘要、Worker 版本和测量样本。确定保留数据范围后冻结原写入，执行经过演练的备份、迁移与核对；若迁移失败，按对应版本恢复并核对源报告。[工作区验收](../docs/design/personal-research-workspace.md#开发期切换与部署验收)
 
-结束验收计算任务后，在 Contabo 用 `pnpm qualification down` 停止资格节点。为正式环境选择 `/etc/thesistrace/compute.env` 并执行 `pnpm config:init --production`，填写正式网关及存储凭据。用 `node tooling/dev/runtime.mjs production node-identities` 生成正式节点指纹。进入切换窗口后从通过验收的部署分支执行下列命令，再用 `pnpm prod validate` 和 `pnpm prod up` 启动正式计算节点。
+结束验收计算任务后，在 Contabo 用 `pnpm qualification down` 停止资格节点。为正式环境选择 `/etc/thesistrace/compute.env` 并执行 `pnpm config:init --production`，填写正式网关及存储凭据。用 `node tooling/dev/runtime.mjs production node-identities` 生成正式节点指纹。进入切换窗口后从通过验收的部署分支执行下列命令。需要接入保留数据时，先用 `pnpm prod run` 完成[首次接入保留的回测输入](#首次接入保留的回测输入)，再用 `pnpm prod validate` 和 `pnpm prod up` 启动正式计算节点。
 
 ```sh
 pnpm --dir apps/web exec wrangler d1 migrations apply thesistrace-workspace --config wrangler.jsonc --remote
