@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from sys import intern
+from typing import Literal
 
 import numpy as np
 import pyarrow as pa
@@ -162,6 +163,9 @@ class HistoricalInstrumentLifecycle:
 class GenerationFileRef:
     kind: str
     sha256: str
+
+
+_PublicationManifest = tuple[Literal["generation", "financial_candidate"], str]
 
 
 class MountedGenerationStore:
@@ -2518,12 +2522,25 @@ class MountedGenerationStore:
         return _MARKET_CANDIDATE_TABLE_SPEC_BY_NAME[table_name], table_reference
 
     def referenced_files(self, manifest_sha256: str) -> frozenset[GenerationFileRef]:
+        return self._collect_referenced_files([("generation", manifest_sha256)])
+
+    def _collect_referenced_files(
+        self, pending: list[_PublicationManifest]
+    ) -> frozenset[GenerationFileRef]:
         references: set[GenerationFileRef] = set()
-        self._collect_generation_files(manifest_sha256, references)
+        while pending:
+            kind, digest = pending.pop()
+            if kind == "generation":
+                self._collect_generation_files(digest, references, pending)
+            else:
+                self._collect_financial_files(digest, references, pending)
         return frozenset(references)
 
     def _collect_generation_files(
-        self, manifest_sha256: str, references: set[GenerationFileRef]
+        self,
+        manifest_sha256: str,
+        references: set[GenerationFileRef],
+        pending: list[_PublicationManifest],
     ) -> None:
         generation = GenerationFileRef("manifest", manifest_sha256)
         if generation in references:
@@ -2548,7 +2565,7 @@ class MountedGenerationStore:
                 references.update(_indicator_file_references(family_sha256, indicator))
                 continue
             if family.get("family_id") == "equity.financial_pit":
-                self._collect_financial_files(family_sha256, references)
+                pending.append(("financial_candidate", family_sha256))
                 continue
             references.add(reference)
             family_manifest = self._read_manifest(family_sha256)
@@ -2682,9 +2699,7 @@ class MountedGenerationStore:
             FinancialCandidateStore(self._root).validate_stored(manifest_sha256)
         except FinancialCandidateError as error:
             raise GenerationStoreError("Financial retained candidate is invalid") from error
-        references: set[GenerationFileRef] = set()
-        self._collect_financial_files(manifest_sha256, references)
-        return frozenset(references)
+        return self._collect_referenced_files([("financial_candidate", manifest_sha256)])
 
     def industry_candidate_referenced_files(
         self,
@@ -2732,38 +2747,47 @@ class MountedGenerationStore:
             raise GenerationStoreError("Industry retained raw batch is invalid") from error
 
     def _collect_financial_files(
-        self, manifest_sha256: str, references: set[GenerationFileRef]
+        self,
+        manifest_sha256: str,
+        references: set[GenerationFileRef],
+        pending: list[_PublicationManifest],
     ) -> None:
         candidate = GenerationFileRef("manifest", manifest_sha256)
         if candidate in references:
             return
         references.add(candidate)
         manifest = self._read_manifest(manifest_sha256)
+        source_generation = manifest.get("source_generation_manifest_sha256")
+        if isinstance(source_generation, str):
+            pending.append(("generation", source_generation))
         source_collection = manifest.get("source_collection")
         if isinstance(source_collection, Mapping):
             prior_candidate = source_collection.get("prior_candidate_manifest_sha256")
             if isinstance(prior_candidate, str):
-                self._collect_financial_files(prior_candidate, references)
-        source_generation = manifest.get("source_generation_manifest_sha256")
-        if isinstance(source_generation, str):
-            self._collect_generation_files(source_generation, references)
+                pending.append(("financial_candidate", prior_candidate))
         tables = manifest.get("tables")
         if isinstance(tables, list):
             for table in tables:
                 if not isinstance(table, Mapping):
                     continue
                 table_sha256 = str(table.get("manifest_sha256"))
-                references.add(GenerationFileRef("manifest", table_sha256))
+                table_reference = GenerationFileRef("manifest", table_sha256)
+                if table_reference in references:
+                    continue
+                references.add(table_reference)
                 table_manifest = self._read_manifest(table_sha256)
                 base_sha256 = _financial_base_table_manifest_sha256(table_manifest)
-                seen_base_manifests: set[str] = set()
+                seen_base_manifests = {table_sha256}
                 while base_sha256 is not None:
                     if base_sha256 in seen_base_manifests:
                         raise GenerationStoreError(
                             "Financial retained candidate has a cyclic table base"
                         )
                     seen_base_manifests.add(base_sha256)
-                    references.add(GenerationFileRef("manifest", base_sha256))
+                    base_reference = GenerationFileRef("manifest", base_sha256)
+                    if base_reference in references:
+                        break
+                    references.add(base_reference)
                     base_manifest = self._read_manifest(base_sha256)
                     base_sha256 = _financial_base_table_manifest_sha256(base_manifest)
                 objects = table_manifest.get("objects")
@@ -2778,7 +2802,10 @@ class MountedGenerationStore:
             if not isinstance(evidence, Mapping):
                 continue
             index_sha256 = str(evidence.get("manifest_sha256"))
-            references.add(GenerationFileRef("manifest", index_sha256))
+            index_reference = GenerationFileRef("manifest", index_sha256)
+            if index_reference in references:
+                continue
+            references.add(index_reference)
             index = self._read_manifest(index_sha256)
             chunks = index.get("chunks")
             if isinstance(chunks, list):
@@ -2786,7 +2813,10 @@ class MountedGenerationStore:
                     if not isinstance(chunk_reference, Mapping):
                         continue
                     chunk_sha256 = str(chunk_reference["sha256"])
-                    references.add(GenerationFileRef("manifest", chunk_sha256))
+                    chunk_file = GenerationFileRef("manifest", chunk_sha256)
+                    if chunk_file in references:
+                        continue
+                    references.add(chunk_file)
                     chunk = self._read_manifest(chunk_sha256)
                     entries = chunk.get("entries")
                     if isinstance(entries, list):
@@ -2795,6 +2825,7 @@ class MountedGenerationStore:
                             for entry in entries
                             if isinstance(entry, Mapping)
                         )
+
     def inventory(self) -> frozenset[GenerationFileRef]:
         references = {
             GenerationFileRef("manifest", sha256)
