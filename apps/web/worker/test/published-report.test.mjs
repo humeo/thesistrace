@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import {fileURLToPath} from "node:url";
 import { sessionEncryption } from "@workos/authkit-session";
+import {createTestHarness} from "wrangler";
 import { loadMomentumReport, publishMomentumFixture } from "./momentum-fixture.mjs";
 import { workspaceClient } from "./workspace-client.mjs";
 import {seedReaderBoundaries,verifyReaderBoundaries} from "./reader-qualification.mjs";
@@ -91,4 +93,23 @@ test("an unexpected MCP authorization failure leaves a redacted operational diag
   assert.equal((await rest("/mcp",{method:"POST",headers:{Authorization:"Bearer "+token}})).status,503);
   assert.deepEqual(log.mock.calls.at(-1).arguments[1],{stage:"recovery",type:"SyntaxError"});
   assert.doesNotMatch(JSON.stringify(log.mock.calls.map(call=>call.arguments)),/sensitive fixture detail|1234:5678/);
+});
+
+test("Workerd introspects a valid bearer and rejects an upstream redirect",async t=>{
+  const root=fileURLToPath(new URL("../../",import.meta.url));
+  const harness=createTestHarness({root,workers:[{config:{
+    name:"workos-introspection-acceptance",main:"worker/test/workos-introspection-worker-fixture.mjs",
+    compatibility_date:"2026-11-19",compatibility_flags:["nodejs_compat"],
+  }}]});
+  await harness.listen();
+  t.after(()=>harness.close());
+  const worker=harness.getWorker();
+  const accepted=await worker.fetch("https://workspace-fixture.invalid/accepted");
+  assert.equal(accepted.status,200,await accepted.clone().text());
+  assert.deepEqual(await accepted.json(),{
+    subject:"user_fixture",scopes:["research:read"],introspectionModes:["manual"],
+  });
+  const redirected=await worker.fetch("https://workspace-fixture.invalid/redirected");
+  assert.equal(redirected.status,503);
+  assert.deepEqual(await redirected.json(),{error:"TEMPORARILY_UNAVAILABLE",introspectionModes:["manual"]});
 });

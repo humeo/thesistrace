@@ -111,7 +111,8 @@ export function createDelegateVerifier(env) {
     reportStage?.("token_introspection");
     const res = await fetch(new URL("/oauth2/introspection", issuer), {
       method: "POST",
-      redirect: "error",
+      // Workerd supports manual redirects. The status check below rejects any redirect.
+      redirect: "manual",
       body: new URLSearchParams({
         client_id: env.WORKOS_CONNECT_CLIENT_ID,
         client_secret: env.WORKOS_CONNECT_CLIENT_SECRET,
