@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -11,7 +11,7 @@ const run = promisify(execFile);
 const cli = fileURLToPath(new URL("../../node_modules/wrangler/bin/wrangler.js", import.meta.url));
 const source = new URL("../../migrations/", import.meta.url);
 
-test("Wrangler upgrades a populated D1, rolls back a failed version and applies it only once", async t => {
+async function migrationHarness(t) {
   const dir = await mkdtemp(path.join(tmpdir(), "thesistrace-d1-upgrade-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const migrations = path.join(dir, "migrations");
@@ -26,6 +26,11 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   const apply = () => invoke("migrations", "apply", "DB");
   const query = async sql => JSON.parse(await invoke("execute", "DB", "--command", sql, "--json"))[0].results;
   const install = name => copyFile(new URL(name, source), path.join(migrations, name));
+  return {dir,migrations,invoke,apply,query,install};
+}
+
+test("Wrangler upgrades a populated D1, rolls back a failed version and applies it only once", async t => {
+  const {dir,migrations,invoke,apply,query,install}=await migrationHarness(t);
   await install("0001_research_workspace.sql");
   await apply();
   await query("INSERT INTO researchers(id,workos_subject) VALUES ('owner','test-user')");
@@ -212,13 +217,29 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   assert.deepEqual(await query("SELECT token_sha256,role FROM compute_nodes WHERE node_id='retained-node'"), [{token_sha256: digest, role: null}]);
   assert.equal((await query("SELECT count(*) n FROM d1_migrations WHERE name='0015_compute_node_roles.sql'"))[0].n, 1);
   assert.deepEqual(await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref"), retained);
+});
 
+test("receipt migration preserves published inventories and queued requests and rejects active legacy leases",async t=>{
+  const {dir,invoke,apply,query,install}=await migrationHarness(t);
+  const roles="0015_compute_node_roles.sql";
   const receipts="0016_dataset_publication_receipts.sql";
+  const digest="a".repeat(64);
+  for(const name of (await readdir(source)).sort()){
+    if(name.endsWith(".sql") && name<=roles) await install(name);
+  }
+  await apply();
+  await query("INSERT INTO data_versions VALUES('D1','catalog','fixture/data.json','2025-09-01')");
+  const retained=await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref");
   await query(`INSERT INTO dataset_refreshes(idempotency_key,as_of,requested_by,status,lease_id,lease_expires,verified_pages)
     VALUES ('old-running','2025-09-01T10:00:00Z','test-user','running','old-lease',unixepoch()+600,1),
-           ('queued','2025-09-01T10:00:00Z','test-user','accepted',NULL,NULL,0)`);
+           ('queued','2025-09-01T10:00:00Z','test-user','accepted',NULL,NULL,0),
+           ('published','2025-09-01T10:00:00Z','test-user','running','published-lease',0,1)`);
+  await query(`UPDATE dataset_refreshes SET status='succeeded',outcome='published',
+    published_ref=(SELECT data_ref FROM data_versions ORDER BY data_ref LIMIT 1),release_sha256='${digest}'
+    WHERE idempotency_key='published'`);
   await query("INSERT INTO dataset_inventory_members VALUES ('old-lease','data/old',1)");
   const inventories=await query("SELECT * FROM dataset_inventories ORDER BY data_ref");
+  assert.ok(inventories.some(row=>row.lease_id==="published-lease"&&row.release_sha256===digest));
   await invoke("export","DB","--output","before-publication-receipts.sql");
   assert.match(await readFile(path.join(dir,"before-publication-receipts.sql"),"utf8"),/old-lease/);
   await install(receipts);

@@ -49,8 +49,8 @@ test("missing and invalid receipts or stale leases preserve the current snapshot
   await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'dataset')").bind("updater",hash(token)).run();
   const api="/api/operator/data/refreshes/";
   const post=(suffix,body)=>operator(api+suffix,{method:"POST",body:JSON.stringify(body)});
-  const machine=(path,body)=>gateway.fetch(new Request(origin+"/internal/compute/datasets/"+path,{method:"POST",
-    headers:{Authorization:"Bearer "+token},body:body && JSON.stringify(body)}),env);
+  const machine=(path,body,bindings=env)=>gateway.fetch(new Request(origin+"/internal/compute/datasets/"+path,{method:"POST",
+    headers:{Authorization:"Bearer "+token},body:body && JSON.stringify(body)}),bindings);
   const head=async()=>(await (await rest("/api/data")).json()).data_ref;
   const command={idempotency_key:"release-v2",as_of:"2025-10-01T01:00:00Z"};
   await post("dataset",command);
@@ -96,7 +96,7 @@ test("missing and invalid receipts or stale leases preserve the current snapshot
       catalog_ref:admission.catalog_ref,entries:[{id:"close",kind:"field"}],
     }),forward_coverage_sha256:hash("wrong coverage"),pages:[hash("page")]};
   const coverageKey="data/forward-coverage/"+admission.generation_sha256+".json";
-  await put(coverageKey,{generation_sha256:admission.generation_sha256,
+  const coverageSha=await put(coverageKey,{generation_sha256:admission.generation_sha256,
     missing_sessions:[],missing_universe_sessions:{top300:[]}});
   const receiptKey="data-refresh/"+job.lease_id+"/release.json";
   const invalid={release_sha256:await put(receiptKey,release)};
@@ -109,6 +109,30 @@ test("missing and invalid receipts or stale leases preserve the current snapshot
   assert.equal((await node("publish",invalid)).status,409);
   assert.equal(await head(),"D1");
   assert.equal(await env.DB.prepare("SELECT COUNT(*) FROM data_versions").first("COUNT(*)"),1);
+
+  const takeoverPath="leases/"+takeover.lease_id+"/";
+  for(const phase of ["market","benchmark","financial","industry"]) {
+    assert.equal((await machine(takeoverPath+"progress",{...stage,phase})).status,204);
+  }
+  const valid={release_sha256:await put("data-refresh/"+takeover.lease_id+"/release.json",
+    {...release,forward_coverage_sha256:coverageSha})};
+  await put("data/versions/D3.json",{...manifest,data_ref:"D3"});
+  // Advance the Head after the request has read and accepted the receipt metadata.
+  const withInterveningHead={...env,DB:{
+    prepare:sql=>env.DB.prepare(sql),
+    batch:async statements=>{
+      await env.DB.prepare(`INSERT INTO data_versions
+        SELECT 'D3',catalog_ref,'data/versions/D3.json','2099-01-01T00:00:00.000Z' FROM data_versions WHERE data_ref='D1'`).run();
+      return env.DB.batch(statements);
+    },
+  }};
+  assert.equal((await machine(takeoverPath+"publish",valid,withInterveningHead)).status,409);
+  assert.equal(await head(),"D3");
+  for(const table of ["data_versions","dataset_inventories","forward_coverage_index","dataset_search_bounds"]){
+    assert.equal(await env.DB.prepare("SELECT COUNT(*) AS n FROM "+table+" WHERE data_ref='D2'").first("n"),0,table);
+  }
+  assert.deepEqual(await env.DB.prepare("SELECT status,release_sha256 FROM dataset_refreshes WHERE lease_id=?")
+    .bind(takeover.lease_id).first(),{status:"running",release_sha256:null});
 });
 
 test("compute credentials authorize only their registered role",async t=>{

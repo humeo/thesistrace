@@ -10,3 +10,4 @@ DROP TABLE dataset_publication_upgrade_guard;
 DROP TRIGGER discard_dataset_inventory;
 DROP TABLE dataset_inventory_members;
 ALTER TABLE dataset_refreshes DROP COLUMN verified_pages;
+CREATE INDEX dataset_refresh_lease ON dataset_refreshes(lease_id,lease_node);

@@ -172,6 +172,8 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
   assert.equal(publicationReads.length,2);
   assert.equal(publicationWrites.length,2);
   assert.ok(publicationWrites.every(count=>count>0 && count<32),JSON.stringify(publicationWrites));
+  t.diagnostic(JSON.stringify({publication_reads:publicationReads.map(keys=>keys.length),
+    publication_rows_written:publicationWrites}));
   assert.deepEqual(publicationReads[1],[
     "data-refresh/"+published.lease_id+"/release.json","data/versions/"+final.data_ref+".json",
     "data/catalogs/"+catalog+".json","data/forward-coverage/"+

@@ -2401,6 +2401,12 @@ def test_targeted_daily_rebuild_appends_only_changed_rows_to_immutable_tables(
         current.manifest_sha256
     )
     assert GenerationFileRef("manifest", prior.manifest_sha256) in retained
+    assert GenerationFileRef(
+        "manifest", prior_manifest["raw_evidence"]["manifest_sha256"]
+    ) in retained
+    assert GenerationFileRef(
+        "manifest", prior_manifest["current_raw_evidence"]["manifest_sha256"]
+    ) in retained
     assert all(
         GenerationFileRef("manifest", reference["manifest_sha256"]) in retained
         for reference in prior_manifest["tables"]

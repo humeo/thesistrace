@@ -22,10 +22,7 @@ const incomplete=()=>new ResearchError("TEMPORARILY_UNAVAILABLE","Dataset public
 const leaseArgs=c=>[c.req.param("lease"),c.get("node")];
 
 async function hashedJson(bucket,key,hash,maxBytes) {
-  return decodeHashed(await bucket.get(key),hash,maxBytes);
-}
-
-async function decodeHashed(object,hash,maxBytes) {
+  const object=await bucket.get(key);
   if(!object || object.size>maxBytes) throw incomplete();
   const bytes=await object.arrayBuffer();
   const result=await sha256(bytes);
@@ -34,12 +31,6 @@ async function decodeHashed(object,hash,maxBytes) {
   try {document=JSON.parse(new TextDecoder().decode(bytes));} catch {throw incomplete();}
   if(!document || typeof document!=="object" || Array.isArray(document)) throw incomplete();
   return document;
-}
-
-function validated(schema,input) {
-  const result=schema.safeParse(input);
-  if(!result.success) throw incomplete();
-  return result.data;
 }
 
 async function publish(c) {
@@ -59,9 +50,11 @@ async function publish(c) {
   // The authorized data node writes the release last, after all immutable uploads.
   // The Gateway reads only the publication metadata needed to install the new Head.
   const bucket=c.env.REPORTS;
-  const metadata=validated(release,await hashedJson(
+  const published=release.safeParse(await hashedJson(
     bucket,"data-refresh/"+lease+"/release.json",releaseSha,2*MiB,
   ));
+  if(!published.success) throw incomplete();
+  const metadata=published.data;
   const ref=metadata.data_ref;
   const manifestKey="data/versions/"+ref+".json";
   const admission=await hashedJson(bucket,manifestKey,metadata.admission_sha256,4*1024*1024);
