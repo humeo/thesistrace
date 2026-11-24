@@ -2527,7 +2527,13 @@ class MountedGenerationStore:
             assert isinstance(family, Mapping)
             family_sha256 = str(family["manifest_sha256"])
             if family.get("family_id") == "equity.financial_indicator":
-                references.update(self.indicator_candidate_referenced_files(family_sha256))
+                from thesistrace.data.financial_indicator_candidate import (
+                    FinancialIndicatorCandidateStore,
+                )
+
+                # Follow the immutable reference list without recomputing historical projections.
+                indicator = FinancialIndicatorCandidateStore(self._root).reopen(family_sha256)
+                references.update(_indicator_file_references(family_sha256, indicator))
                 continue
             if family.get("family_id") == "equity.financial_pit":
                 references.update(self._financial_referenced_files(family_sha256))
@@ -2650,17 +2656,7 @@ class MountedGenerationStore:
         from thesistrace.data.financial_indicator_candidate import FinancialIndicatorCandidateStore
 
         manifest = FinancialIndicatorCandidateStore(self._root).validate(digest)
-        return frozenset({
-            GenerationFileRef("manifest", digest),
-            *(GenerationFileRef("object", partition["sha256"])
-              for partition in manifest["partitions"]),
-            *(GenerationFileRef("raw_financial", reference)
-              for reference in manifest["observation_sha256s"]),
-            *(GenerationFileRef("raw_financial", reference)
-              for reference in manifest["collection_evidence_sha256s"]),
-            *(GenerationFileRef("raw_financial", reference)
-              for reference in manifest["discovery_evidence_sha256s"]),
-        })
+        return _indicator_file_references(digest, manifest)
 
     def financial_candidate_referenced_files(
         self,
@@ -4742,6 +4738,18 @@ def _financial_base_table_manifest_sha256(
     value = partitioning.get("base_manifest_sha256")
     _require_sha256(value)
     return str(value)
+
+
+def _indicator_file_references(
+    digest: str, manifest: Mapping[str, object]
+) -> frozenset[GenerationFileRef]:
+    return frozenset({
+        GenerationFileRef("manifest", digest),
+        *(GenerationFileRef("object", part["sha256"]) for part in manifest["partitions"]),
+        *(GenerationFileRef("raw_financial", reference)
+          for field in ("observation_sha256s", "collection_evidence_sha256s",
+                        "discovery_evidence_sha256s") for reference in manifest[field]),
+    })
 
 
 __all__ = (

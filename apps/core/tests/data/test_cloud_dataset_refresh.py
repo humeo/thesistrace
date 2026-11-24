@@ -24,6 +24,7 @@ from thesistrace.data.financial_collection import (
     FinancialCapabilityReport,
     FinancialCollectionContract,
 )
+from thesistrace.data.financial_indicator_candidate import FinancialIndicatorCandidateStore
 from thesistrace.data.generation_store import MountedGenerationStore
 from thesistrace.data.head_store import MountedDatasetHeadStore
 from thesistrace.migrations.retained_dataset import convert_benchmark, prepare_retained
@@ -147,7 +148,9 @@ def test_recorded_sources_extend_one_complete_market_and_financial_generation(tm
     )
 
 
-def test_initial_import_preserves_the_pinned_families_without_filling_benchmark_closes(tmp_path):
+def test_initial_import_preserves_the_pinned_families_without_filling_benchmark_closes(
+    tmp_path, monkeypatch
+):
     store = MountedGenerationStore(tmp_path)
     recorded = ReplayTushareProvider(FIXTURES / "tushare-financial-product-replay.json")
     contract = FinancialCollectionContract.from_capability(
@@ -241,11 +244,17 @@ def test_initial_import_preserves_the_pinned_families_without_filling_benchmark_
         for phase in ("market", "benchmark", "financial", "industry")
     ]
     objects = {}
-    receipt = stage_dataset(
-        store, imported.manifest_sha256, benchmark_body, "retained-inputs",
-        lambda key, content, _digest: objects.update({key: content}), lambda: None,
-        industry_source_sha256=imported.industry_publication_coordinate,
-    )
+
+    def reject_reprojection(*_args):
+        pytest.fail("Packing an immutable version reprojected financial observations")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FinancialIndicatorCandidateStore, "validate", reject_reprojection)
+        receipt = stage_dataset(
+            store, imported.manifest_sha256, benchmark_body, "retained-inputs",
+            lambda key, content, _digest: objects.update({key: content}), lambda: None,
+            industry_source_sha256=imported.industry_publication_coordinate,
+        )
     cold = MountedGenerationStore(tmp_path / "cold")
     claim_for_cold_node = {
         "base_ref": receipt["data_ref"],
