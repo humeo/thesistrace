@@ -74,7 +74,7 @@ class TushareIndustrySource:
         }
         source_lineage_sha256 = hashlib.sha256(industry_source_payload_bytes(payload)).hexdigest()
         try:
-            normalized = _normalize_primary_classification(
+            normalized = normalize_primary_classification(
                 memberships,
                 allowed_codes=allowed_codes,
             )
@@ -93,7 +93,7 @@ class TushareIndustrySource:
         )
 
 
-def _normalize_primary_classification(
+def normalize_primary_classification(
     rows: Sequence[Mapping[str, object]],
     *,
     allowed_codes: set[str],
@@ -160,4 +160,5 @@ __all__ = (
     "IndustrySourceSnapshot",
     "PaginatedIndustryProvider",
     "TushareIndustrySource",
+    "normalize_primary_classification",
 )

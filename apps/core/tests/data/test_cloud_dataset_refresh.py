@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, date, datetime
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ from thesistrace.adapters.tushare_disclosures import TushareDisclosureSource
 from thesistrace.adapters.tushare_financial_indicator import TushareFinancialIndicatorProvider
 from thesistrace.adapters.tushare_industry import TushareIndustrySource
 from thesistrace.adapters.tushare_replay import ReplayTushareProvider, ReplayTushareRefreshBundle
-from thesistrace.benchmark.snapshot import encode_benchmark_snapshot
+from thesistrace.benchmark.snapshot import decode_snapshot, encode_benchmark_snapshot
 from thesistrace.data.cloud_financial import prepare_financial
 from thesistrace.data.cloud_publication import restore_dataset, stage_dataset
 from thesistrace.data.cloud_refresh import prepare_benchmark, prepare_industry, prepare_market
@@ -20,6 +21,8 @@ from thesistrace.data.financial_collection import (
     FinancialCollectionContract,
 )
 from thesistrace.data.generation_store import MountedGenerationStore
+from thesistrace.data.head_store import MountedDatasetHeadStore
+from thesistrace.migrations.retained_dataset import prepare_retained
 
 FIXTURES = Path(__file__).resolve().parents[4] / "tests/fixtures"
 NOW = datetime(2026, 8, 12, tzinfo=UTC)
@@ -76,6 +79,7 @@ def test_recorded_sources_extend_one_complete_market_and_financial_generation(tm
         store.open_admission(one.manifest_sha256).financial_observation_through_session
         == "2026-08-05"
     )
+
     objects = {}
     receipt = stage_dataset(
         store,
@@ -137,3 +141,103 @@ def test_recorded_sources_extend_one_complete_market_and_financial_generation(tm
         store.open_admission(one.manifest_sha256).financial_observation_through_session
         == "2026-08-05"
     )
+
+
+def test_initial_import_preserves_the_pinned_families_without_filling_benchmark_closes(tmp_path):
+    store = MountedGenerationStore(tmp_path)
+    recorded = ReplayTushareProvider(FIXTURES / "tushare-financial-product-replay.json")
+    contract = FinancialCollectionContract.from_capability(
+        FinancialCapabilityReport.from_descriptor(
+            json.loads((FIXTURES / "tushare-financial-capability.json").read_text())
+        )
+    )
+    market = prepare_market(
+        store, TushareDataSource(
+            provider=recorded, checkpoint_root=store.root / MARKET_SOURCE_RECEIPT_DIRECTORY
+        ), as_of=datetime(2026, 8, 5, 10, tzinfo=UTC), base=None, key="bootstrap",
+        clock=lambda: NOW, check=lambda: None, start_date=date(2010, 1, 4),
+    )
+    financial, _ = prepare_financial(
+        store, market, key=market.manifest_sha256, clock=lambda: NOW, source=recorded,
+        indicator_provider=TushareFinancialIndicatorProvider(recorded),
+        disclosure_source=TushareDisclosureSource(recorded), check=lambda: None,
+        bootstrap_contract=contract,
+    )
+    recorded_industry = ReplayTushareProvider(
+        FIXTURES / "tushare-financial-dataset-refresh-replay.json"
+    )
+    current, _ = prepare_industry(
+        store, financial, TushareIndustrySource(recorded_industry), lambda: NOW, lambda: None
+    )
+    industry = next(
+        item for item in current.families if item.family_id == "equity.industry_membership"
+    )
+    legacy = store.compose_industry_candidate(
+        financial.manifest_sha256, industry.manifest_sha256, prepared_at=NOW,
+        publication_coordinate="0" * 64,
+    )
+    old_benchmark = tmp_path / "old-index.json"
+    body = json.dumps({
+        "version": 1, "contract_version": "tushare-csi300-price-index-open-v1",
+        "benchmark": {"ts_code": "399300.SZ"}, "published_at": NOW.isoformat(),
+        "levels": [
+            {"session": session, "open_level": "3000"} for session in legacy.research_sessions
+        ],
+    }).encode()
+    old_benchmark.write_bytes(body)
+    heads = MountedDatasetHeadStore(tmp_path)
+    with heads.resolved_descriptor_candidate(legacy.manifest_sha256) as head:
+        pinned = heads.compare_and_swap_pointer_resolved(
+            expected_generation_manifest_sha256=None, candidate=head, prepared_at=NOW,
+            benchmark_snapshot_sha256=sha256(body).hexdigest(),
+        )
+    stages = []
+    claim = {"base_ref": None, "as_of": "2026-08-05T07:00:00Z"}
+
+    def prepare(selected_head, request):
+        return prepare_retained(
+            selected_head, current.industry_publication_coordinate, old_benchmark,
+            store, request, None, lambda *event: stages.append(event), lambda: None,
+        )
+
+    with pytest.raises(ValueError, match="pinned source Head"):
+        prepare(current.manifest_sha256, claim)
+    with pytest.raises(ValueError, match="empty destination"):
+        prepare(legacy.manifest_sha256, {**claim, "base_ref": "D1"})
+    with pytest.raises(ValueError, match="closing session"):
+        prepare(legacy.manifest_sha256, {**claim, "as_of": "2026-08-05T06:59:00Z"})
+    old_benchmark.write_bytes(body + b" ")
+    with pytest.raises(ValueError, match="pinned Head"):
+        prepare(legacy.manifest_sha256, claim)
+    assert stages == []
+    old_benchmark.write_bytes(body)
+    imported, benchmark_body = prepare(legacy.manifest_sha256, claim)
+    assert imported.data_identity == legacy.data_identity
+    assert imported.industry_publication_coordinate == current.industry_publication_coordinate
+    assert heads.current_pointer() == pinned
+    benchmark = decode_snapshot(benchmark_body)
+    assert tuple(benchmark.level_by_session) == legacy.research_sessions
+    assert all(level.close_level is None for level in benchmark.levels)
+    assert stages == [
+        (phase, "succeeded", legacy.data_through_session)
+        for phase in ("market", "benchmark", "financial", "industry")
+    ]
+    objects = {}
+    receipt = stage_dataset(
+        store, imported.manifest_sha256, benchmark_body, "retained-inputs",
+        lambda key, content, _digest: objects.update({key: content}), lambda: None,
+        industry_source_sha256=imported.industry_publication_coordinate,
+    )
+    cold = MountedGenerationStore(tmp_path / "cold")
+    claim_for_cold_node = {
+        "base_ref": receipt["data_ref"],
+        "base_inventory": {
+            "lease_id": "retained-inputs",
+            "release_sha256": receipt["release_sha256"],
+        },
+    }
+    restored, restored_benchmark = restore_dataset(
+        cold, claim_for_cold_node, objects.__getitem__, lambda: None
+    )
+    assert cold.validate_generation(restored).data_identity == legacy.data_identity
+    assert restored_benchmark == benchmark

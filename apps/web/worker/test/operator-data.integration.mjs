@@ -130,3 +130,38 @@ test("compute credentials authorize only their registered role",async t=>{
     assert.equal((await claim(denied)).status,403);
   }
 });
+
+test("an initial import claims only its designated request while the dataset head is empty",async t=>{
+  const {env,restFor,subject,origin}=await workspaceClient(t);
+  env.WORKOS_OPERATOR_ORGANIZATION_ID="org_operations";
+  const operator=await restFor(subject,{org_id:"org_operations",permissions:["data:manage"]});
+  const token=crypto.randomUUID();
+  const tokenHash=createHash("sha256").update(token).digest("hex");
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'dataset')")
+    .bind("updater",tokenHash).run();
+  const post=async key=>{
+    const response=await operator("/api/operator/data/refreshes/dataset",{method:"POST",body:JSON.stringify({
+      idempotency_key:key,as_of:"2025-10-20T15:00:00+08:00",
+    })});
+    assert.equal(response.status,202);
+  };
+  const claim=key=>gateway.fetch(new Request(origin+"/internal/compute/datasets/claim?"+
+    new URLSearchParams({initial_import_key:key}),{method:"POST",headers:{Authorization:"Bearer "+token}}),env);
+  await post("first-ordinary-update");
+  await post("initial-import");
+  assert.equal((await claim("different-request")).status,204);
+  const response=await claim("initial-import");
+  assert.equal(response.status,200);
+  const lease=await response.json();
+  assert.equal(lease.idempotency_key,"initial-import");
+  assert.equal(lease.base_ref,null);
+  assert.equal(await env.DB.prepare("SELECT status FROM dataset_refreshes WHERE idempotency_key=?")
+    .bind("first-ordinary-update").first("status"),"accepted");
+
+  await env.DB.prepare("UPDATE dataset_refreshes SET lease_expires=0 WHERE idempotency_key=?")
+    .bind("initial-import").run();
+  await publishRunFixture(env);
+  assert.equal((await claim("initial-import")).status,204);
+  assert.equal(await env.DB.prepare("SELECT attempt_count FROM dataset_refreshes WHERE idempotency_key=?")
+    .bind("initial-import").first("attempt_count"),1);
+});

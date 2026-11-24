@@ -213,13 +213,19 @@ async function publish(c) {
 export function mountDatasetCompute(app) {
   const base="/internal/compute/datasets";
   app.post(base+"/claim",async c=>{
+    const initialImportKey=c.req.query("initial_import_key") ?? null;
+    if(initialImportKey!==null && !identifier.safeParse(initialImportKey).success)
+      throw new ResearchError("INVALID_INPUT","Invalid initial import request key");
     const row=await c.env.DB.prepare(`UPDATE dataset_refreshes SET status='running',phase='preparation',attempt_count=attempt_count+1,
       base_ref=${head},lease_node=?,lease_id=?,lease_expires=unixepoch()+120,release_sha256=NULL,verified_pages=0,
       stages_json='{}',updated_at=${now}
-      WHERE idempotency_key=(SELECT idempotency_key FROM dataset_refreshes WHERE status='accepted' OR
-        (status='running' AND lease_expires<=unixepoch()) ORDER BY created_at,idempotency_key LIMIT 1)
+      WHERE idempotency_key=(SELECT idempotency_key FROM dataset_refreshes WHERE (? IS NULL OR idempotency_key=?)
+        AND (status='accepted' OR (status='running' AND lease_expires<=unixepoch())) ORDER BY created_at,idempotency_key LIMIT 1)
+      AND (? IS NULL OR ${head} IS NULL)
       AND NOT EXISTS(SELECT 1 FROM dataset_refreshes WHERE status='running' AND lease_expires>unixepoch())
-      RETURNING idempotency_key,lease_id,as_of,base_ref`).bind(c.get("node"),crypto.randomUUID()).first();
+      RETURNING idempotency_key,lease_id,as_of,base_ref`).bind(
+      c.get("node"),crypto.randomUUID(),initialImportKey,initialImportKey,initialImportKey,
+    ).first();
     if(!row) return c.body(null,204);
     const base_inventory=row.base_ref ? await c.env.DB.prepare(
       "SELECT lease_id,release_sha256 FROM dataset_inventories WHERE data_ref=?"

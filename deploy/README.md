@@ -53,6 +53,23 @@ pnpm qualification status
 
 ## 发布与切换
 
+### 首次接入保留的回测输入
+
+旧部署只保留行情、财务和行业数据时，可用已冻结的挂载数据生成新环境的首个数据版本。先备份并冻结源卷，核对原 Head 的数据代摘要、所绑定的指数快照摘要，以及匹配已发布行业表的原件摘要。将行情卷完整复制到本次部署的独立数据执行器缓存卷。通过数据运营入口提交对应收盘日的数据任务，记下请求键。在启动常驻数据执行器之前，从同一发布镜像运行一次导入。将旧指数快照文件只读挂载到导入容器。
+
+```sh
+pnpm qualification run --volume "$RETAINED_BENCHMARK_FILE:/retained-index.json:ro" dataset \
+  python -m thesistrace.migrations.retained_dataset \
+  --request-key "$DATA_REQUEST_KEY" \
+  --generation-sha256 "$RETAINED_GENERATION_SHA256" \
+  --industry-source-sha256 "$RETAINED_INDUSTRY_SHA256" \
+  --benchmark-file /retained-index.json
+```
+
+导入只领取指定任务，且要求目标尚无数据版本。它复核交易日、现金回测所用数据家族及指数快照来源，沿用数据执行器的租约、R2 对象验证和原子发布。旧指数快照中的开盘值按原样保留，缺失的收盘值保持为空。失败时用运营入口检查任务状态并按失败原因修复，再使用新的重试请求键。成功后核对数据版本、截止日和空缓存研究节点的读取结果，然后启动常驻数据执行器。正式环境使用对应的生产配置和 `pnpm prod run`。
+
+### 部署验收
+
 在资格环境完成真实授权、双节点争领和接手、跨云耗时、研究发布、通知及恢复验收，记录镜像摘要、Worker 版本和测量样本。确定保留数据范围后冻结原写入，执行经过演练的备份、迁移与核对；若迁移失败，按对应版本恢复并核对源报告。[工作区验收](../docs/design/personal-research-workspace.md#开发期切换与部署验收)
 
 结束验收计算任务后，在 Contabo 用 `pnpm qualification down` 停止资格节点。为正式环境选择 `/etc/thesistrace/compute.env` 并执行 `pnpm config:init --production`，填写正式网关及存储凭据。用 `node tooling/dev/runtime.mjs production node-identities` 生成正式节点指纹。进入切换窗口后从通过验收的部署分支执行下列命令，再用 `pnpm prod validate` 和 `pnpm prod up` 启动正式计算节点。

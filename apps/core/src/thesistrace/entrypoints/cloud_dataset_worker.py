@@ -2,6 +2,7 @@
 
 import logging
 from datetime import UTC, datetime
+from functools import partial
 
 import httpx
 from botocore.exceptions import BotoCoreError, ClientError
@@ -38,19 +39,16 @@ DATASET_ERRORS = (
 POLL_ERRORS = (*DATASET_ERRORS, httpx.HTTPError, BotoCoreError, ClientError, LeaseLost)
 
 
-def run_dataset_claim(gateway, s3, bucket, cache, provider, financial_source, bootstrap_contract):
-    response = gateway.post("/internal/compute/datasets/claim")
+def run_dataset_claim(gateway, s3, bucket, cache, prepare, *, initial_import_key=None):
+    params = {} if initial_import_key is None else {"initial_import_key": initial_import_key}
+    response = gateway.post("/internal/compute/datasets/claim", params=params)
     response.raise_for_status()
     if response.status_code == 204:
         return False
     claim = response.json()
     base = "/internal/compute/datasets/leases/" + claim["lease_id"]
     store = MountedGenerationStore(cache)
-    as_of = datetime.fromisoformat(claim["as_of"])
     key = claim["idempotency_key"]
-
-    def clock():
-        return datetime.now(UTC)
 
     def read(key):
         with s3.get_object(Bucket=bucket, Key=key)["Body"] as stream:
@@ -71,51 +69,7 @@ def run_dataset_claim(gateway, s3, bucket, cache, provider, financial_source, bo
             ).raise_for_status()
 
         try:
-            previous, benchmark = restore_dataset(store, claim, read, check)
-            progress("market", "running", as_of.date().isoformat())
-            market = prepare_market(
-                store,
-                TushareDataSource(
-                    provider=provider, checkpoint_root=cache / MARKET_SOURCE_RECEIPT_DIRECTORY
-                ),
-                as_of=as_of,
-                base=previous,
-                start_date=getattr(provider, "bootstrap_start_date", None),
-                key=key,
-                clock=clock,
-                check=check,
-            )
-            through = market.data_through_session
-            progress("market", "succeeded", through, sessions=len(market.research_sessions))
-            progress("benchmark", "running", through)
-            benchmark = prepare_benchmark(
-                benchmark, TushareBenchmarkSource(provider), market.research_sessions, clock
-            )
-            progress("benchmark", "succeeded", through, sessions=len(benchmark.levels))
-            progress("financial", "running", through)
-            financial, counts = prepare_financial(
-                store,
-                market,
-                key=key,
-                clock=clock,
-                source=financial_source,
-                indicator_provider=TushareFinancialIndicatorProvider(provider),
-                disclosure_source=TushareDisclosureSource(provider),
-                check=check,
-                select_window=getattr(provider, "select_financial_window", None),
-                bootstrap_contract=bootstrap_contract,
-            )
-            progress("financial", "succeeded", through, **counts)
-            progress("industry", "running", through)
-            if hasattr(provider, "select_industry_target"):
-                provider.select_industry_target(through)
-            generation, memberships = prepare_industry(
-                store, financial, TushareIndustrySource(provider), clock, check
-            )
-            progress("industry", "succeeded", through, memberships=memberships)
-            benchmark_body = encode_benchmark_snapshot(
-                benchmark.levels, published_at=datetime.fromisoformat(benchmark.published_at)
-            )
+            generation, benchmark_body = prepare(store, claim, read, progress, check)
             store.validate_generation(generation.manifest_sha256)
             receipt = stage_dataset(
                 store,
@@ -142,14 +96,70 @@ def run_dataset_claim(gateway, s3, bucket, cache, provider, financial_source, bo
     return True
 
 
+def prepare_refresh(
+    provider, financial_source, bootstrap_contract, store, claim, read, progress, check
+):
+    as_of = datetime.fromisoformat(claim["as_of"])
+    key = claim["idempotency_key"]
+
+    def clock():
+        return datetime.now(UTC)
+
+    previous, benchmark = restore_dataset(store, claim, read, check)
+    progress("market", "running", as_of.date().isoformat())
+    market = prepare_market(
+        store,
+        TushareDataSource(
+            provider=provider, checkpoint_root=store.root / MARKET_SOURCE_RECEIPT_DIRECTORY
+        ),
+        as_of=as_of,
+        base=previous,
+        start_date=getattr(provider, "bootstrap_start_date", None),
+        key=key,
+        clock=clock,
+        check=check,
+    )
+    through = market.data_through_session
+    progress("market", "succeeded", through, sessions=len(market.research_sessions))
+    progress("benchmark", "running", through)
+    benchmark = prepare_benchmark(
+        benchmark, TushareBenchmarkSource(provider), market.research_sessions, clock
+    )
+    progress("benchmark", "succeeded", through, sessions=len(benchmark.levels))
+    progress("financial", "running", through)
+    financial, counts = prepare_financial(
+        store,
+        market,
+        key=key,
+        clock=clock,
+        source=financial_source,
+        indicator_provider=TushareFinancialIndicatorProvider(provider),
+        disclosure_source=TushareDisclosureSource(provider),
+        check=check,
+        select_window=getattr(provider, "select_financial_window", None),
+        bootstrap_contract=bootstrap_contract,
+    )
+    progress("financial", "succeeded", through, **counts)
+    progress("industry", "running", through)
+    if hasattr(provider, "select_industry_target"):
+        provider.select_industry_target(through)
+    generation, memberships = prepare_industry(
+        store, financial, TushareIndustrySource(provider), clock, check
+    )
+    progress("industry", "succeeded", through, memberships=memberships)
+    benchmark_body = encode_benchmark_snapshot(
+        benchmark.levels, published_at=datetime.fromisoformat(benchmark.published_at)
+    )
+    return generation, benchmark_body
+
+
 def run_dataset_worker(*, once, stop, provider, financial_source, bootstrap_contract=None):
+    prepare = partial(prepare_refresh, provider, financial_source, bootstrap_contract)
     with node_clients() as (gateway, s3, bucket, cache):
         while not stop.is_set():
             failed = False
             try:
-                worked = run_dataset_claim(
-                    gateway, s3, bucket, cache, provider, financial_source, bootstrap_contract
-                )
+                worked = run_dataset_claim(gateway, s3, bucket, cache, prepare)
             except POLL_ERRORS as error:
                 if once:
                     raise
