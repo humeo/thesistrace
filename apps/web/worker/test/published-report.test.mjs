@@ -68,7 +68,7 @@ test("an unexpected MCP authorization failure leaves a redacted operational diag
   const token=await signed({client_id:"research_assistant",scope:"research:read"},
     env.WORKOS_CONNECT_ISSUER,origin+"/mcp",subject);
   const fixtureFetch=globalThis.fetch;
-  const privateDetail="sensitive fixture detail";
+  const privateDetail="sensitive fixture detail\n    at private marker:1234:5678";
   t.mock.method(globalThis,"fetch",async (input,init)=>{
     if(new URL(input instanceof Request ? input.url : input).pathname==="/oauth2/introspection"){
       throw new TypeError(privateDetail);
@@ -81,9 +81,10 @@ test("an unexpected MCP authorization failure leaves a redacted operational diag
   assert.equal((await response.json()).error.code,"TEMPORARILY_UNAVAILABLE");
   const diagnostic=log.mock.calls.find(call=>call.arguments[0]==="Unexpected MCP gateway error");
   assert.ok(diagnostic);
-  assert.equal(diagnostic.arguments[1].stage,"authorization");
-  assert.equal(diagnostic.arguments[1].type,"TypeError");
-  assert.ok(diagnostic.arguments[1].frames.every(frame=>/^:\d+:\d+$/.test(frame)));
-  assert.doesNotMatch(JSON.stringify(log.mock.calls.map(call=>call.arguments)),/sensitive fixture detail/);
+  assert.deepEqual(diagnostic.arguments[1],{stage:"token_introspection",type:"TypeError"});
   assert.ok(!JSON.stringify(diagnostic.arguments).includes(token));
+  env.RECOVERY={get:async()=>{throw new SyntaxError(privateDetail);}};
+  assert.equal((await rest("/mcp",{method:"POST",headers:{Authorization:"Bearer "+token}})).status,503);
+  assert.deepEqual(log.mock.calls.at(-1).arguments[1],{stage:"recovery",type:"SyntaxError"});
+  assert.doesNotMatch(JSON.stringify(log.mock.calls.map(call=>call.arguments)),/sensitive fixture detail|1234:5678/);
 });

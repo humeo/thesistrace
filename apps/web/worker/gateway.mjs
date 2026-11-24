@@ -36,14 +36,16 @@ async function authenticate(c, next) {
   const isMcp = c.req.path === "/mcp";
   if (isMcp) {
     if (c.req.header("Origin") && c.req.header("Origin") !== c.env.THESISTRACE_PUBLIC_ORIGIN) return c.body(null, 403);
+    c.set("mcpStage","authorization");
     if (!delegates.has(c.env)) delegates.set(c.env, createDelegateVerifier(c.env));
-    const actor = await delegates.get(c.env)(c.req.header("Authorization"));
+    const actor = await delegates.get(c.env)(c.req.header("Authorization"),stage=>c.set("mcpStage",stage));
     if (!actor) {
       const metadata = new URL("/.well-known/oauth-protected-resource/mcp", c.env.THESISTRACE_PUBLIC_ORIGIN);
       c.header("WWW-Authenticate", 'Bearer resource_metadata="' + metadata.href + '"');
       return c.body(null, 401);
     }
     c.set("actor", actor);
+    c.set("mcpStage","protocol");
   } else {
     const auth = browserAuth(c.env);
     const { auth: session, refreshedSessionData } = await auth.withAuth(c);
@@ -160,12 +162,9 @@ app.notFound(c => c.body(null, 404));
 app.onError((err, c) => {
   if (err instanceof ResearchError) return c.json(err.body, err.status);
   if(c.req.path==="/mcp"){
-    const frames=(typeof err.stack==="string" ? err.stack : "").split("\n").slice(1,5)
-      .flatMap(frame=>frame.match(/:\d+:\d+(?=\)?$)/)?.[0] ?? []);
     console.error("Unexpected MCP gateway error", {
-      stage:c.get("actor") ? "protocol" : "authorization",
+      stage:c.get("mcpStage") ?? "recovery",
       type:err instanceof TypeError ? "TypeError" : err instanceof SyntaxError ? "SyntaxError" : "Error",
-      frames,
     });
   }
   return c.json({ error: { code: "TEMPORARILY_UNAVAILABLE", message: "Workspace service unavailable", retryable: true } }, 503);
