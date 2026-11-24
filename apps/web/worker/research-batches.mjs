@@ -1,6 +1,7 @@
 import {restoredReceipt} from "./recovery-records.mjs";
 import {invalidField,toolContract,validateInput} from "./contract.mjs";
 import {catalogVersion} from "./data-versions.mjs";
+import {datasetDocument} from "./dataset-documents.mjs";
 import {ResearchError} from "./errors.mjs";
 import {contentHash,experimentIntent} from "./experiment-intent.mjs";
 import {batchReservation,cancelActiveExperiment,experimentInsert} from "./experiment-store.mjs";
@@ -46,7 +47,7 @@ function validateCommand(raw){
 
 async function fixedAssetMember(env,manifest,scope,strategy){
   const asset="equity:"+strategy.policy.asset,generation=manifest.generation_sha256;
-  const file=await env.REPORTS.get("data/membership/"+generation+".json");
+  const file=await datasetDocument(env,"data/membership/"+generation+".json");
   if(!file)throw new ResearchError("TEMPORARILY_UNAVAILABLE","Published universe index unavailable");
   const index=await file.json();
   if(index.generation_sha256!==generation || !index.pages)throw new ResearchError("TEMPORARILY_UNAVAILABLE","Invalid universe index");
@@ -54,7 +55,7 @@ async function fixedAssetMember(env,manifest,scope,strategy){
   const digest=index.pages[shard];
   let spans=[];
   if(digest){
-    const page=await env.REPORTS.get("data/membership/pages/"+digest+".json");
+    const page=await datasetDocument(env,"data/membership/pages/"+digest+".json");
     if(!page)throw new ResearchError("TEMPORARILY_UNAVAILABLE","Published universe membership unavailable");
     const bytes=await page.arrayBuffer();
     if(await sha256(bytes)!==digest)throw new ResearchError("TEMPORARILY_UNAVAILABLE","Published universe membership differs from index");

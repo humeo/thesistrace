@@ -54,8 +54,11 @@ def node_storage():
         yield s3, os.environ["THESISTRACE_S3_BUCKET"], cache
 
 
-@contextmanager
-def node_clients():
+def data_mount() -> Path:
+    return Path(os.environ["THESISTRACE_DATA_MOUNT"])
+
+
+def gateway_client():
     heartbeat_file = os.environ.get("THESISTRACE_COMPUTE_HEARTBEAT")
     hooks = {}
     if heartbeat_file:
@@ -67,13 +70,15 @@ def node_clients():
                 heartbeat.touch()
 
         hooks["response"] = [record_poll]
-    with (
-        httpx.Client(
-            base_url=os.environ["THESISTRACE_INTERNAL_API_ORIGIN"],
-            headers={"Authorization": "Bearer " + os.environ["THESISTRACE_COMPUTE_TOKEN"]},
-            timeout=30,
-            event_hooks=hooks,
-        ) as gateway,
-        node_storage() as (s3, bucket, cache),
-    ):
+    return httpx.Client(
+        base_url=os.environ["THESISTRACE_INTERNAL_API_ORIGIN"],
+        headers={"Authorization": "Bearer " + os.environ["THESISTRACE_COMPUTE_TOKEN"]},
+        timeout=30,
+        event_hooks=hooks,
+    )
+
+
+@contextmanager
+def node_clients():
+    with gateway_client() as gateway, node_storage() as (s3, bucket, cache):
         yield gateway, s3, bucket, cache

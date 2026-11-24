@@ -29,7 +29,7 @@ def test_current_runtime_initializes_before_starting_long_running_processes() ->
     assert "condition: service_completed_successfully" in api_service
     assert "depends_on:" not in research_worker
     assert "THESISTRACE_COMPUTE_TOKEN:" in research_worker
-    assert "compute-cache:/var/lib/thesistrace/compute-cache" in research_worker
+    assert "dataset-compute-cache:/var/lib/thesistrace/compute-cache:ro" in research_worker
     assert "condition: service_completed_successfully" in batch_research_worker
     assert "condition: service_completed_successfully" in tracking_worker
 

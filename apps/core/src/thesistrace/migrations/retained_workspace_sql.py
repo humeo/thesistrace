@@ -121,25 +121,6 @@ def statements(doc, digest):
             manifest_key=version["manifest_key"],
             published_at=imported,
         )
-        insert(
-            "dataset_inventories",
-            data_ref=ref,
-            lease_id=version["lease"],
-            release_sha256=version["release"]["release_sha256"],
-        )
-        days = manifest["research_sessions"]
-        bounds = {
-            k: manifest[k]
-            for k in ("fields", "family_coverage", "field_coverage", "research_sessions")
-        }
-        insert(
-            "dataset_search_bounds",
-            data_ref=ref,
-            first_session=days[0],
-            last_session=days[-1],
-            fields_json=packed(sorted(manifest["fields"])),
-            coverage_json=packed(bounds),
-        )
         insert("forward_coverage_index", data_ref=ref, index_sha256=version["forward_sha256"])
     for report in doc["reports"]:
         kind = report["owner"]["kind"]

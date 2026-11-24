@@ -13,9 +13,14 @@ flowchart TB
         Gateway["Gateway Worker + Static Assets<br/>Web、Chat、REST、MCP、共用研究服务"]
         Workspace["每位研究者一个 Durable Object<br/>pi-durable · 项目、对话和工具收据"]
         DB[("D1 · 研究记录、任务、摘要和发布索引")]
-        Files[("R2 · 数据快照、报告和续算检查点")]
+        Files[("R2 · 研究报告、逐股明细和续算检查点")]
     end
-    Compute["Contabo 研究执行器 · 本地 SSD 缓存"]
+    subgraph Contabo["Contabo"]
+        Compute["研究执行器"]
+        Publish["数据更新与发布"]
+        Data[("本地数据版本与索引")]
+        Metadata["只读数据入口"]
+    end
     Web <-->|页面、Chat、REST| Gateway
     External <-->|MCP| Gateway
     Web -.->|登录| Auth
@@ -26,15 +31,19 @@ flowchart TB
     Gateway <-->|受理、读取、发布| DB
     Gateway -->|按权限读报告| Files
     Compute <-->|内部接口领任务和回报| Gateway
-    Compute <-->|按版本读写文件| Files
-    Source["行情与财务数据源"] --> Compute
+    Compute <-->|研究报告和续算检查点| Files
+    Compute -->|按固定版本读取| Data
+    Publish -->|保存并发布版本| Data
+    Metadata -->|读取目录与索引| Data
+    Gateway -->|私有连接| Metadata
+    Source["行情、财务、行业和指数数据源"] --> Publish
 ```
 
 团队发布 Cloudflare 工作区应用和 Contabo 研究执行器。Web 的新建研究、研究记录、每日追踪和数据入口共用产品域名，浏览器用 A2UI / json-render 渲染研究卡片。Core 的 35 项 REST 中有 25 项研究操作，另外 10 项处理数据概览、账户初始化、用量和运营数据操作。18 个研究 MCP 工具与 REST 的共同操作复用资源权限、方案校验和受理规则。第三方 Agent 直接使用 MCP。[工作区对象边界](../adr/0263-scope-chat-workspace-durable-objects-to-researchers.md)
 
 WorkOS 管网页登录和 MCP 的标准 OAuth 授权。Gateway 提供 MCP 受保护资源元数据，验证令牌签名、签发方、有效期和接收方。工具按实际授权范围核对操作，按业务记录核对资源归属。权限不足时返回授权错误。本轮在 WorkOS Staging 手动注册公共 PKCE 客户端，用同一研究者分别验收只读和可执行授权。只读客户端能打开本人报告，提交实验会被拒绝；撤权后，已有游标的下一页同样需要重新授权。自动注册客户端的验收延期。[WorkOS MCP 授权](https://workos.com/docs/authkit/mcp) · [客户端可申请的权限](https://workos.com/docs/authkit/connect/token-claims#configure-client-scopes)
 
-D1 保存研究方案、实验和批次、所用数据版本、任务、可排序的摘要、报告版本和待投递事件。R2 保存版本化行情、正式报告分片，以及跟踪下次继续计算所需的账户和策略状态。Contabo 使用内部服务身份领取任务和回报结果，按固定版本读 R2，SSD 缓存可重新建立。多个实验可以共用同一份行情分区。每位研究者的 Durable Object 在自己的 SQLite 中保存项目、对话和 Pi 工具收据。[R2 的 S3 接口](https://developers.cloudflare.com/r2/api/s3/api/)
+D1 保存研究方案、实验和批次、所用数据版本引用、任务、可排序的摘要、报告版本和待投递事件。Contabo 在本地保存行情、财务、行业、指数及其索引。数据节点完成本地发布后，Gateway 核对发布回执并在 D1 登记版本。Gateway 通过私有只读入口读取该版本的字段目录、可用区间和受理所需的索引。研究执行器按冻结版本读取本地数据，通过内部 API 领取任务、回报状态。R2 保存正式报告分片、保留七天的逐股明细，以及跟踪继续计算所需的账户和策略状态。每位研究者的 Durable Object 在自己的 SQLite 中保存项目、对话和 Pi 工具收据。[R2 的 S3 接口](https://developers.cloudflare.com/r2/api/s3/api/)
 
 ## 一、在项目里找回研究
 
@@ -145,7 +154,7 @@ Chat 发起的研究，完成通知回到通过工具提交该操作的那段对
 | 租约到期、旧节点迟报、新节点重报 | 每个尝试写独立的不可覆盖对象。Gateway 在文件清单完整、当前执行权有效时才发布。实验终态、报告索引、完成通知均以同一次有效变更为条件。D1 条件更新命中零行时不得插入索引或通知。最终只有有效尝试的一份正式报告和一个完成事件。 |
 | 逐股评分文件先于实验完成上传 | 从实验完成起保留七天。截止前能读取，截止后原链接和下一页均返回已过期。Gateway 按实验的截止时间判断，物理回收按同一截止时间安排，清理延迟期间对象保持私有。正式报告和摘要按研究记录保留。 |
 | 分别恢复 D1 或用户的 Durable Object | 开放读取或重投前，用已发布的 R2 清单、工具收据和事件编号对账，从本次回滚之外核对后续发生的删除和当前授权。无法确认写入收据时保留待核对状态。先删除报告并撤权、再将 D1 或某用户对象恢复到更早时间，旧链接仍不可读，旧通知重放也不会新建实验。 |
-| 多节点同领与跨云访问 | 从实际 Contabo 机房让两个执行器同时领取同一任务，检查只有一份有效执行权。分别记录领任务、发布结果、R2 冷缓存下载与 SSD 命中的耗时，以及并发回测时网页提交和读报告的 P95。 |
+| 多节点同领与跨云访问 | 从实际 Contabo 机房让两个执行器同时领取同一任务，检查只有一份有效执行权。分别记录领任务、发布结果、本地输入首次及重复读取、R2 报告读回的耗时，以及并发回测时网页提交和读报告的 P95。 |
 
 D1 批处理会在 SQL 报错时整体回滚，条件更新命中零行本身是一次成功的 SQL 执行。R2 对已完成写入提供强一致性，Gateway 根据 D1 中已提交的版本引用提供报告。R2 生命周期清理可能晚于截止时间。启用 D1 读副本时，已删除、已到期或已撤权的资源在任何入口均需依据最新有效状态作出访问决定。[D1 事务](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch) · [R2 一致性](https://developers.cloudflare.com/r2/reference/consistency/) · [R2 生命周期](https://developers.cloudflare.com/r2/buckets/object-lifecycles/#behavior) · [D1 读副本](https://developers.cloudflare.com/d1/best-practices/read-replication/) · [D1 恢复](https://developers.cloudflare.com/d1/reference/time-travel/) · [用户对象恢复](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api)
 
@@ -155,7 +164,9 @@ D1 批处理会在 SQL 报错时整体回滚，条件更新命中零行本身是
 - 新对话仅给出简称时，查找候选实验的默认范围。有歧义时通过 `ask_user` 选择。
 - 主对话忙碌时普通发送的默认方式，以及首版是否提供独立的 Side chat 入口。
 
-### 已有 D1 快照升级到清单版本 0007
+### 历史部署的清单迁移 0006 → 0007
+
+本节及下文 0009 → 0010、0010 → 0011 记录历史 R2 数据源环境的升级过程。当前部署直接从 Contabo 本地行情代发布。
 
 升级前用 Wrangler 导出 D1，保留 R2 原始对象和原行情代的挂载备份。应用 0007 时，数据库从已成功发布的更新回执建立快照与文件清单的对应关系。对于 0006 以前已经登记、尚无清单回执的版本，用下列查询找出原引用和原清单路径。
 
@@ -198,7 +209,7 @@ python -m thesistrace.migrations.cloud_settlement_0010 --versions versions.json 
 
 ### 工作区存储恢复
 
-Gateway 单独绑定私有 R2 桶 `RECOVERY`。为恢复操作员配置有该桶权限的 S3 profile，计算节点的 R2 凭据只授权行情与报告桶。每次成功删除、Chat 写工具的原意图与回执、已接纳的完成事件在恢复桶留有独立记录。D1 和报告桶依然是日常研究的读写入口。
+Gateway 单独绑定私有 R2 桶 `RECOVERY`。为恢复操作员配置有该桶权限的 S3 profile，研究执行器的 R2 凭据只授权报告桶。每次成功删除、Chat 写工具的原意图与回执、已接纳的完成事件在恢复桶留有独立记录。D1 和报告桶依然是日常研究的读写入口。
 
 在目标环境运行 `uv run --project apps/core python -m thesistrace.migrations.workspace_restore begin --profile <维护配置> --bucket <恢复桶>`。记下返回的 ID。后续命令沿用同一模块、profile 和桶。先用 `status` 核对处于 `draining`，确认业务入口返回 503，等待在途 Gateway 请求结束。运行 `capture --id <ID>`，Gateway 定时任务分批保存所有者、请求指纹及原收据、报告清单摘要、证据期限、执行状态和完成事件。只有看到 `paused` 才对选定的 D1、用户 Durable Object 或报告 R2 数据执行原生备份和还原。恢复桶在这次还原范围之外。
 

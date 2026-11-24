@@ -2,12 +2,13 @@ import {z} from "zod";
 import {ResearchError} from "./errors.mjs";
 import {sha256} from "./sha256.mjs";
 import {datasetRequestKey} from "./operator-data.mjs";
+import {datasetDocument} from "./dataset-documents.mjs";
 
 const digest=z.string().regex(/^[0-9a-f]{64}$/);
 const identifier=z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/);
 const release=z.object({
   data_ref:identifier,catalog_ref:identifier,generation_sha256:digest,benchmark_sha256:digest,
-  admission_sha256:digest,catalog_sha256:digest,forward_coverage_sha256:digest,pages:z.array(digest).min(1).max(16384),
+  admission_sha256:digest,catalog_sha256:digest,forward_coverage_sha256:digest,
 }).strict();
 const publicationReceipt=z.object({release_sha256:digest}).strict();
 const MiB=1024*1024;
@@ -21,10 +22,11 @@ const state=()=>new ResearchError("STATE_CONFLICT","This data publication is no 
 const incomplete=()=>new ResearchError("TEMPORARILY_UNAVAILABLE","Dataset publication files are missing or inconsistent");
 const leaseArgs=c=>[c.req.param("lease"),c.get("node")];
 
-async function hashedJson(bucket,key,hash,maxBytes) {
-  const object=await bucket.get(key);
-  if(!object || object.size>maxBytes) throw incomplete();
+async function hashedJson(env,key,hash,maxBytes) {
+  const object=await datasetDocument(env,key);
+  if(!object || Number(object.headers.get("content-length"))>maxBytes) throw incomplete();
   const bytes=await object.arrayBuffer();
+  if(bytes.byteLength>maxBytes) throw incomplete();
   const result=await sha256(bytes);
   if(result!==hash) throw incomplete();
   let document;
@@ -47,24 +49,22 @@ async function publish(c) {
   const stages=JSON.parse(row.stages_json);
   if(phaseNames.some(name=>stages[name]?.status!=="succeeded")) throw incomplete();
 
-  // The authorized data node writes the release last, after all immutable uploads.
-  // The Gateway reads only the publication metadata needed to install the new Head.
-  const bucket=c.env.REPORTS;
+  // The data node writes the release last, after its local files are ready.
   const published=release.safeParse(await hashedJson(
-    bucket,"data-refresh/"+lease+"/release.json",releaseSha,2*MiB,
+    c.env,"data-refresh/"+lease+"/release.json",releaseSha,2*MiB,
   ));
   if(!published.success) throw incomplete();
   const metadata=published.data;
   const ref=metadata.data_ref;
   const manifestKey="data/versions/"+ref+".json";
-  const admission=await hashedJson(bucket,manifestKey,metadata.admission_sha256,4*1024*1024);
-  const catalog=await hashedJson(bucket,"data/catalogs/"+metadata.catalog_ref+".json",metadata.catalog_sha256,8*1024*1024);
+  const admission=await hashedJson(c.env,manifestKey,metadata.admission_sha256,4*1024*1024);
+  const catalog=await hashedJson(c.env,"data/catalogs/"+metadata.catalog_ref+".json",metadata.catalog_sha256,8*1024*1024);
   if(admission.data_ref!==ref || admission.catalog_ref!==metadata.catalog_ref || catalog.catalog_ref!==metadata.catalog_ref ||
     !Array.isArray(catalog.entries) || !catalog.entries.length || admission.generation_sha256!==metadata.generation_sha256 ||
     (admission.benchmark_sha256 ?? null)!==metadata.benchmark_sha256 || !Array.isArray(admission.research_sessions) ||
     !admission.research_sessions.length || !admission.data_coverage?.published_through ||
     !admission.fields || !admission.field_coverage) throw incomplete();
-  const coverage=await hashedJson(bucket,"data/forward-coverage/"+metadata.generation_sha256+".json",metadata.forward_coverage_sha256,4*MiB);
+  const coverage=await hashedJson(c.env,"data/forward-coverage/"+metadata.generation_sha256+".json",metadata.forward_coverage_sha256,4*MiB);
   if(coverage.generation_sha256!==metadata.generation_sha256 || !Array.isArray(coverage.missing_sessions) ||
     !Array.isArray(admission.universes) ||
     !admission.universes.every(u=>Array.isArray(coverage.missing_universe_sessions?.[u])))throw incomplete();
@@ -82,10 +82,6 @@ async function publish(c) {
       .bind(ref,ref,releaseSha,lease,node,ref),
     db.prepare(`INSERT INTO forward_coverage_index SELECT published_ref,? FROM dataset_refreshes
       WHERE lease_id=? AND lease_node=? AND status='succeeded' ON CONFLICT(data_ref) DO NOTHING`).bind(metadata.forward_coverage_sha256,lease,node),
-    db.prepare(`INSERT INTO dataset_search_bounds(data_ref,first_session,last_session,fields_json,coverage_json)
-      SELECT published_ref,?,?,?,? FROM dataset_refreshes WHERE lease_id=? AND lease_node=? AND status='succeeded'
-      ON CONFLICT(data_ref) DO NOTHING`).bind(admission.research_sessions[0],through,JSON.stringify(Object.keys(admission.fields)),
-        JSON.stringify({research_sessions:admission.research_sessions,fields:admission.fields,family_coverage:admission.family_coverage,field_coverage:admission.field_coverage}),lease,node),
   ]);
   if(!updated.meta.changes){const receipt=await prior();if(receipt) return c.json(receipt);throw state();}
   return c.json(await prior());
@@ -108,10 +104,7 @@ export function mountDatasetCompute(app) {
       c.get("node"),crypto.randomUUID(),initialImportKey,initialImportKey,initialImportKey,
     ).first();
     if(!row) return c.body(null,204);
-    const base_inventory=row.base_ref ? await c.env.DB.prepare(
-      "SELECT lease_id,release_sha256 FROM dataset_inventories WHERE data_ref=?"
-    ).bind(row.base_ref).first() : null;
-    return c.json({...row,base_inventory});
+    return c.json(row);
   });
   const attempt=base+"/leases/:lease";
   app.post(attempt+"/renew",async c=>{

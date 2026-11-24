@@ -57,7 +57,7 @@ test("cash strategy is admitted offline through MCP and retrieved unchanged thro
 test("cash settlement and consecutive strategy handover on the real research node",async t=>{
   const {env,rest,subject,clientFor}=await workspaceClient(t);
   const market=await prepareComputeMarket(t,env,{benchmark:true,revision:"missing-close"});
-  const poll=market.pollFrom(await nodeBridge(t,env));
+  const poll=market.pollFrom(await nodeBridge(t,env,{rejectRead:key=>key.startsWith("data/")}));
   const {catalog_ref,data_ref,research_sessions:days}=market.manifest;
   const client=await clientFor(subject,"research:execute research:read");
   const call=async(name,args)=>{
@@ -182,7 +182,7 @@ test("cash settlement and consecutive strategy handover on the real research nod
 test("same-stage sales finance whole-lot purchases under either execution time",async t=>{
   const {env,rest,subject,clientFor}=await workspaceClient(t);
   const market=await prepareComputeMarket(t,env,{benchmark:true,rotation:true});
-  const poll=market.pollFrom(await nodeBridge(t,env));
+  const poll=market.pollFrom(await nodeBridge(t,env,{rejectRead:key=>key.startsWith("data/")}));
   const {research_sessions:days,catalog_ref,data_ref}=market.manifest;
   const client=await clientFor(subject,"research:read research:execute");
   async function run(args,viaMcp){

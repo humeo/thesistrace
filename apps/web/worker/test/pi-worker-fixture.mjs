@@ -4,8 +4,12 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import {followUpModel} from "./follow-up-model.mjs";
 import { PersonalWorkspace } from "../personal-workspace.mjs";
+import {fixtureDatasetBinding} from "./dataset-fixture-binding.mjs";
 
 export class TestWorkspace extends PersonalWorkspace {
+  constructor(state,env) {
+    super(state,{...env,DATASETS:fixtureDatasetBinding(()=>env.REPORTS,()=>env.DB)});
+  }
   instance = crypto.randomUUID();
   async listSessions(subject){
     const data=[...await this.state.storage.list({prefix:"fixture-session:"})].map(([,s])=>({...s,expiresAt:new Date(s.expiresAt)}));

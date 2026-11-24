@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
-import {appendFile,readFile,mkdtemp,rm} from "node:fs/promises";
-import {tmpdir} from "node:os";
+import {appendFile,readFile} from "node:fs/promises";
 import {createHash, randomBytes} from "node:crypto";
 import {nodeBridge} from "./cloud-node-bridge.mjs";
 import {researchPoll} from "./compute-market.mjs";
+import {mountedDatasetBinding} from "./mounted-dataset-server.mjs";
 import {join} from "node:path";
 import {test} from "node:test";
 import {unstable_splitSqlQuery} from "wrangler";
 import {retainedWorkspaceClient} from "./retained-workspace-client.mjs";
 
 const folder=process.env.THESISTRACE_RETAINED_PACKAGE;
+const mount=process.env.THESISTRACE_RETAINED_DATA_MOUNT;
 test("original research and tracking accounts survive interrupted import and one-time cutover", {skip:!folder}, async t=>{
   const wallClock=Date;
   const record=(phase,data)=>appendFile(process.env.THESISTRACE_RETAINED_LOG,JSON.stringify({time:new wallClock().toISOString(),phase,...data})+"\n");
@@ -18,6 +19,7 @@ test("original research and tracking accounts survive interrupted import and one
   const commands=unstable_splitSqlQuery((await read("import.sql")).toString());
   const {env,restFor,clientFor}=await retainedWorkspaceClient(t,async ({DB,REPORTS})=>{
     for(const [key,proof] of Object.entries(doc.objects)){
+      if(key.startsWith("data/") || key.startsWith("data-refresh/"))continue;
       const saved=await REPORTS.put(key,await read(join("objects",key)),{customMetadata:{sha256:proof.sha256}});
       assert.equal(saved.etag,proof.etag);
     }
@@ -56,6 +58,7 @@ test("original research and tracking accounts survive interrupted import and one
     assert.equal(await previous.prepare("SELECT count(*) n FROM retained_workspace_import").first("n"), 0);
     await record("older_destination_refused", { latest, target: doc.target });
   });
+  env.DATASETS=await mountedDatasetBinding(t,mount);
   const rest=await restFor("user_retained"),client=await clientFor("user_retained","research:read tracking:read");
   async function get(path){const r=await rest(path);assert.equal(r.status,200,path+" "+await r.clone().text());return r.json();}
   async function call(name,args){const r=await client.callTool({name,arguments:args});assert.ok(!r.isError,JSON.stringify(r.structuredContent));return r.structuredContent;}
@@ -108,11 +111,9 @@ test("original research and tracking accounts survive interrupted import and one
   const clockRest=await restFor("user_retained");
   const fresh=await clockRest("/api/forward-tests/"+f.forward_test_id+"/refresh",{method:"POST",body:JSON.stringify({request_id:"after-cutover"})});
   const advance=await fresh.json();assert.equal(advance.outcome,"queued",JSON.stringify(advance));
-  const cache=await mkdtemp(join(tmpdir(),"retained-compute-"));
-  t.after(()=>rm(cache,{recursive:true,force:true}));
   const token=randomBytes(32).toString("hex");
   await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'research')").bind("migration-node",createHash("sha256").update(token).digest("hex")).run();
-  const polled=await researchPoll(await nodeBridge(t,env),process.env,cache,token)();
+  const polled=await researchPoll(await nodeBridge(t,env),process.env,mount,token)();
   const advanced=await (await clockRest("/api/forward-tests/"+f.forward_test_id)).json();
   assert.equal(advanced.decision_through,"2025-09-04",JSON.stringify(advanced.last_advance)+polled.stderr);
   assert.notEqual(advanced.result_ref,f.result_ref);

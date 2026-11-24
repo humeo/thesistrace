@@ -32,7 +32,7 @@
      --backup-sha256 "$BACKUP_SHA256"
    ```
 
-3. 将执行器的 S3 环境指向新的私有 R2 报告桶。下列命令先校验再写入，随后从目标逐个读回核对，全部成功才生成 SQL。源库记录的行情发布顺序在目标中按导入时间排序。正式报告始终沿用原发布时间、持仓和估值口径。
+3. 将 `THESISTRACE_DATA_MOUNT` 指向已确认的 Contabo 本地数据卷。该卷由研究节点和网关的私有数据服务只读挂载。S3 环境指向目标 R2 报告桶。命令把行情、财务、指数及其索引放在选定的数据卷上，并校验 R2 中的报告文件。两侧均通过后才生成 SQL。源库记录的行情发布顺序在目标中按导入时间排序，正式报告保留原发布时间、持仓和估值口径。
 
    ```sh
    uv run --project apps/core python -m thesistrace.migrations.retained_workspace stage \

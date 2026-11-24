@@ -45,6 +45,10 @@ if __name__ == "__main__":
         path = output / "upload" / key
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
+        if key.startswith(("data/versions/", "data/benchmarks/")):
+            local = mount / key.removeprefix("data/")
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_bytes(content)
 
     benchmark = None
     if "benchmark" in sys.argv[3:]:

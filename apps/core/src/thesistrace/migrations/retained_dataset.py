@@ -13,7 +13,7 @@ from thesistrace.benchmark import snapshot as index_contract
 from thesistrace.data.generation_store import GenerationFileRef
 from thesistrace.data.head_store import DatasetHeadError, MountedDatasetHeadStore
 from thesistrace.entrypoints.cloud_dataset_worker import run_dataset_claim
-from thesistrace.entrypoints.cloud_node import node_clients
+from thesistrace.entrypoints.cloud_node import data_mount, gateway_client
 
 
 def convert_benchmark(body, expected_sha256, sessions):
@@ -58,7 +58,7 @@ def convert_benchmark(body, expected_sha256, sessions):
 
 def prepare_retained(
     generation_sha256, industry_sha256, benchmark_path, benchmark_sha256,
-    store, claim, _read, progress, check,
+    store, claim, progress, check,
 ):
     heads = MountedDatasetHeadStore(store.root)
     try:
@@ -130,9 +130,9 @@ def main():
         prepare_retained, args.generation_sha256, args.industry_source_sha256,
         args.benchmark_file, args.benchmark_sha256,
     )
-    with node_clients() as (gateway, s3, bucket, cache):
+    with gateway_client() as gateway:
         published = run_dataset_claim(
-            gateway, s3, bucket, cache, prepare, initial_import_key=args.request_key
+            gateway, data_mount(), prepare, initial_import_key=args.request_key
         )
     if not published:
         parser.exit(1, "No initial import lease was issued for this request.\n")

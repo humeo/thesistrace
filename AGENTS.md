@@ -96,12 +96,13 @@ TuShare 固定原始值回归使用 `tests/fixtures/tushare-recorded-values/` �
 
 ### 云端发布资格测量
 
-在隔离资格环境记录测量的 Git 提交、Worker 部署版本、Contabo 镜像摘要、行情版本及并发度。在专用队列只放一项指定实验，停下资格环境的常驻研究执行器后，在两个终端对两个身份使用同一预期实验和同一 UTC 起跑时刻（第二个终端换为 `research-b`，日志换为 `node-b.jsonl`）。命令逐条保存领取和续租回执，即使节点中断也可核对。用 `verify_cloud_timings.py race` 核实两次领取区间重叠、身份不同、一端获选、一端空闲。租约接手场景还要单独中断持有者并等待原租约实际到期，由另一个节点发布同一实验。领取脚本会计时一次真实续租和发布。缓存测量选取同一份已发布 Parquet 的 SHA-256，每轮在 SSD 上建一个临时目录，分别记录带下载的读取、无下载的再次读取与文件字节数。
+在隔离资格环境记录测量的 Git 提交、Worker 部署版本、Contabo 镜像摘要、行情版本及并发度。在专用队列只放一项指定实验，停下资格环境的常驻研究执行器后，在两个终端对两个身份使用同一预期实验和同一 UTC 起跑时刻（第二个终端换为 `research-b`，日志换为 `node-b.jsonl`）。命令逐条保存领取和续租回执，即使节点中断也可核对。用 `verify_cloud_timings.py race` 核实两次领取区间重叠、身份不同、一端获选、一端空闲。租约接手场景还要单独中断持有者并等待原租约实际到期，由另一个节点发布同一实验。领取脚本会计时一次真实续租和发布。`input` 按已发布 Parquet 的 SHA-256 记录 Contabo 挂载卷首次及重复读取的耗时和字节数。`report` 按已发布报告的清单对象键记录 R2 读回。
 
 ```sh
 node tooling/dev/runtime.mjs qualification run research-a python - claim "$EXPERIMENT_ID" --start-at "$START_UTC" < tooling/test/qualify_cloud_node.py > node-a.jsonl
 uv run --project apps/core python tooling/test/verify_cloud_timings.py race "$EXPERIMENT_ID" node-a.jsonl node-b.jsonl
-node tooling/dev/runtime.mjs qualification run research-a python - cache "$PARQUET_SHA256" < tooling/test/qualify_cloud_node.py
+node tooling/dev/runtime.mjs qualification run research-a python - input "$PARQUET_SHA256" < tooling/test/qualify_cloud_node.py
+node tooling/dev/runtime.mjs qualification run research-a python - report "$RESULT_MANIFEST_KEY" < tooling/test/qualify_cloud_node.py
 ```
 
 浏览器 P95 使用两个已经处于 running 的不同策略回测。先用计时执行器分别领取这两项长回测并记录 `load-a.jsonl`、`load-b.jsonl`。对齐浏览器和 Contabo 的 UTC 时钟。运行下列命令后，在打开的桌面浏览器登录资格域名。每组样本并发提交一次内联策略方案、读取一份已发布报告，使用唯一请求编号并占用一次实验额度。按资格账号的可用额度明确指定样本数。任一背景实验提前终结会使本轮测量失败。浏览器逐项记下请求和受理编号。最后以两份节点日志核对不同租约的实际计算覆盖整个浏览器时段，校验器逐条比对提交和受理回执，从原始耗时行复算最近秩法 P95。两份节点日志与浏览器回执都通过才采用该结果。资格环境授信和地址见[部署说明](deploy/README.md)。

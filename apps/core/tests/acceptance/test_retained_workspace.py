@@ -264,10 +264,15 @@ def test_retained_workspace(tmp_path, monkeypatch):
             }
             assert len(package["tracks"][0]["publications"]) == 2
             assert {r["id"] for r in package["tombstones"]} >= {deleted}
+            mounted = target / "mounted"
+            mounted.mkdir()
             with storage(clone) as s3:
                 dest_bucket = "retained-r2-" + uuid4().hex
                 s3.create_bucket(Bucket=dest_bucket)
-                counts = stage(target, digest, s3, dest_bucket, target / "import.sql")
+                counts = stage(
+                    target, digest, s3, dest_bucket, target / "import.sql", data_mount=mounted,
+                )
+                assert not s3.list_objects_v2(Bucket=dest_bucket, Prefix="data/")["KeyCount"]
                 record("staged_objects_verified", counts=counts)
                 assert counts["reports"] == 5
             (target / "expected.json").write_text(json.dumps(expected))
@@ -278,6 +283,7 @@ def test_retained_workspace(tmp_path, monkeypatch):
                 env={
                     **os.environ,
                     "THESISTRACE_RETAINED_PACKAGE": str(target),
+                    "THESISTRACE_RETAINED_DATA_MOUNT": str(mounted),
                     "THESISTRACE_RETAINED_LOG": str(journal),
                 },
             )
@@ -441,10 +447,13 @@ def test_archived_strategy_keeps_its_request_and_runs_with_original_costs(
             assert receipts[run.id]["header_ref"] and receipts[erased.id]["header_ref"] is None
             rule = next(iter(doc["tracks"][0]["resolved_rules"].values()))
             assert str(rule["slippage_bps"]) == "10"
+            mounted = target / "mounted"
+            mounted.mkdir()
             with storage(clone) as s3:
                 bucket = "retained-r2-" + uuid4().hex
                 s3.create_bucket(Bucket=bucket)
-                stage(target, key, s3, bucket, target / "import.sql")
+                stage(target, key, s3, bucket, target / "import.sql", data_mount=mounted)
+                assert not s3.list_objects_v2(Bucket=bucket, Prefix="data/")["KeyCount"]
         with TestClient(create_initialized_test_app(settings)) as rest:
             runtime = rest.app.state.core_runtime
             runtime.forward_tests.clock = lambda: datetime.fromisoformat(
@@ -483,7 +492,11 @@ def test_archived_strategy_keeps_its_request_and_runs_with_original_costs(
             ["node", "--test", "apps/web/worker/test/retained-archive.acceptance.mjs"],
             cwd=Path(__file__).resolve().parents[4],
             check=True,
-            env={**os.environ, "THESISTRACE_RETAINED_PACKAGE": str(target)},
+            env={
+                **os.environ,
+                "THESISTRACE_RETAINED_PACKAGE": str(target),
+                "THESISTRACE_RETAINED_DATA_MOUNT": str(mounted),
+            },
         )
     finally:
         db.close()

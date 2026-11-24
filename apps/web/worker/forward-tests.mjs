@@ -148,7 +148,7 @@ export async function refreshForward(env,actor,raw){
           observe_through:target.through_session+"T15:00:00+08:00"}};
         writes.push(db.prepare(`INSERT INTO forward_advances(id,track_id,created_at,state,target_json,frozen_json,predecessor_ref,after_target_gap)
           SELECT ?,?,?,'queued',?,?,?,? WHERE `+changedBy).bind(crypto.randomUUID(),row.id,stamp,JSON.stringify(target),
-          JSON.stringify({...frozen,run,data_manifest_key:version.manifest_key,first_session:row.first_session}),row.result_ref,JSON.stringify(reason),nonce));
+          JSON.stringify({...frozen,run,first_session:row.first_session}),row.result_ref,JSON.stringify(reason),nonce));
       }
     }
     writes.push(db.prepare("UPDATE forward_tests SET state=?,last_advance=?,blocked_reason=?,data_through=? WHERE id=? AND "+changedBy)

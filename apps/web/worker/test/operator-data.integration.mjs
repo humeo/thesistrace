@@ -94,7 +94,7 @@ test("missing and invalid receipts or stale leases preserve the current snapshot
     admission_sha256:await put("data/versions/D2.json",admission),
     catalog_sha256:await put("data/catalogs/"+admission.catalog_ref+".json",{
       catalog_ref:admission.catalog_ref,entries:[{id:"close",kind:"field"}],
-    }),forward_coverage_sha256:hash("wrong coverage"),pages:[hash("page")]};
+    }),forward_coverage_sha256:hash("wrong coverage")};
   const coverageKey="data/forward-coverage/"+admission.generation_sha256+".json";
   const coverageSha=await put(coverageKey,{generation_sha256:admission.generation_sha256,
     missing_sessions:[],missing_universe_sessions:{top300:[]}});

@@ -90,12 +90,13 @@ function validateFactor(task, run, manifest, definition) {
   if (period.decision_to < period.decision_from) invalid("Decision dates must be ordered","/run/period");
   if (first < 0 || last < 0) throw new SnapshotCoverageError("Expected trading sessions in this data version","/run/period");
   if (period.observe_through !== period.decision_to + "T15:00:00+08:00") invalid("Factor observation ends at the final decision close", "/run/period/observe_through");
-  if (first < lookback) throw new SnapshotCoverageError("Insufficient warmup sessions","/run/period/decision_from");
+  if (first < lookback) throw new SnapshotCoverageError("Insufficient warmup sessions",
+    "/run/period/decision_from",null,"INVALID_PLAN",{warmup:lookback});
   if (definition.neutralization === "industry") families.add("equity.industry_membership");
   if (families.has("equity.industry_membership")) fields.add("industry_membership");
   for (const family of families) {
-    const from = family === "equity.industry_membership" && !industryWarmup ? first : first - lookback;
-    requireFamilyCoverage(manifest,family,manifest.research_sessions[from],period.decision_to);
+    const history = family === "equity.industry_membership" && !industryWarmup ? 0 : lookback;
+    requireFamilyCoverage(manifest,family,first,history,period.decision_to);
   }
   const total=last-first+1;
   const maturityIndex=last+task.label.entry_offset_sessions+Math.max(...task.label.holding_sessions);
@@ -127,7 +128,7 @@ async function compileHistorical(env,owner,input,run,useScope) {
   const {total,...facts}=assessment;
   return {preview:{valid:true,scope:"complete",issues:[],compile_hash:compileHash,...facts},
     frozen:{plan,run,resolved_signals:resolved,resolved_rules,signals:Object.fromEntries(Object.entries(resolved).map(([name,s])=>[name,s.signal_ref])),compile_hash:compileHash,
-      plan_ref:"plan_"+await contentHash(plan),data_manifest_key:version.manifest_key,
+      plan_ref:"plan_"+await contentHash(plan),
       ...(account && {source_account:account}),evidence_policy:evidence,total_sessions:total}};
 }
 

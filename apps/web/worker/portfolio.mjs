@@ -7,13 +7,14 @@ import {signalRequirements} from "./factor-expression.mjs";
 import {resolveFrozenRule} from "./experiments.mjs";
 import {matchesSchema} from "./contract.mjs";
 import {sha256} from "./sha256.mjs";
+import {datasetDocument} from "./dataset-documents.mjs";
 
 const path="/plan/task/strategy";
 const invalid=(message,field)=>{throw new ResearchError("INVALID_PLAN",message,field);};
 const absent=()=>new ResearchError("NOT_FOUND","Source account was not found","/run/initial_state/account_ref");
 
 export async function settlementIndex(env,generation){
-  const directory=await env.REPORTS.get("data/settlement/"+generation+".json");
+  const directory=await datasetDocument(env,"data/settlement/"+generation+".json");
   if(!directory)throw new ResearchError("TEMPORARILY_UNAVAILABLE","Settlement index is unavailable");
   const index=await directory.json();
   if(index.generation_sha256!==generation)
@@ -73,7 +74,7 @@ async function checkHandover(env,source,period,continuing=false){
     const index=await settlementIndex(env,generation);
     const digest=index.sessions[day];
     if(!digest)throw new SnapshotCoverageError("Settlement session missing in selected data","/run/data_ref");
-    const object=held.length && await env.REPORTS.get("data/settlement/marks/"+digest+".json");
+    const object=held.length && await datasetDocument(env,"data/settlement/marks/"+digest+".json");
     if(held.length && !object)throw unavailable();
     if(!held.length)return {index};
     const bytes=await object.arrayBuffer();
@@ -205,11 +206,15 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
     const cutoff=period.observe_through.slice(0,10),end=calendar.indexOf(cutoff);
     if(period.decision_to<period.decision_from || period.observe_through<period.decision_to+"T15:00:00+08:00")
       invalid("The cutoff must include all decision closes","/run/period");
-    if(first<0 || last<0 || end<0)throw new SnapshotCoverageError("Trading sessions are missing","/run/period");
-    if(source && source.as_of!==calendar[first-1]+"T15:00:00+08:00")throw new SnapshotCoverageError("The dataset lacks the previous settled close","/run/data_ref");
+    if(first<0 || last<0 || end<0)throw new SnapshotCoverageError("Trading sessions are missing",
+      "/run/period",null,"INVALID_PLAN",{session:period.observe_through.slice(0,10)});
+    if(source && source.as_of!==calendar[first-1]+"T15:00:00+08:00")throw new SnapshotCoverageError(
+      "The dataset lacks the previous settled close","/run/data_ref",null,"INVALID_PLAN",
+      {previous_session:source.as_of.slice(0,10)});
     const {warmup,families,dependencies}=portfolioDependencies(plan,resolved,manifest);
-    if(first<warmup)throw new SnapshotCoverageError("Insufficient warmup sessions","/run/period/decision_from");
-    for(const [family,history] of families)requireFamilyCoverage(manifest,family,calendar[first-history],cutoff);
+    if(first<warmup)throw new SnapshotCoverageError("Insufficient warmup sessions",
+      "/run/period/decision_from",null,"INVALID_PLAN",{warmup});
+    for(const [family,history] of families)requireFamilyCoverage(manifest,family,first,history,cutoff);
     const total=end-first+1;
     return {total,warmup_sessions:warmup,last_label_matures_at:null,dependencies,estimate:{sessions:total+warmup,max_assets:null,evidence_rows:null,evidence_bytes:null}};
   },async manifest=>{

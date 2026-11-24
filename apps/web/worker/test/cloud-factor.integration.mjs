@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import {readFile,writeFile} from "node:fs/promises";
+import {join} from "node:path";
 import { nodeBridge } from "./cloud-node-bridge.mjs";
 import { test } from "node:test";
 import app from "../index.mjs";
@@ -8,9 +10,9 @@ import { workspaceClient } from "./workspace-client.mjs";
 
 import {prepareComputeMarket} from "./compute-market.mjs";
 
-test("offline admission to direct R2 computation to published 5-session Rank IC", async t => {
+test("a mounted data generation produces a published 5-session Rank IC without reading inputs from R2", async t => {
   const { env, rest, subject, clientFor } = await workspaceClient(t);
-  const {input,manifest,formulas,token,pollFrom}=await prepareComputeMarket(t,env);
+  const {input,manifest,formulas,token,pollFrom,dataMount}=await prepareComputeMarket(t,env);
   const appRequest = (route,options) => app.fetch(new Request("https://product.example" + route,options),env);
   for (const [source, valid] of Object.entries(formulas)) {
     if (valid) assert.doesNotThrow(() => signalRequirements(source,manifest),source);
@@ -50,19 +52,22 @@ test("offline admission to direct R2 computation to published 5-session Rank IC"
   const detail = () => rest("/api/experiments/" + receipt.experiment_id).then(r => r.json());
   assert.equal((await detail()).result_ref,null);
   assert.equal((await appRequest("/internal/compute/claim",{method:"POST"})).status,401);
-  let claimed, damageNextManifest = true;
+  let claimed;
   const origin=await nodeBridge(t,env,{
-    corrupt(key) {
-      if(!damageNextManifest || !key.startsWith("data/manifests/")) return false;
-      damageNextManifest=false;
-      return true;
-    },
+    rejectRead:key=>key.startsWith("data/"),
     async observe(path,response) {
       if(path.endsWith("/claim") && response.status===200) claimed=await response.json();
     },
   });
   const poll=pollFrom(origin);
-  await poll();
+  const localManifest=join(dataMount,"versions",manifest.data_ref+".json");
+  const original=await readFile(localManifest);
+  await writeFile(localManifest,JSON.stringify({...manifest,generation_sha256:"f".repeat(64)}));
+  try {
+    await poll();
+  } finally {
+    await writeFile(localManifest,original);
+  }
   const rejected = await call("get_experiment",{id:first.experiment_id});
   assert.equal(rejected.state,"failed");
   assert.equal(rejected.error.code,"EXECUTION_FAILED");

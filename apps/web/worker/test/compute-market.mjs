@@ -44,13 +44,14 @@ export async function prepareComputeMarket(t,env,{benchmark=false,rotation=false
   await certifyForward(manifest.data_ref);
   const revised=revision?JSON.parse(await readFile(path.join(tmp,"revision.json"),"utf8")).data_ref:null;
   const gap=basisGap?JSON.parse(await readFile(path.join(tmp,"basis-gap.json"),"utf8")).data_ref:null;
-  return {input,manifest,formulas,token,revised,gap,certifyForward,
-    discardLocalDisk:()=>rm(path.join(tmp,"node-cache"),{recursive:true,force:true}),pollFrom:(origin,nodeToken=token)=>researchPoll(origin,vars,tmp,nodeToken)};
+  const dataMount=path.join(tmp,"data");
+  return {input,manifest,formulas,token,revised,gap,certifyForward,dataMount,
+    pollFrom:(origin,nodeToken=token)=>researchPoll(origin,vars,dataMount,nodeToken)};
 }
 
-export function researchPoll(origin,vars,tmp,token){
+export function researchPoll(origin,vars,dataMount,token){
   const workerEnv = { ...vars, AWS_EC2_METADATA_DISABLED:"true", THESISTRACE_INTERNAL_API_ORIGIN:origin,
-    THESISTRACE_COMPUTE_TOKEN:token, THESISTRACE_DATA_MOUNT:path.join(tmp,"node-cache"), THESISTRACE_S3_ENDPOINT_URL:origin,
+    THESISTRACE_COMPUTE_TOKEN:token, THESISTRACE_DATA_MOUNT:dataMount, THESISTRACE_S3_ENDPOINT_URL:origin,
     THESISTRACE_S3_BUCKET:"test-bucket", THESISTRACE_S3_REGION:"auto", THESISTRACE_S3_ACCESS_KEY_ID:"fixture",
     THESISTRACE_S3_SECRET_ACCESS_KEY:"not-an-external-key" };
   return () => {
@@ -59,11 +60,12 @@ export function researchPoll(origin,vars,tmp,token){
     if (!image) return run("uv",[...python,"-m","thesistrace.entrypoints.worker",...args],{cwd:root,env:workerEnv});
     const gateway = origin.replace("127.0.0.1","host.docker.internal");
     const env = {...workerEnv, THESISTRACE_INTERNAL_API_ORIGIN:gateway, THESISTRACE_S3_ENDPOINT_URL:gateway,
-      THESISTRACE_DATA_MOUNT:"/var/lib/thesistrace/compute-cache"};
+      THESISTRACE_DATA_MOUNT:"/var/lib/thesistrace/data"};
     const bindings = ["THESISTRACE_INTERNAL_API_ORIGIN","THESISTRACE_COMPUTE_TOKEN","THESISTRACE_DATA_MOUNT",
       "THESISTRACE_S3_ENDPOINT_URL","THESISTRACE_S3_BUCKET","THESISTRACE_S3_REGION",
       "THESISTRACE_S3_ACCESS_KEY_ID","THESISTRACE_S3_SECRET_ACCESS_KEY"];
-    return run("docker",["run","--rm","--cpus","2","--memory","2g",
+    return run("docker",["run","--rm","--cpus","2","--memory","2g","--mount",
+      "type=bind,source="+dataMount+",target="+env.THESISTRACE_DATA_MOUNT+",readonly",
       ...bindings.flatMap(key => ["--env",key]),image,"thesistrace-core-worker",...args],{cwd:root,env});
   };
 }

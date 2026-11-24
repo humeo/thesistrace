@@ -1,11 +1,11 @@
-"""Collect and publish a complete dataset using a Gateway lease and private R2."""
+"""Collect and publish a mounted dataset using a Gateway lease."""
 
 import logging
 from datetime import UTC, datetime
 from functools import partial
+from hashlib import sha256
 
 import httpx
-from botocore.exceptions import BotoCoreError, ClientError
 
 from thesistrace._memory import release_unused_memory
 from thesistrace.adapters.tushare_benchmark import TushareBenchmarkSource
@@ -13,9 +13,9 @@ from thesistrace.adapters.tushare_data import TushareDataSource
 from thesistrace.adapters.tushare_disclosures import TushareDisclosureSource
 from thesistrace.adapters.tushare_financial_indicator import TushareFinancialIndicatorProvider
 from thesistrace.adapters.tushare_industry import TushareIndustrySource
-from thesistrace.benchmark.snapshot import encode_benchmark_snapshot
+from thesistrace.benchmark.snapshot import decode_snapshot, encode_benchmark_snapshot
 from thesistrace.data.cloud_financial import prepare_financial
-from thesistrace.data.cloud_publication import put_immutable, restore_dataset, stage_dataset
+from thesistrace.data.cloud_publication import stage_mounted_dataset
 from thesistrace.data.cloud_refresh import prepare_benchmark, prepare_industry, prepare_market
 from thesistrace.data.daily_basic_evidence import MARKET_SOURCE_RECEIPT_DIRECTORY
 from thesistrace.data.financial_candidate import FinancialCandidateError
@@ -23,13 +23,12 @@ from thesistrace.data.financial_collection import FinancialCollectionError
 from thesistrace.data.generation_files import AddressedFileError
 from thesistrace.data.generation_store import GenerationStoreError, MountedGenerationStore
 from thesistrace.data.industry_source import IndustrySourceError
+from thesistrace.data.published_dataset import read_published_benchmark, read_published_dataset
 from thesistrace.data.source import DataSourceError, RawSourceError
-from thesistrace.entrypoints.cloud_node import LeaseLost, active_lease, node_clients
+from thesistrace.entrypoints.cloud_node import LeaseLost, active_lease, data_mount, gateway_client
 
 DATASET_ERRORS = (
     AddressedFileError,
-    BotoCoreError,
-    ClientError,
     ValueError,
     DataSourceError,
     RawSourceError,
@@ -41,7 +40,7 @@ DATASET_ERRORS = (
 POLL_ERRORS = (*DATASET_ERRORS, httpx.HTTPError, LeaseLost)
 
 
-def run_dataset_claim(gateway, s3, bucket, cache, prepare, *, initial_import_key=None):
+def run_dataset_claim(gateway, mount, prepare, *, initial_import_key=None):
     params = {} if initial_import_key is None else {"initial_import_key": initial_import_key}
     response = gateway.post("/internal/compute/datasets/claim", params=params)
     response.raise_for_status()
@@ -49,12 +48,8 @@ def run_dataset_claim(gateway, s3, bucket, cache, prepare, *, initial_import_key
         return False
     claim = response.json()
     base = "/internal/compute/datasets/leases/" + claim["lease_id"]
-    store = MountedGenerationStore(cache)
+    store = MountedGenerationStore(mount)
     key = claim["idempotency_key"]
-
-    def read(key):
-        with s3.get_object(Bucket=bucket, Key=key)["Body"] as stream:
-            return stream.read()
 
     with active_lease(gateway, base) as check:
 
@@ -71,16 +66,14 @@ def run_dataset_claim(gateway, s3, bucket, cache, prepare, *, initial_import_key
             ).raise_for_status()
 
         try:
-            generation, benchmark_body = prepare(store, claim, read, progress, check)
+            generation, benchmark_body = prepare(store, claim, progress, check)
             store.validate_generation(generation.manifest_sha256)
-            receipt = stage_dataset(
+            receipt = stage_mounted_dataset(
                 store,
                 generation.manifest_sha256,
                 benchmark_body,
                 claim["lease_id"],
-                lambda path, body, digest: put_immutable(s3, bucket, path, body, digest),
                 check,
-                industry_source_sha256=generation.industry_publication_coordinate,
             )
             check()
             gateway.post(
@@ -95,7 +88,7 @@ def run_dataset_claim(gateway, s3, bucket, cache, prepare, *, initial_import_key
 
 
 def prepare_refresh(
-    provider, financial_source, bootstrap_contract, store, claim, read, progress, check
+    provider, financial_source, bootstrap_contract, store, claim, progress, check
 ):
     as_of = datetime.fromisoformat(claim["as_of"])
     key = claim["idempotency_key"]
@@ -103,7 +96,17 @@ def prepare_refresh(
     def clock():
         return datetime.now(UTC)
 
-    previous, benchmark = restore_dataset(store, claim, read, check)
+    previous = None
+    benchmark = None
+    if claim["base_ref"] is not None:
+        check()
+        base = read_published_dataset(store.root, claim["base_ref"])
+        previous = base["generation_sha256"]
+        if (digest := base.get("benchmark_sha256")) is not None:
+            body = read_published_benchmark(store.root, digest)
+            if sha256(body).hexdigest() != digest:
+                raise GenerationStoreError("Published benchmark differs from the base version")
+            benchmark = decode_snapshot(body)
     progress("market", "running", as_of.date().isoformat())
     market = prepare_market(
         store,
@@ -153,11 +156,11 @@ def prepare_refresh(
 
 def run_dataset_worker(*, once, stop, provider, financial_source, bootstrap_contract=None):
     prepare = partial(prepare_refresh, provider, financial_source, bootstrap_contract)
-    with node_clients() as (gateway, s3, bucket, cache):
+    with gateway_client() as gateway:
         while not stop.is_set():
             failed = False
             try:
-                worked = run_dataset_claim(gateway, s3, bucket, cache, prepare)
+                worked = run_dataset_claim(gateway, data_mount(), prepare)
             except POLL_ERRORS as error:
                 if once:
                     raise

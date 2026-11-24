@@ -5,12 +5,9 @@ import json
 import os
 from datetime import UTC, datetime
 from hashlib import sha256
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import perf_counter_ns, sleep
 
-from thesistrace.data.generation_store import GenerationFileRef
-from thesistrace.data.r2_generation import R2GenerationStore
+from thesistrace.data.generation_store import GenerationFileRef, MountedGenerationStore
 from thesistrace.entrypoints.cloud_factor_worker import run_claim
 from thesistrace.entrypoints.cloud_node import node_clients
 
@@ -68,31 +65,33 @@ def measure_claim(gateway, s3, bucket, cache, *, expected=None, emit=None):
     return {"status": "published" if worked else "idle", **identity, "requests": samples}
 
 
-def measure_cache(s3, bucket, cache, digest):
-    downloads = 0
-
-    def download(key, output):
-        nonlocal downloads
-        s3.download_fileobj(bucket, key, output)
-        downloads += 1
-
+def measure_input(mount, digest):
+    store = MountedGenerationStore(mount)
     reference = GenerationFileRef("object", digest)
     samples = []
-    # The original node cache remains available to concurrent research work.
-    with TemporaryDirectory(dir=cache) as directory:
-        for phase, expected in [("r2_cold", 1), ("ssd_hit", 0)]:
-            before = downloads
-            store = R2GenerationStore(Path(directory), download)
-            start = perf_counter_ns()
-            _, content = store.read_file(reference)
-            elapsed = (perf_counter_ns() - start) / 1e6
-            if downloads - before != expected:
-                raise RuntimeError("Unexpected number of R2 downloads")
-            samples.append(
-                {"phase": phase, "ms": elapsed, "bytes": len(content), "downloads": expected}
-            )
-            del content
+    for phase in ("mounted_first", "mounted_repeat"):
+        start = perf_counter_ns()
+        _, content = store.read_file(reference)
+        samples.append(
+            {"phase": phase, "ms": (perf_counter_ns() - start) / 1e6, "bytes": len(content)}
+        )
+        del content
     return {"object_sha256": digest, "reads": samples}
+
+
+def measure_report(s3, bucket, key):
+    if not key.startswith(("attempts/", "tracking-attempts/")) or not key.endswith(
+        "/manifest.json"
+    ):
+        raise ValueError("Expected a published research report manifest key")
+    start = perf_counter_ns()
+    with s3.get_object(Bucket=bucket, Key=key)["Body"] as stream:
+        body = stream.read()
+    document = json.loads(body)
+    return {
+        "phase": "report_r2", "ms": (perf_counter_ns() - start) / 1e6,
+        "bytes": len(body), "result_ref": document["manifest"]["result_ref"],
+    }
 
 
 def main():
@@ -101,7 +100,8 @@ def main():
     claim = commands.add_parser("claim")
     claim.add_argument("expected_experiment")
     claim.add_argument("--start-at", type=datetime.fromisoformat)
-    commands.add_parser("cache").add_argument("object_sha256")
+    commands.add_parser("input").add_argument("object_sha256")
+    commands.add_parser("report").add_argument("object_key")
     args = parser.parse_args()
     if (
         os.environ.get("THESISTRACE_INTERNAL_API_ORIGIN") != "https://qualification.thesistrace.com"
@@ -117,8 +117,8 @@ def main():
             if not 0 < delay <= 300:
                 parser.error("Choose a shared start within the next five minutes")
             sleep(delay)
-        result = (
-            measure_claim(
+        if args.measure == "claim":
+            result = measure_claim(
                 gateway,
                 s3,
                 bucket,
@@ -126,9 +126,10 @@ def main():
                 expected=args.expected_experiment,
                 emit=lambda item: print(json.dumps(item), flush=True),
             )
-            if args.measure == "claim"
-            else measure_cache(s3, bucket, cache, args.object_sha256)
-        )
+        elif args.measure == "input":
+            result = measure_input(cache, args.object_sha256)
+        else:
+            result = measure_report(s3, bucket, args.object_key)
     print(json.dumps({"start_utc": started, "end_utc": datetime.now(UTC).isoformat(), **result}))
 
 

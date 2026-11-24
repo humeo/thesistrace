@@ -6,6 +6,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { sessionEncryption } from "@workos/authkit-session";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import { createTestHarness } from "wrangler";
+import {fixtureDatasetBinding} from "./dataset-fixture-binding.mjs";
 import app from "../index.mjs";
 
 const origin = "https://product.example";
@@ -28,6 +29,7 @@ export async function workspaceClient(t,bindings,initialize = env => applyMigrat
     WORKOS_CONNECT_CLIENT_SECRET: "test-introspection",
     WORKOS_COOKIE_PASSWORD: crypto.randomUUID(),
   };
+  env.DATASETS=fixtureDatasetBinding(()=>env.REPORTS,()=>env.DB);
   await initialize(env);
 
   const { privateKey, publicKey } = await generateKeyPair("RS256");

@@ -1,26 +1,29 @@
 import assert from "node:assert/strict";
 import {createHash,randomBytes} from "node:crypto";
-import {mkdtemp,readFile,rm,writeFile} from "node:fs/promises";
-import {tmpdir} from "node:os";
+import {readFile,writeFile} from "node:fs/promises";
 import path from "node:path";
 import {test} from "node:test";
 import {unstable_splitSqlQuery} from "wrangler";
 import {retainedWorkspaceClient} from "./retained-workspace-client.mjs";
 import {nodeBridge} from "./cloud-node-bridge.mjs";
 import {researchPoll} from "./compute-market.mjs";
+import {mountedDatasetBinding} from "./mounted-dataset-server.mjs";
 
 const folder=process.env.THESISTRACE_RETAINED_PACKAGE;
+const mount=process.env.THESISTRACE_RETAINED_DATA_MOUNT;
 test("a historical account trades with its certified original cost and keeps its v1 key", {skip:!folder},async t=>{
   const read=name=>readFile(path.join(folder,name));
   const doc=JSON.parse(await read("package.json")),expected=JSON.parse(await read("expected.json"));
   const {env,restFor,clientFor}=await retainedWorkspaceClient(t,async({DB,REPORTS})=>{
     for(const [key,proof] of Object.entries(doc.objects)){
+      if(key.startsWith("data/") || key.startsWith("data-refresh/"))continue;
       const saved=await REPORTS.put(key,await read(path.join("objects",key)),{customMetadata:{sha256:proof.sha256}});
       assert.equal(saved.etag,proof.etag);
     }
     const statements=unstable_splitSqlQuery((await read("import.sql")).toString());
     await DB.batch(statements.map(s=>DB.prepare(s)));
   });
+  env.DATASETS=await mountedDatasetBinding(t,mount);
   t.mock.timers.enable({apis:["Date"],now:Date.parse(expected.day+"T16:00:00+08:00")});
   const rest=await restFor("user_archived"),client=await clientFor("user_archived","research:read research:execute tracking:read");
   const old=await client.callTool({name:"read_result",arguments:{result_ref:expected.old_ref}});
@@ -38,9 +41,7 @@ test("a historical account trades with its certified original cost and keeps its
   assert.equal(admitted.outcome,"queued",JSON.stringify(admitted));
   const node=randomBytes(32).toString("hex");
   await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'research')").bind("archived",createHash("sha256").update(node).digest("hex")).run();
-  const cache=await mkdtemp(path.join(tmpdir(),"archived-strategy-"));
-  t.after(()=>rm(cache,{recursive:true,force:true}));
-  const worker=await researchPoll(await nodeBridge(t,env),process.env,cache,node)();
+  const worker=await researchPoll(await nodeBridge(t,env),process.env,mount,node)();
   const advanced=await (await rest(track)).json();
   assert.equal(advanced.decision_through,expected.day,JSON.stringify(advanced.last_advance)+worker.stderr);
   const {structuredContent:report}=await client.callTool({name:"read_result",arguments:{result_ref:advanced.result_ref}});

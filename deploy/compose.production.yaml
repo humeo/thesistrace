@@ -17,10 +17,13 @@ x-compute: &compute
       max-size: 10m
       max-file: "3"
 
-x-storage: &storage
+x-node: &node
   THESISTRACE_INTERNAL_API_ORIGIN: ${THESISTRACE_INTERNAL_API_ORIGIN:?required}
   THESISTRACE_COMPUTE_HEARTBEAT: /tmp/gateway-heartbeat
-  THESISTRACE_DATA_MOUNT: /var/lib/thesistrace/cache
+  THESISTRACE_DATA_MOUNT: /var/lib/thesistrace/data
+
+x-storage: &storage
+  <<: *node
   THESISTRACE_S3_ENDPOINT_URL: ${THESISTRACE_S3_ENDPOINT_URL:?required}
   THESISTRACE_S3_BUCKET: ${THESISTRACE_S3_BUCKET:?required}
   THESISTRACE_S3_REGION: auto
@@ -40,25 +43,31 @@ services:
     environment:
       <<: *storage
       THESISTRACE_COMPUTE_TOKEN: ${THESISTRACE_RESEARCH_NODE_A_TOKEN:?required}
-    volumes: [research-a-cache:/var/lib/thesistrace/cache]
+    volumes: [dataset-cache:/var/lib/thesistrace/data:ro]
   research-b:
     <<: *research
     environment:
       <<: *storage
       THESISTRACE_COMPUTE_TOKEN: ${THESISTRACE_RESEARCH_NODE_B_TOKEN:?required}
-    volumes: [research-b-cache:/var/lib/thesistrace/cache]
+    volumes: [dataset-cache:/var/lib/thesistrace/data:ro]
   dataset:
     <<: *compute
     command: ["thesistrace-data-operator", "worker"]
     cpus: 2
     mem_limit: 4g
     environment:
-      <<: *storage
+      <<: *node
       THESISTRACE_COMPUTE_TOKEN: ${THESISTRACE_DATA_NODE_TOKEN:?required}
       THESISTRACE_TUSHARE_TOKEN: ${THESISTRACE_TUSHARE_TOKEN:?required}
-    volumes: [dataset-cache:/var/lib/thesistrace/cache]
+    volumes: [dataset-cache:/var/lib/thesistrace/data]
+  dataset-documents:
+    <<: *compute
+    command: ["python", "-m", "thesistrace.entrypoints.dataset_documents", "--host", "0.0.0.0"]
+    environment:
+      THESISTRACE_DATA_MOUNT: /var/lib/thesistrace/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('localhost', 8080), timeout=3).close()"]
+    volumes: [dataset-cache:/var/lib/thesistrace/data:ro]
 
 volumes:
-  research-a-cache:
-  research-b-cache:
   dataset-cache:

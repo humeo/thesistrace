@@ -271,7 +271,7 @@ services:
       replicas: 1
     logging: *bounded-logging
     volumes:
-      - compute-cache:/var/lib/thesistrace/compute-cache
+      - dataset-compute-cache:/var/lib/thesistrace/compute-cache:ro
     command:
       - thesistrace-core-worker
       - --role
@@ -414,7 +414,6 @@ services:
 
 volumes:
   dataset-compute-cache:
-  compute-cache:
   model-settlements:
   batch-attempt-control:
   benchmark-data:

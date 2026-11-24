@@ -1,6 +1,7 @@
 import {sha256} from "./sha256.mjs";
 import {dataSource} from "./catalog.mjs";
 import {catalogVersion} from "./data-versions.mjs";
+import {datasetDocument} from "./dataset-documents.mjs";
 import {ResearchError} from "./errors.mjs";
 import {contentHash} from "./experiment-intent.mjs";
 import {resolvePlan,resolveSignal} from "./experiments.mjs";
@@ -30,7 +31,7 @@ export async function forwardInputs(env,owner,input,context,useScope){
 
 export async function trackingCalendar(env,manifest){
   const generation=manifest.generation_sha256;
-  const object=await env.REPORTS.get("data/forward-coverage/"+generation+".json");
+  const object=await datasetDocument(env,"data/forward-coverage/"+generation+".json");
   if(!object)throw new ResearchError("TEMPORARILY_UNAVAILABLE","Published tracking coverage is unavailable");
   const digest=await env.DB.prepare("SELECT index_sha256 FROM forward_coverage_index WHERE data_ref=?").bind(manifest.data_ref).first("index_sha256");
   const raw=await object.arrayBuffer();

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from botocore.exceptions import ClientError
 
+from thesistrace.data.generation_files import AddressedFileStore
 from thesistrace.entrypoints.cloud_node import node_storage
 from thesistrace.entrypoints.runtime import CoreSettings, open_core_runtime
 from thesistrace.migrations.retained_workspace_backup import backup, checksum, restore, safe_path
@@ -31,16 +32,21 @@ def prepare(settings, archive, archive_sha256, identities, destination, requests
     return checksum(destination / "package.json"), doc
 
 
-def stage(package, expected, s3, bucket, output):
+def stage(package, expected, s3, bucket, output, *, data_mount):
     manifest = package / "package.json"
     if checksum(manifest) != expected:
         raise ValueError("Retained package digest differs")
     doc = json.loads(manifest.read_bytes())
     commands = statements(doc, expected)
+    local = AddressedFileStore(data_mount)
     for key, entry in doc["objects"].items():
         path = safe_path(package / "objects", key)
         if checksum(path) != entry["sha256"] or path.stat().st_size != entry["bytes"]:
             raise ValueError("Retained file differs: " + key)
+        if key.startswith(("data/", "data-refresh/")):
+            target = safe_path(data_mount, key.removeprefix("data/"))
+            local.store(target, entry["sha256"], path.read_bytes())
+            continue
         try:
             head = s3.head_object(Bucket=bucket, Key=key)
         except ClientError as error:
@@ -61,7 +67,7 @@ def stage(package, expected, s3, bucket, output):
         with s3.get_object(Bucket=bucket, Key=key, IfMatch=head["ETag"])["Body"] as body:
             if hashlib.file_digest(body, "sha256").hexdigest() != entry["sha256"]:
                 raise ValueError("Destination object checksum differs: " + key)
-    # SQL becomes available only after every object is verified. Remote D1 file import is atomic.
+    # SQL becomes available only after the mounted inputs and R2 reports are staged.
     with output.open("x") as sql:
         sql.write(";\n".join(commands) + ";\n")
     return {
@@ -87,7 +93,7 @@ def main():
         "--requests", type=Path, help="Original admission arguments for retained request keys"
     )
     publish = commands.add_parser(
-        "stage", help="Verify isolated R2 objects before producing the atomic D1 import"
+        "stage", help="Verify mounted data and isolated R2 reports before the D1 import"
     )
     publish.add_argument("package", type=Path)
     publish.add_argument("--sha256", required=True)
@@ -114,8 +120,8 @@ def main():
         if doc["needs_review"]:
             raise SystemExit(2)
     else:
-        with node_storage() as (s3, bucket, _mount):
-            counts = stage(args.package, args.sha256, s3, bucket, args.sql)
+        with node_storage() as (s3, bucket, mount):
+            counts = stage(args.package, args.sha256, s3, bucket, args.sql, data_mount=mount)
         print(json.dumps({"staged": counts, "sql_sha256": checksum(args.sql)}))
 
 

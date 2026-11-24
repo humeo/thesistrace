@@ -44,7 +44,7 @@ test("a cold replacement publishes the frozen Tuesday account once, including af
   const events=async result_ref=>(await tool("read_evidence",{evidence_ref:"execution_events."+result_ref,
     select:["session","asset","event_kind","filled_shares","target_shares"]})).rows.map(r=>r.values);
   let loss,claim,path;
-  const bridge=await nodeBridge(t,env,{async beforeGateway(route){
+  const bridge=await nodeBridge(t,env,{rejectRead:key=>key.startsWith("data/"),async beforeGateway(route){
     if(loss==="before" && route.endsWith("/publish")){path=route;throw new Error("Injected transport loss before commit");}
   },async observe(route,res){
     if(route.endsWith("/claim") && res.status===200)claim=await res.json();
@@ -71,7 +71,6 @@ test("a cold replacement publishes the frozen Tuesday account once, including af
   assert.equal(await ref(recovery),monday);assert.equal((await versions(recovery)).items.length,baseline);
   assert.equal((await report(monday)).account_snapshot.cash,"3999.70");
   assert.deepEqual(await table(monday,"terminal_holdings",["shares","sellable_shares"]),[{shares:100,sellable_shares:0}]);
-  await market.discardLocalDisk();
   await at(wed);
   await env.DB.prepare("INSERT INTO data_versions VALUES(?,?,?,?)").bind(market.revised,market.manifest.catalog_ref,"data/versions/"+market.revised+".json","2099-01-01").run();
   await market.certifyForward(market.revised);

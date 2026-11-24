@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import app from "../index.mjs";
 
 // Expose the test's private R2 and Gateway on loopback to the unmodified Contabo clients.
-export async function nodeBridge(t, env, {corrupt, observe, beforeGateway,transformUpload,rejectUpload} = {}) {
+export async function nodeBridge(t, env, {observe, beforeGateway,transformUpload,rejectUpload,rejectRead} = {}) {
   const server = createServer(async (req,res) => {
     try {
       const url = new URL(req.url, "http://localhost");
@@ -23,15 +23,14 @@ export async function nodeBridge(t, env, {corrupt, observe, beforeGateway,transf
           const object=await env.REPORTS.put(key,body,{onlyIf:existing ? {etagMatches:String(existing).replaceAll('"','')} : {etagDoesNotMatch:"*"},customMetadata:sha256 ? {sha256} : {}});
           return res.writeHead(object ? 200 : 412,object ? {ETag:object.httpEtag}:{}).end();
         }
+        if(rejectRead?.(key)) return res.writeHead(403).end();
         const object=req.method==="HEAD" ? await env.REPORTS.head(key) : await env.REPORTS.get(key);
         if(!object) return res.writeHead(404).end();
         const headers={"Content-Length":object.size,ETag:object.httpEtag};
         if(object.customMetadata?.sha256) headers["x-amz-meta-sha256"]=object.customMetadata.sha256;
         res.writeHead(200,headers);
         if(req.method==="HEAD") return res.end();
-        const bytes=Buffer.from(await object.arrayBuffer());
-        if(corrupt?.(key)) bytes[0]^=1;
-        return res.end(bytes);
+        return res.end(Buffer.from(await object.arrayBuffer()));
       }
       const chunks=[];
       for await(const chunk of req) chunks.push(chunk);

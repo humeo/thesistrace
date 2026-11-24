@@ -1,4 +1,4 @@
-"""Execute an admitted portfolio against its immutable R2 generation and publish its account."""
+"""Execute an admitted portfolio against its mounted generation and publish its account."""
 
 import json
 from bisect import bisect_right
@@ -11,6 +11,7 @@ from thesistrace.alpha_language import alpha_language
 from thesistrace.benchmark.snapshot import decode_snapshot
 from thesistrace.data.admission import snapshot_from_generation
 from thesistrace.data.exchange_calendar import exchange_sessions
+from thesistrace.data.published_dataset import read_published_benchmark
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_authoring.experiments import strategy_command
 from thesistrace.research_authoring.plans import handover_portfolio, strategy_observation
@@ -53,7 +54,7 @@ def run_portfolio(claim, store, dataset, read, write, check):
     )
     levels = {}
     if digest := dataset.get("benchmark_sha256"):
-        content = read(f"data/benchmarks/{digest}.json")
+        content = read_published_benchmark(store.root, digest)
         if sha256(content).hexdigest() != digest:
             raise ValueError("Benchmark does not match the frozen generation")
         levels = {

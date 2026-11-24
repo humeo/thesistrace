@@ -118,7 +118,7 @@ export function signalRequirements(source, manifest,path="/plan/task/signal/expr
     });
     if (op.result === "common_series") {
       fields.add("close");
-      if (!Object.hasOwn(manifest.fields, "close")) throw new SnapshotCoverageError("Common input needs adjusted close",path);
+      if (!Object.hasOwn(manifest.fields, "close")) throw new SnapshotCoverageError("Common input needs adjusted close",path,"close");
       if (manifest.common_inputs[name].industry) { industryWarmup = true; families.add("equity.industry_membership"); }
       work += limits.common_work - 1 - args.length;
       return { type: "common_numeric_series", lookback: 1 };

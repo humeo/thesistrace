@@ -8,7 +8,7 @@ import {nodeBridge} from "./cloud-node-bridge.mjs";
 test("a chosen factor report prepares a Pi conversation and independently recomputes three portfolios",async t=>{
   const {env,runtime,account,subject,clientFor,rest,restFor}=await personalWorkspaceClient(t);
   const market=await prepareComputeMarket(t,env,{benchmark:true,revision:"reprice"});
-  const poll=market.pollFrom(await nodeBridge(t,env));
+  const poll=market.pollFrom(await nodeBridge(t,env,{rejectRead:key=>key.startsWith("data/")}));
   const client=await clientFor(subject,"research:read research:execute");
   async function tool(name,args){
     const response=await client.callTool({name,arguments:args});

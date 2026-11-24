@@ -9,8 +9,8 @@ from time import sleep
 import httpx
 from botocore.exceptions import BotoCoreError, ClientError
 
-from thesistrace.data.generation_store import GenerationStoreError
-from thesistrace.data.r2_generation import R2GenerationStore
+from thesistrace.data.generation_store import GenerationStoreError, MountedGenerationStore
+from thesistrace.data.published_dataset import read_published_dataset
 from thesistrace.entrypoints.cloud_node import LeaseLost, active_lease, node_clients
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_kernel.factor import FactorDataError
@@ -40,7 +40,7 @@ def failure_reason(error: Exception) -> str:
     return "CALCULATION_FAILED"
 
 
-def run_claim(gateway: httpx.Client, s3, bucket: str, cache: Path) -> bool:
+def run_claim(gateway: httpx.Client, s3, bucket: str, data_mount: Path) -> bool:
     response = gateway.post("/internal/compute/claim")
     response.raise_for_status()
     if response.status_code == 204:
@@ -50,10 +50,6 @@ def run_claim(gateway: httpx.Client, s3, bucket: str, cache: Path) -> bool:
     resource = "forward" if "advance_id" in claim else "experiments"
     base = f"/internal/compute/{resource}/{task_id}/leases/{claim['lease_id']}"
     with active_lease(gateway, base) as check:
-
-        def download(key, output):
-            check()
-            s3.download_fileobj(bucket, key, output)
 
         def write(key: str, value) -> dict:
             check()
@@ -79,8 +75,9 @@ def run_claim(gateway: httpx.Client, s3, bucket: str, cache: Path) -> bool:
                 with obj["Body"] as stream:
                     return stream.read()
 
-            dataset = json.loads(read(claim["frozen"]["data_manifest_key"]))
-            store = R2GenerationStore(cache, download)
+            check()
+            dataset = read_published_dataset(data_mount, claim["frozen"]["run"]["data_ref"])
+            store = MountedGenerationStore(data_mount)
             if claim["frozen"]["plan"]["task"]["kind"] == "strategy_backtest":
                 run_portfolio(claim, store, dataset, read, write, check)
             else:
@@ -103,10 +100,10 @@ def run_claim(gateway: httpx.Client, s3, bucket: str, cache: Path) -> bool:
 
 
 def run_factor_worker(*, once: bool) -> None:
-    with node_clients() as (gateway, s3, bucket, cache):
+    with node_clients() as (gateway, s3, bucket, data_mount):
         while True:
             try:
-                worked = run_claim(gateway, s3, bucket, cache)
+                worked = run_claim(gateway, s3, bucket, data_mount)
             except (httpx.HTTPError, BotoCoreError, ClientError, LeaseLost) as error:
                 if once:
                     raise

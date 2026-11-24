@@ -208,7 +208,7 @@ def test_initial_import_preserves_the_pinned_families_without_filling_benchmark_
     def prepare(selected_head, request):
         return prepare_retained(
             selected_head, current.industry_publication_coordinate, old_benchmark,
-            benchmark_sha256, store, request, None,
+            benchmark_sha256, store, request,
             lambda *event: stages.append(event), lambda: None,
         )
 

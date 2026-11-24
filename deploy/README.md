@@ -1,6 +1,6 @@
 # ThesisTrace 开发期部署
 
-`https://thesistrace.com` 是网页、Chat、本人 REST 与第三方 MCP 的共同入口。Cloudflare Worker 提供网关和网页，每位研究者的 Durable Object 保存对话。D1 保存研究索引、任务和租约，私有 R2 桶保存版本化输入和报告。Contabo 运行两个研究执行器和一个数据执行器，各有独立身份和 SSD 缓存。[部署决策](../docs/adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
+`https://thesistrace.com` 是网页、Chat、本人 REST 与第三方 MCP 的共同入口。Cloudflare Worker 提供网关和网页，每位研究者的 Durable Object 保存对话。D1 保存业务记录、任务、租约和已发布的数据版本引用。行情、财务、行业、指数和数据索引留在 Contabo。私有 R2 保存研究报告、证据和跟踪检查点。[部署决策](../docs/adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
 
 ## Cloudflare 和 WorkOS
 
@@ -27,7 +27,9 @@ node apps/web/scripts/cloud-release.mjs deploy qualification /etc/thesistrace/qu
 
 ## Contabo 计算节点
 
-从同一发布提交构建镜像，使用 Git 提交标签或镜像摘要。资格环境的 Compose 项目名为 `thesistrace-qualification-compute`，正式项目为 `thesistrace-compute`，两者各有独立的容器和缓存卷。每个节点主动连接网关；Compose 按角色分配凭据和独立缓存卷。
+从同一发布提交构建镜像，使用 Git 提交标签或镜像摘要。资格环境的 Compose 项目名为 `thesistrace-qualification-compute`，正式项目为 `thesistrace-compute`，两者各自使用独立的数据卷。每个项目由数据节点读写该卷，两个研究节点及 `dataset-documents` 只读挂载。计算节点使用各自的身份主动连接网关。只有研究节点需要读写报告桶。
+
+`dataset-documents` 仅供 Gateway 的 `DATASETS` 私有网络绑定读取发布清单、目录、准入和覆盖索引。它在 Compose 内部监听，无公开端口映射。配置各环境的已确认私有连接后，再验证绑定身份和目标服务。
 
 ```sh
 docker build --file apps/core/Dockerfile --tag "thesistrace-compute:$(git rev-parse HEAD)" .
@@ -60,7 +62,7 @@ pnpm qualification status
 
 ### 首次接入保留的回测输入
 
-旧部署只保留行情、财务和行业数据时，可用已冻结的挂载数据生成新环境的首个数据版本。先备份并冻结源卷，核对原 Head 的数据代摘要、所绑定的指数快照摘要，以及匹配已发布行业表的原件摘要。将行情卷完整复制到本次部署的独立数据执行器缓存卷。通过数据运营入口提交对应收盘日的数据任务，记下请求键。在启动常驻数据执行器之前，从同一发布镜像运行一次导入。将旧指数快照文件只读挂载到导入容器。
+可用 Contabo 上已冻结的挂载数据生成新环境的首个数据版本。先核对选定数据卷原 Head 的数据代摘要、所绑定的指数快照摘要，以及匹配已发布行业表的原件摘要。启动同一项目的 `dataset-documents` 并确认 Gateway 能通过私有连接调用它。通过数据运营入口提交对应收盘日的数据任务，记下请求键。在启动常驻数据执行器之前，从同一发布镜像运行一次导入。将旧指数快照文件只读挂载到导入容器。
 
 ```sh
 pnpm qualification run --volume "$RETAINED_BENCHMARK_FILE:/retained-index.json:ro" dataset \
@@ -72,7 +74,7 @@ pnpm qualification run --volume "$RETAINED_BENCHMARK_FILE:/retained-index.json:r
   --benchmark-file /retained-index.json
 ```
 
-导入只领取指定任务，且要求目标尚无数据版本。它复核交易日、现金回测所用数据家族及指数快照来源。数据执行器完成清单中的 R2 写入后提交发布回执，网关核对租约和版本元数据并原子切换数据版本。旧指数快照中的开盘值按原样保留，缺失的收盘值保持为空。失败时用运营入口检查任务状态并按失败原因修复，再使用新的重试请求键。成功后核对数据版本、截止日和空缓存研究节点的读取结果，然后启动常驻数据执行器。正式环境使用对应的生产配置和 `pnpm prod run`。
+导入只领取指定任务，且要求目标尚无数据版本。它复核交易日、现金回测所用数据家族及指数快照来源。数据节点在原地写完版本和索引后提交发布回执，网关从私有服务读取版本元数据、核对租约并原子登记数据版本。旧指数快照中的开盘值按原样保留，缺失的收盘值保持为空。失败时用运营入口检查任务状态并按失败原因修复，再使用新的重试请求键。成功后核对数据版本、截止日和新进程对同一只读数据卷的访问，然后启动常驻数据执行器。正式环境使用对应的生产配置和 `pnpm prod run`。
 
 从 D1 0015 升级到 0016 时，先停止旧数据执行器、备份数据库，再应用迁移。迁移在旧租约仍有效时会失败并回滚。更新网关与执行器到同一发布版本后再恢复数据任务。
 

@@ -1,4 +1,4 @@
-"""Copy an entire prepared generation to private R2 before advancing the Gateway data head."""
+"""Prepare immutable dataset publication metadata and offline restore packages."""
 
 import base64
 import hashlib
@@ -34,7 +34,31 @@ def stage_dataset(
     industry_source_sha256: str | None = None,
     retained_ref: str | None = None,
 ) -> dict:
-    """The inventory is derived from the validated generation graph, never a directory listing."""
+    """Build the full inventory for an offline archive or a recorded test fixture."""
+    metadata = _stage_metadata(generations, generation, benchmark, put, check, retained_ref)
+    metadata["pages"] = stage_inventory(
+        generations, generation, benchmark, lease, put, check,
+        industry_source_sha256=industry_source_sha256,
+    )
+    return _stage_receipt(metadata, lease, put, check)
+
+
+def stage_mounted_dataset(generations, generation, benchmark, lease, check):
+    """Publish metadata beside the existing data files without copying the generation."""
+    files = AddressedFileStore(generations.root)
+
+    def put(key, content, digest):
+        files.store(generations.root / key.removeprefix("data/"), digest, content)
+
+    if benchmark is not None:
+        digest = hashlib.sha256(benchmark).hexdigest()
+        check()
+        put(f"data/benchmarks/{digest}.json", benchmark, digest)
+    metadata = _stage_metadata(generations, generation, benchmark, put, check, None)
+    return _stage_receipt(metadata, lease, put, check)
+
+
+def _stage_metadata(generations, generation, benchmark, put, check, retained_ref):
     catalog = catalog_document()
     benchmark_hash = hashlib.sha256(benchmark).hexdigest() if benchmark is not None else None
     identity = {
@@ -51,28 +75,21 @@ def stage_dataset(
     stage_membership_coverage(generations, generation, put, check)
     forward_digest = stage_forward_coverage(generations, generation, put, check)
 
-    pages = stage_inventory(
-        generations,
-        generation,
-        benchmark,
-        lease,
-        put,
-        check,
-        industry_source_sha256=industry_source_sha256,
-    )
-    release = {
+    return {
         **identity,
         "data_ref": data_ref,
-        "pages": pages,
         "forward_coverage_sha256": forward_digest,
         "admission_sha256": write_json(f"data/versions/{data_ref}.json", admission, put, check),
         "catalog_sha256": write_json(
             f"data/catalogs/{catalog['catalog_ref']}.json", catalog, put, check
         ),
     }
+
+
+def _stage_receipt(release, lease, put, check):
     return {
         "release_sha256": write_json(f"data-refresh/{lease}/release.json", release, put, check),
-        "data_ref": data_ref,
+        "data_ref": release["data_ref"],
     }
 
 
