@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import app from "../index.mjs";
 
 // Expose the test's private R2 and Gateway on loopback to the unmodified Contabo clients.
-export async function nodeBridge(t, env, {corrupt, observe, beforeGateway,transformUpload} = {}) {
+export async function nodeBridge(t, env, {corrupt, observe, beforeGateway,transformUpload,rejectUpload} = {}) {
   const server = createServer(async (req,res) => {
     try {
       const url = new URL(req.url, "http://localhost");
@@ -17,6 +17,7 @@ export async function nodeBridge(t, env, {corrupt, observe, beforeGateway,transf
           const existing=req.headers["if-match"];
           if(!existing) assert.equal(req.headers["if-none-match"],"*");
           if (req.headers["content-md5"]) assert.equal(createHash("md5").update(uploaded).digest("base64"),req.headers["content-md5"]);
+          if(rejectUpload?.(key)) return res.writeHead(403).end();
           const body=transformUpload?transformUpload(key,uploaded):uploaded;
           const sha256=req.headers["x-amz-meta-sha256"];
           const object=await env.REPORTS.put(key,body,{onlyIf:existing ? {etagMatches:String(existing).replaceAll('"','')} : {etagDoesNotMatch:"*"},customMetadata:sha256 ? {sha256} : {}});
@@ -36,8 +37,8 @@ export async function nodeBridge(t, env, {corrupt, observe, beforeGateway,transf
       for await(const chunk of req) chunks.push(chunk);
       const request=new Request("https://product.example"+url.pathname+url.search,{method:req.method,headers:req.headers,
         body:chunks.length ? Buffer.concat(chunks) : undefined});
-      if(beforeGateway)await beforeGateway(url.pathname);
-      const response=await app.fetch(request,env);
+      const bindings=(await beforeGateway?.(url.pathname)) ?? env;
+      const response=await app.fetch(request,bindings);
       if(observe) await observe(url.pathname,response.clone());
       res.writeHead(response.status,Object.fromEntries(response.headers)).end(Buffer.from(await response.arrayBuffer()));
     } catch(error) {res.writeHead(500).end(error.message);}

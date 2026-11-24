@@ -1,6 +1,6 @@
 # 切换前迁移历史研究
 
-迁移源为 PostgreSQL 研究契约 0018，目标为最新迁移记录为 `0015_compute_node_roles.sql` 的新 D1 数据库和单独的私有报告 R2 桶。先保持原服务可恢复，验收结束后再将网关绑定到目标库。身份映射是一个 JSON 对象，键为原研究者 UUID，值为已核实的 WorkOS 用户 subject。只将需要保留的研究者写入映射，`{}` 表示本次没有历史研究需要导入。
+迁移源为 PostgreSQL 研究契约 0018，目标为最新迁移记录为 `0016_dataset_publication_receipts.sql` 的新 D1 数据库和单独的私有报告 R2 桶。先保持原服务可恢复，验收结束后再将网关绑定到目标库。身份映射是一个 JSON 对象，键为原研究者 UUID，值为已核实的 WorkOS 用户 subject。只将需要保留的研究者写入映射，`{}` 表示本次没有历史研究需要导入。
 
 源库若仍为 PostgreSQL 0011，先取得同一时间点的数据库、对象桶、行情和指数目录备份，在隔离环境恢复。依次对副本执行仓库中 0012 至 0018 的版本迁移，每一步先备份、核对迁移结果和数据，再继续下一步。到达 0018 后，以下步骤中的源是这份已升级的副本。迁移期间保留最初的 0011 备份，以便独立恢复和核对。
 
@@ -39,7 +39,7 @@
      /private/staging/research --sha256 "$PACKAGE_SHA256" --sql /private/staging/publish.sql
    ```
 
-4. 在专用于此次切换的 Wrangler 配置中核对数据库 ID、目标迁移版本和报告桶。读取 `d1_migrations` 的最新记录，确认与本次迁移包的 `workspace-d1-0015` 匹配。先导出空目标，再执行文件，最后读取导入凭据。重复执行同一文件保留已有成果，同一备份和身份映射再次生成的包复用既有导入凭据。备份或身份映射不一致时中止。[D1 文件导入与导出](https://developers.cloudflare.com/d1/best-practices/import-export-data/)
+4. 在专用于此次切换的 Wrangler 配置中核对数据库 ID、目标迁移版本和报告桶。读取 `d1_migrations` 的最新记录，确认与本次迁移包的 `workspace-d1-0016` 匹配。先导出空目标，再执行文件，最后读取导入凭据。重复执行同一文件保留已有成果，同一备份和身份映射再次生成的包复用既有导入凭据。备份或身份映射不一致时中止。[D1 文件导入与导出](https://developers.cloudflare.com/d1/best-practices/import-export-data/)
 
    ```sh
    pnpm --dir apps/web exec wrangler d1 execute DB --remote --config "$CUTOVER_CONFIG" --command "SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1"

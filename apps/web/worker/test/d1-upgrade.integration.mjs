@@ -212,4 +212,27 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   assert.deepEqual(await query("SELECT token_sha256,role FROM compute_nodes WHERE node_id='retained-node'"), [{token_sha256: digest, role: null}]);
   assert.equal((await query("SELECT count(*) n FROM d1_migrations WHERE name='0015_compute_node_roles.sql'"))[0].n, 1);
   assert.deepEqual(await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref"), retained);
+
+  const receipts="0016_dataset_publication_receipts.sql";
+  await query(`INSERT INTO dataset_refreshes(idempotency_key,as_of,requested_by,status,lease_id,lease_expires,verified_pages)
+    VALUES ('old-running','2025-09-01T10:00:00Z','test-user','running','old-lease',unixepoch()+600,1),
+           ('queued','2025-09-01T10:00:00Z','test-user','accepted',NULL,NULL,0)`);
+  await query("INSERT INTO dataset_inventory_members VALUES ('old-lease','data/old',1)");
+  const inventories=await query("SELECT * FROM dataset_inventories ORDER BY data_ref");
+  await invoke("export","DB","--output","before-publication-receipts.sql");
+  assert.match(await readFile(path.join(dir,"before-publication-receipts.sql"),"utf8"),/old-lease/);
+  await install(receipts);
+  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("no_active_legacy_leases"));
+  assert.equal((await query("SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1"))[0].name,roles);
+  assert.equal((await query("SELECT object_key FROM dataset_inventory_members WHERE lease_id='old-lease'"))[0].object_key,"data/old");
+  assert.deepEqual(await query("SELECT name FROM sqlite_master WHERE name='dataset_publication_upgrade_guard'"),[]);
+  await query("UPDATE dataset_refreshes SET lease_expires=0 WHERE idempotency_key='old-running'");
+  await apply();
+  await apply();
+  assert.equal((await query("SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1"))[0].name,receipts);
+  assert.deepEqual(await query("SELECT name FROM sqlite_master WHERE name='dataset_inventory_members'"),[]);
+  assert.deepEqual(await query("SELECT name FROM pragma_table_info('dataset_refreshes') WHERE name='verified_pages'"),[]);
+  assert.deepEqual(await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref"),retained);
+  assert.deepEqual(await query("SELECT * FROM dataset_inventories ORDER BY data_ref"),inventories);
+  assert.deepEqual(await query("SELECT status FROM dataset_refreshes WHERE idempotency_key='queued'"),[{status:"accepted"}]);
 });

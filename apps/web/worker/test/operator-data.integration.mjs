@@ -39,7 +39,7 @@ test("only the designated WorkOS operations organization may submit, inspect, ca
   assert.equal(operations.find(op=>op.idempotency_key===command.idempotency_key).status,"cancelled");
 });
 
-test("a missing shard, a cancelled lease and an invalid generation preserve the correct research snapshot",async t=>{
+test("missing and invalid receipts or stale leases preserve the current snapshot",async t=>{
   const {env,rest,restFor,subject,origin}=await workspaceClient(t);
   const {manifest}=await publishRunFixture(env);
   env.WORKOS_OPERATOR_ORGANIZATION_ID="org_operations";
@@ -59,10 +59,11 @@ test("a missing shard, a cancelled lease and an invalid generation preserve the 
   assert.equal((await machine("claim")).status,204);
   const action={kind:"dataset",source_idempotency_key:command.idempotency_key,target:command.as_of};
   await post("cancel",action);
-  assert.equal((await machine("leases/"+old.lease_id+"/publish")).status,409);
+  assert.equal((await machine("leases/"+old.lease_id+"/publish",{release_sha256:hash("cancelled")})).status,409);
   await post("retry",{...action,new_idempotency_key:"next"});
   const job=await (await machine("claim")).json();
   const node=(suffix,body)=>machine("leases/"+job.lease_id+"/"+suffix,body);
+  assert.equal((await node("publish",{release_sha256:"invalid"})).status,422);
   const stage={phase:"financial",status:"succeeded",observation_through_session:"2025-09-30",counts:{matched:2}};
   for(const phase of ["market","benchmark","financial","industry"]) {
     assert.equal((await node("progress",{...stage,phase})).status,204);
@@ -73,44 +74,39 @@ test("a missing shard, a cancelled lease and an invalid generation preserve the 
     assert.equal(detail.kind,kind);
     assert.equal(detail.counts.matched,2);
   }
-  const families=["equity.eod_price","equity.financial_pit","equity.financial_indicator","equity.industry_membership"];
-  const shard=Buffer.from("partition");
-  const family=Buffer.from(JSON.stringify({objects:[{sha256:hash(shard)}]}));
-  const familyHash=hash(family);
-  const familyKey="data/manifests/sha256/"+familyHash.slice(0,2)+"/"+familyHash+".json";
-  const generation=Buffer.from(JSON.stringify({data_through_session:stage.observation_through_session,
-    families:families.map(family_id=>({family_id,manifest_sha256:familyHash}))}));
-  const benchmark=Buffer.from(JSON.stringify({format:"thesistrace-benchmark-snapshot",benchmark:{id:"csi300-price-index-open"},
-    coverage:{end_session:stage.observation_through_session,session_count:1},
-    levels:[{session:stage.observation_through_session,open_level:"100",close_level:"101"}]}));
-  const benchmarkHash=hash(benchmark),benchmarkKey="data/benchmarks/"+benchmarkHash+".json";
-  const rootHash=hash(generation),shardHash=hash(shard);
-  const rootKey="data/manifests/sha256/"+rootHash.slice(0,2)+"/"+rootHash+".json";
-  const shardKey="data/objects/sha256/"+shardHash.slice(0,2)+"/"+shardHash+".parquet";
-  const put=(key,bytes)=>env.REPORTS.put(key,bytes,{customMetadata:{sha256:hash(bytes)}});
-  const admission={...manifest,data_ref:"D2",research_sessions:[stage.observation_through_session],benchmark_sha256:benchmarkHash,generation_sha256:rootHash,data_coverage:{published_through:"2025-09-30"},field_coverage:{}};
-  const admissionBody=JSON.stringify(admission);
-  await put("data/versions/D2.json",admissionBody);
-  const catalogBody=JSON.stringify({catalog_ref:manifest.catalog_ref,entries:[{id:"close",kind:"field"}]});
-  await put("data/catalogs/"+manifest.catalog_ref+".json",catalogBody);
-  const tableBody=JSON.stringify([{key:rootKey,sha256:rootHash,bytes:generation.length},{key:benchmarkKey,sha256:benchmarkHash,bytes:benchmark.length},{key:shardKey,sha256:shardHash,bytes:shard.length},{key:familyKey,sha256:familyHash,bytes:family.length}]);
-  const prefix="data-refresh/"+job.lease_id+"/";
-  await put(prefix+"pages/"+hash(tableBody)+".json",tableBody);
-  const releaseBody=JSON.stringify({data_ref:"D2",catalog_ref:manifest.catalog_ref,generation_sha256:rootHash,benchmark_sha256:benchmarkHash,
-    forward_coverage_sha256:hash("{}"),admission_sha256:hash(admissionBody),catalog_sha256:hash(catalogBody),pages:[hash(tableBody)]});
-  await put(prefix+"release.json",releaseBody);
-  await put(rootKey,generation);
-  await put(familyKey,family);
-  await put(benchmarkKey,benchmark);
-  const verify={index:0,release_sha256:hash(releaseBody)};
-  assert.equal((await node("verify-page",verify)).status,503);
-  assert.equal((await node("publish")).status,503);
+  const {observation_through_session:through}=stage;
+  const receipt={release_sha256:hash("missing receipt")};
+  assert.equal((await node("publish",receipt)).status,503);
   assert.equal(await head(),"D1");
-  await put(shardKey,shard);
-  for(let i=0;i<2;i++) assert.deepEqual(await (await node("verify-page",verify)).json(),{verified_pages:1});
+
+  // A complete upload receipt still needs matching metadata to install a Head.
+  const put=async (key,document)=>{
+    const bytes=JSON.stringify(document);
+    const sha=hash(bytes);
+    await env.REPORTS.put(key,bytes,{customMetadata:{sha256:sha}});
+    return sha;
+  };
+  const admission={...manifest,data_ref:"D2",research_sessions:[through],benchmark_sha256:hash("benchmark"),
+    generation_sha256:hash("root"),data_coverage:{published_through:through},field_coverage:{},
+    universes:["top300"]};
+  const release={data_ref:admission.data_ref,catalog_ref:admission.catalog_ref,
+    generation_sha256:admission.generation_sha256,benchmark_sha256:admission.benchmark_sha256,
+    admission_sha256:await put("data/versions/D2.json",admission),
+    catalog_sha256:await put("data/catalogs/"+admission.catalog_ref+".json",{
+      catalog_ref:admission.catalog_ref,entries:[{id:"close",kind:"field"}],
+    }),forward_coverage_sha256:hash("wrong coverage"),pages:[hash("page")]};
+  const coverageKey="data/forward-coverage/"+admission.generation_sha256+".json";
+  await put(coverageKey,{generation_sha256:admission.generation_sha256,
+    missing_sessions:[],missing_universe_sessions:{top300:[]}});
+  const receiptKey="data-refresh/"+job.lease_id+"/release.json";
+  const invalid={release_sha256:await put(receiptKey,release)};
+  assert.equal((await node("publish",invalid)).status,503);
   assert.equal(await head(),"D1");
-  // Every listed object is present, but these four different families point to the same untyped manifest.
-  assert.equal((await node("publish")).status,503);
+
+  await env.DB.prepare("UPDATE dataset_refreshes SET lease_expires=0 WHERE lease_id=?").bind(job.lease_id).run();
+  const takeover=await (await machine("claim")).json();
+  assert.notEqual(takeover.lease_id,job.lease_id);
+  assert.equal((await node("publish",invalid)).status,409);
   assert.equal(await head(),"D1");
   assert.equal(await env.DB.prepare("SELECT COUNT(*) FROM data_versions").first("COUNT(*)"),1);
 });

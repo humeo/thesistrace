@@ -28,6 +28,8 @@ from thesistrace.entrypoints.cloud_node import LeaseLost, active_lease, node_cli
 
 DATASET_ERRORS = (
     AddressedFileError,
+    BotoCoreError,
+    ClientError,
     ValueError,
     DataSourceError,
     RawSourceError,
@@ -36,7 +38,7 @@ DATASET_ERRORS = (
     FinancialCollectionError,
     IndustrySourceError,
 )
-POLL_ERRORS = (*DATASET_ERRORS, httpx.HTTPError, BotoCoreError, ClientError, LeaseLost)
+POLL_ERRORS = (*DATASET_ERRORS, httpx.HTTPError, LeaseLost)
 
 
 def run_dataset_claim(gateway, s3, bucket, cache, prepare, *, initial_import_key=None):
@@ -80,14 +82,10 @@ def run_dataset_claim(gateway, s3, bucket, cache, prepare, *, initial_import_key
                 check,
                 industry_source_sha256=generation.industry_publication_coordinate,
             )
-            for index in range(receipt["page_count"]):
-                check()
-                gateway.post(
-                    base + "/verify-page",
-                    json={"index": index, "release_sha256": receipt["release_sha256"]},
-                ).raise_for_status()
             check()
-            gateway.post(base + "/publish").raise_for_status()
+            gateway.post(
+                base + "/publish", json={"release_sha256": receipt["release_sha256"]}
+            ).raise_for_status()
         except DATASET_ERRORS as error:
             check()
             logging.warning("Dataset update %s failed (%s)", key, type(error).__name__)

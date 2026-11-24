@@ -9,7 +9,6 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import {unstable_splitSqlQuery} from "wrangler";
 import { nodeBridge } from "./cloud-node-bridge.mjs";
-import {checkDatasetVariant} from "./damaged-dataset.mjs";
 import gateway from "../index.mjs";
 import schema from "../../../core/src/thesistrace/research-api.schema.json" with {type:"json"};
 import { workspaceClient } from "./workspace-client.mjs";
@@ -29,7 +28,24 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
     .bind("research",createHash("sha256").update(researchToken).digest("hex")).run();
   const dir=await mkdtemp(path.join(tmpdir(),"dataset-node-"));
   t.after(()=>rm(dir,{recursive:true,force:true}));
-  const origin=await nodeBridge(t,env);
+  const publicationReads=[];
+  const publicationWrites=[];
+  const origin=await nodeBridge(t,env,{beforeGateway(route){
+    if(!/^\/internal\/compute\/datasets\/leases\/[^/]+\/publish$/.test(route)) return;
+    const reads=[];
+    publicationReads.push(reads);
+    return {...env,
+      REPORTS:{get(key){reads.push(key);return env.REPORTS.get(key);}},
+      DB:{
+        prepare:env.DB.prepare.bind(env.DB),
+        async batch(statements){
+          const results=await env.DB.batch(statements);
+          publicationWrites.push(results.reduce((sum,row)=>sum+row.meta.rows_written,0));
+          return results;
+        },
+      },
+    };
+  }});
   const post=async (suffix,body)=>operator("/api/operator/data/refreshes/"+suffix,{method:"POST",body:JSON.stringify(body)});
   const detail=async command=>{
     const response=await operator("/api/operator/data/refreshes/dataset?"+new URLSearchParams(command));
@@ -143,16 +159,24 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
   assert.equal(final.base_ref,v1);
   assert.notEqual(final.data_ref,v1);
   assert.equal(await head(),final.data_ref);
-  const published=await env.DB.prepare("SELECT lease_id FROM dataset_refreshes WHERE idempotency_key='recovered'").first("lease_id");
+  const published=await env.DB.prepare("SELECT lease_id,release_sha256 FROM dataset_refreshes WHERE idempotency_key='recovered'").first();
+  const publishUrl="https://product.example/internal/compute/datasets/leases/"+published.lease_id+"/publish";
+  const replayPublication=release_sha256=>gateway.fetch(new Request(publishUrl,{method:"POST",
+    headers:{Authorization:"Bearer "+token},body:JSON.stringify({release_sha256})}),env);
   for(let i=0;i<2;i++){
-    const response=await gateway.fetch(new Request("https://product.example/internal/compute/datasets/leases/"+published+"/publish",
-      {method:"POST",headers:{Authorization:"Bearer "+token}}),env);
+    const response=await replayPublication(published.release_sha256);
     assert.equal(response.status,200);
     assert.deepEqual(await response.json(),{data_ref:final.data_ref,outcome:"published"});
   }
-  for(const kind of ["omitted-partition","different-family","incompatible-benchmark","missing-benchmark-price","wrong-family-size"]) {
-    await checkDatasetVariant(env,operator,token,published,kind);
-  }
+  assert.equal((await replayPublication(createHash("sha256").update("different receipt").digest("hex"))).status,409);
+  assert.equal(publicationReads.length,2);
+  assert.equal(publicationWrites.length,2);
+  assert.ok(publicationWrites.every(count=>count>0 && count<32),JSON.stringify(publicationWrites));
+  assert.deepEqual(publicationReads[1],[
+    "data-refresh/"+published.lease_id+"/release.json","data/versions/"+final.data_ref+".json",
+    "data/catalogs/"+catalog+".json","data/forward-coverage/"+
+      (await (await env.REPORTS.get("data/versions/"+final.data_ref+".json")).json()).generation_sha256+".json",
+  ]);
   const newCommand={...experiment,request_id:"new-data"};
   const fresh=await submit(newCommand);
   const client=await clientFor(subject,"research:read research:execute");
@@ -178,8 +202,6 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
     const {checkOperatorDataDesktop}=await import("./workspace-desktop.mjs");
     await checkOperatorDataDesktop(t,operator);
   }
-  await checkDatasetVariant(env,operator,token,published,"large-indicator");
-
   await t.test("initial import publishes retained inputs and a fresh research node reads them",async t=>{
     const index=await (await env.REPORTS.get("data/benchmarks/"+admission.benchmark_sha256+".json")).json();
     const legacyIndex=JSON.stringify({...index,version:1,contract_version:"tushare-csi300-price-index-open-v1",
@@ -223,7 +245,13 @@ print(json.dumps({
     const targetEnv=target.env;
     targetEnv.WORKOS_OPERATOR_ORGANIZATION_ID="org_operations";
     const targetOperator=await target.restFor(target.subject,{org_id:"org_operations",permissions:["data:manage"]});
-    const targetOrigin=await nodeBridge(t,targetEnv);
+    let rejectPartition=false;
+    let rejectedPartition;
+    const targetOrigin=await nodeBridge(t,targetEnv,{rejectUpload(key){
+      if(!rejectPartition || !key.startsWith("data/objects/"))return false;
+      rejectedPartition=key;
+      return true;
+    }});
     for(const [id,role,credential] of [["collector","dataset",token],["research","research",researchToken]]) {
       await targetEnv.DB.prepare("INSERT INTO compute_nodes(node_id,role,token_sha256) VALUES(?,?,?)")
         .bind(id,role,createHash("sha256").update(credential).digest("hex")).run();
@@ -241,7 +269,21 @@ print(json.dumps({
     assert.equal((await targetDetail(original)).status,"failed");
     assert.equal(await targetEnv.DB.prepare("SELECT COUNT(*) AS n FROM data_versions").first("n"),0);
 
-    const retry={kind:"dataset",target:original.as_of,source_idempotency_key:original.idempotency_key,new_idempotency_key:"retry-retained"};
+    const uploadFailure={kind:"dataset",target:original.as_of,source_idempotency_key:original.idempotency_key,
+      new_idempotency_key:"retained-upload-failure"};
+    assert.equal((await send("retry",uploadFailure)).status,202);
+    rejectPartition=true;
+    await assert.rejects(importOnce(uploadFailure.new_idempotency_key,legacyPath),error=>error.code===1);
+    rejectPartition=false;
+    assert.ok(rejectedPartition);
+    const interruptedUpload=await targetDetail({...original,idempotency_key:uploadFailure.new_idempotency_key});
+    assert.equal(interruptedUpload.status,"failed");
+    const interruptedLease=await targetEnv.DB.prepare("SELECT lease_id FROM dataset_refreshes WHERE idempotency_key=?")
+      .bind(uploadFailure.new_idempotency_key).first("lease_id");
+    assert.equal(await targetEnv.REPORTS.get("data-refresh/"+interruptedLease+"/release.json"),null);
+    assert.equal(await targetEnv.DB.prepare("SELECT COUNT(*) AS n FROM data_versions").first("n"),0);
+
+    const retry={...uploadFailure,source_idempotency_key:uploadFailure.new_idempotency_key,new_idempotency_key:"retry-retained"};
     assert.equal((await send("retry",retry)).status,202);
     await importOnce(retry.new_idempotency_key,legacyPath);
     const imported=await targetDetail({...original,idempotency_key:retry.new_idempotency_key});

@@ -72,7 +72,6 @@ def stage_dataset(
     }
     return {
         "release_sha256": write_json(f"data-refresh/{lease}/release.json", release, put, check),
-        "page_count": len(pages),
         "data_ref": data_ref,
     }
 

@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from thesistrace.migrations.research_versions_0018 import TARGET as SOURCE
 from thesistrace.publication.serialization import canonical_json_bytes
 
-TARGET_MIGRATION = "0015_compute_node_roles.sql"
+TARGET_MIGRATION = "0016_dataset_publication_receipts.sql"
 TARGET = "workspace-d1-" + TARGET_MIGRATION.split("_", 1)[0]
 
 
