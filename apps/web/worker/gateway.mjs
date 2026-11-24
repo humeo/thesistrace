@@ -159,6 +159,15 @@ app.post("/mcp",c=>httpMcp(c.req.raw,c.env,c.get("actor")));
 app.notFound(c => c.body(null, 404));
 app.onError((err, c) => {
   if (err instanceof ResearchError) return c.json(err.body, err.status);
+  if(c.req.path==="/mcp"){
+    const frames=(typeof err.stack==="string" ? err.stack : "").split("\n").slice(1,5)
+      .flatMap(frame=>frame.match(/:\d+:\d+(?=\)?$)/)?.[0] ?? []);
+    console.error("Unexpected MCP gateway error", {
+      stage:c.get("actor") ? "protocol" : "authorization",
+      type:err instanceof TypeError ? "TypeError" : err instanceof SyntaxError ? "SyntaxError" : "Error",
+      frames,
+    });
+  }
   return c.json({ error: { code: "TEMPORARILY_UNAVAILABLE", message: "Workspace service unavailable", retryable: true } }, 503);
 });
 export default app;
