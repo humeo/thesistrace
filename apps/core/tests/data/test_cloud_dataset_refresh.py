@@ -11,7 +11,11 @@ from thesistrace.adapters.tushare_disclosures import TushareDisclosureSource
 from thesistrace.adapters.tushare_financial_indicator import TushareFinancialIndicatorProvider
 from thesistrace.adapters.tushare_industry import TushareIndustrySource
 from thesistrace.adapters.tushare_replay import ReplayTushareProvider, ReplayTushareRefreshBundle
-from thesistrace.benchmark.snapshot import decode_snapshot, encode_benchmark_snapshot
+from thesistrace.benchmark.snapshot import (
+    BenchmarkLevel,
+    decode_snapshot,
+    encode_benchmark_snapshot,
+)
 from thesistrace.data.cloud_financial import prepare_financial
 from thesistrace.data.cloud_publication import restore_dataset, stage_dataset
 from thesistrace.data.cloud_refresh import prepare_benchmark, prepare_industry, prepare_market
@@ -177,13 +181,16 @@ def test_initial_import_preserves_the_pinned_families_without_filling_benchmark_
         publication_coordinate="0" * 64,
     )
     old_benchmark = tmp_path / "old-index.json"
-    body = json.dumps({
-        "version": 1, "contract_version": "tushare-csi300-price-index-open-v1",
-        "benchmark": {"ts_code": "399300.SZ"}, "published_at": NOW.isoformat(),
-        "levels": [
-            {"session": session, "open_level": "3000"} for session in legacy.research_sessions
-        ],
-    }).encode()
+    legacy_index = json.loads(encode_benchmark_snapshot(
+        [BenchmarkLevel(session, "3000") for session in legacy.research_sessions],
+        published_at=NOW,
+    ))
+    legacy_index.update(version=1, contract_version="tushare-csi300-price-index-open-v1")
+    legacy_index["source"].pop("fields")
+    legacy_index["source"]["field"] = "open"
+    for level in legacy_index["levels"]:
+        level.pop("close_level")
+    body = json.dumps(legacy_index).encode()
     old_benchmark.write_bytes(body)
     benchmark_sha256 = sha256(body).hexdigest()
     heads = MountedDatasetHeadStore(tmp_path)
@@ -225,6 +232,9 @@ def test_initial_import_preserves_the_pinned_families_without_filling_benchmark_
     non_earliest_market = legacy.research_sessions[1:]
     assert non_earliest_market
     assert convert_benchmark(body, benchmark_sha256, non_earliest_market) == benchmark_body
+    wrong_source = body.replace(b'"field": "open"', b'"field": "close"')
+    with pytest.raises(ValueError, match="opening snapshot"):
+        convert_benchmark(wrong_source, sha256(wrong_source).hexdigest(), legacy.research_sessions)
     assert all(level.close_level is None for level in benchmark.levels)
     assert stages == [
         (phase, "succeeded", legacy.data_through_session)
@@ -262,3 +272,21 @@ def test_initial_import_preserves_the_pinned_families_without_filling_benchmark_
         )
     with pytest.raises(ValueError, match="pinned source Head"):
         prepare(legacy.manifest_sha256, claim)
+
+    pit_only = store.compose_financial_candidate(
+        market.manifest_sha256, financial.financial_candidate_manifest_sha256, prepared_at=NOW
+    )
+    without_indicator = store.compose_industry_candidate(
+        pit_only.manifest_sha256, industry.manifest_sha256, prepared_at=NOW,
+        publication_coordinate="0" * 64,
+    )
+    with heads.resolved_descriptor_candidate(without_indicator.manifest_sha256) as head:
+        heads.compare_and_swap_pointer_resolved(
+            expected_generation_manifest_sha256=legacy.manifest_sha256,
+            candidate=head,
+            prepared_at=NOW,
+            benchmark_snapshot_sha256=benchmark_sha256,
+        )
+    old_benchmark.write_bytes(body)
+    with pytest.raises(ValueError, match="indicator family is missing"):
+        prepare(without_indicator.manifest_sha256, claim)

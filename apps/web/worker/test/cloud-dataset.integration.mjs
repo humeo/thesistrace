@@ -183,6 +183,7 @@ test("operator publishes a recorded dataset, loses a source, then retries from a
   await t.test("initial import publishes retained inputs and a fresh research node reads them",async t=>{
     const index=await (await env.REPORTS.get("data/benchmarks/"+admission.benchmark_sha256+".json")).json();
     const legacyIndex=JSON.stringify({...index,version:1,contract_version:"tushare-csi300-price-index-open-v1",
+      source:{provider:index.source.provider,api_name:index.source.api_name,field:"open"},
       levels:index.levels.map(({session,open_level})=>({session,open_level}))});
     const benchmarkDigest=createHash("sha256").update(legacyIndex).digest("hex");
     const legacyPath=path.join(dir,"retained-index.json");
@@ -230,9 +231,11 @@ print(json.dumps({
     const send=(suffix,body)=>targetOperator("/api/operator/data/refreshes/"+suffix,{method:"POST",body:JSON.stringify(body)});
     const targetDetail=async command=>(await targetOperator("/api/operator/data/refreshes/dataset?"+new URLSearchParams(command))).json();
     const original={...first,idempotency_key:"retained-import"};
+    const ordinary={...first,idempotency_key:"ordinary-update"};
     const importOnce=(key,file)=>python("node-a",["thesistrace.migrations.retained_dataset","--request-key",key,
       "--generation-sha256",source.generation,"--industry-source-sha256",source.industry,
       "--benchmark-sha256",benchmarkDigest,"--benchmark-file",file],token,targetOrigin);
+    assert.equal((await send("dataset",ordinary)).status,202);
     assert.equal((await send("dataset",original)).status,202);
     await assert.rejects(importOnce(original.idempotency_key,path.join(dir,"missing-index.json")),error=>error.code===1);
     assert.equal((await targetDetail(original)).status,"failed");
@@ -246,6 +249,7 @@ print(json.dumps({
     assert.equal((await send("retry",retry)).status,202);
     assert.equal((await targetDetail({...original,idempotency_key:retry.new_idempotency_key})).data_ref,imported.data_ref);
     assert.equal(await targetEnv.DB.prepare("SELECT COUNT(*) AS n FROM data_versions").first("n"),1);
+    assert.equal((await targetDetail(ordinary)).status,"accepted");
     assert.notEqual(imported.data_ref,v1);
     const importedAdmission=await (await targetEnv.REPORTS.get("data/versions/"+imported.data_ref+".json")).json();
     const importedGeneration=importedAdmission.generation_sha256;

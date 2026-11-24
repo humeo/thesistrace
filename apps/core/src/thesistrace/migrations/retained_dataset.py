@@ -9,7 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from thesistrace.adapters.tushare_industry import normalize_primary_classification
-from thesistrace.benchmark.snapshot import BenchmarkLevel, encode_benchmark_snapshot
+from thesistrace.benchmark import snapshot as index_contract
 from thesistrace.data.generation_store import GenerationFileRef
 from thesistrace.data.head_store import DatasetHeadError, MountedDatasetHeadStore
 from thesistrace.entrypoints.cloud_dataset_worker import run_dataset_claim
@@ -22,17 +22,29 @@ def convert_benchmark(body, expected_sha256, sessions):
     document = json.loads(body)
     if not isinstance(document, dict):
         raise ValueError("Expected the retained CSI 300 opening snapshot")
-    identity = document.get("benchmark")
     if (
-        document.get("version") != 1
+        document.get("format") != index_contract.BENCHMARK_SNAPSHOT_FORMAT
+        or type(document.get("version")) is not int
+        or document["version"] != 1
         or document.get("contract_version") != "tushare-csi300-price-index-open-v1"
-        or not isinstance(identity, dict)
-        or identity.get("ts_code") != "399300.SZ"
+        or document.get("benchmark") != {
+            "id": index_contract.BENCHMARK_ID,
+            "display_name": index_contract.BENCHMARK_DISPLAY_NAME,
+            "ts_code": index_contract.BENCHMARK_TS_CODE,
+            "kind": index_contract.BENCHMARK_KIND,
+            "coordinate": index_contract.BENCHMARK_COORDINATE,
+        }
+        or document.get("source") != {
+            "provider": index_contract.BENCHMARK_SOURCE_PROVIDER,
+            "api_name": index_contract.BENCHMARK_SOURCE_API_NAME,
+            "field": index_contract.BENCHMARK_SOURCE_FIELD,
+        }
     ):
         raise ValueError("Expected the retained CSI 300 opening snapshot")
     try:
         levels = tuple(
-            BenchmarkLevel(row["session"], row["open_level"]) for row in document["levels"]
+            index_contract.BenchmarkLevel(row["session"], row["open_level"])
+            for row in document["levels"]
             if row["session"] <= sessions[-1]
         )
         published_at = datetime.fromisoformat(document["published_at"])
@@ -41,7 +53,7 @@ def convert_benchmark(body, expected_sha256, sessions):
     covered = {level.session for level in levels}
     if not levels or levels[-1].session != sessions[-1] or not covered.issuperset(sessions):
         raise ValueError("Retained benchmark does not cover the pinned research calendar")
-    return encode_benchmark_snapshot(levels, published_at=published_at)
+    return index_contract.encode_benchmark_snapshot(levels, published_at=published_at)
 
 
 def prepare_retained(
@@ -66,6 +78,8 @@ def prepare_retained(
     as_of = datetime.fromisoformat(claim["as_of"]).astimezone(ZoneInfo("Asia/Shanghai"))
     if as_of.date().isoformat() != through or as_of.time() < time(15):
         raise ValueError("Initial import request must target the retained closing session")
+    if store.published_indicator_reference(generation_sha256) is None:
+        raise ValueError("Retained financial indicator family is missing")
     benchmark = convert_benchmark(benchmark_body, benchmark_sha256, source.research_sessions)
     check()
     industry = next(

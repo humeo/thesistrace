@@ -34,7 +34,7 @@ export async function nodeBridge(t, env, {corrupt, observe, beforeGateway,transf
       }
       const chunks=[];
       for await(const chunk of req) chunks.push(chunk);
-      const request=new Request("https://product.example"+url.pathname,{method:req.method,headers:req.headers,
+      const request=new Request("https://product.example"+url.pathname+url.search,{method:req.method,headers:req.headers,
         body:chunks.length ? Buffer.concat(chunks) : undefined});
       if(beforeGateway)await beforeGateway(url.pathname);
       const response=await app.fetch(request,env);
