@@ -39,7 +39,7 @@ flowchart TB
     Source["行情、财务、行业和指数数据源"] --> Publish
 ```
 
-团队发布 Cloudflare 工作区应用和 Contabo 研究执行器。Web 的新建研究、研究记录、每日追踪和数据入口共用产品域名，浏览器用 A2UI / json-render 渲染研究卡片。Core 的 35 项 REST 中有 25 项研究操作，另外 10 项处理数据概览、账户初始化、用量和运营数据操作。18 个研究 MCP 工具与 REST 的共同操作复用资源权限、方案校验和受理规则。第三方 Agent 直接使用 MCP。[工作区对象边界](../adr/0263-scope-chat-workspace-durable-objects-to-researchers.md)
+团队发布 Cloudflare 工作区应用和 Contabo 研究执行器。Web 的新建研究、研究记录、每日追踪和数据入口共用产品域名，浏览器通过同源 WebSocket 接收 Pi Durable 的会话更新，用 json-render 展示研究回执、结果摘要、比较表和来源。Core 的 35 项 REST 中有 25 项研究操作，另外 10 项处理数据概览、账户初始化、用量和运营数据操作。18 个研究 MCP 工具与 REST 的共同操作复用资源权限、方案校验和受理规则。第三方 Agent 直接使用 MCP。[工作区对象边界](../adr/0263-scope-chat-workspace-durable-objects-to-researchers.md)
 
 WorkOS 管网页登录和 MCP 的标准 OAuth 授权。Gateway 提供 MCP 受保护资源元数据，验证令牌签名、签发方、有效期和接收方。工具按实际授权范围核对操作，按业务记录核对资源归属。权限不足时返回授权错误。本轮在 WorkOS Staging 手动注册公共 PKCE 客户端，用同一研究者分别验收只读和可执行授权。只读客户端能打开本人报告，提交实验会被拒绝；撤权后，已有游标的下一页同样需要重新授权。自动注册客户端的验收延期。[WorkOS MCP 授权](https://workos.com/docs/authkit/mcp) · [客户端可申请的权限](https://workos.com/docs/authkit/connect/token-claims#configure-client-scopes)
 
@@ -58,11 +58,11 @@ D1 保存研究方案、实验和批次、所用数据版本引用、任务、�
 | 用户点「用这个因子回测」的位置 | 打开的对话 |
 |---|---|
 | 对话里的一张因子报告卡片 | 沿用这张卡片所在的对话，并带入所点报告对应的因子 |
-| 全局「研究记录」里的因子报告 | 新开一段带来源的对话。第三方 Agent 创建的实验、曾在多段对话中出现的实验都适用 |
+| 全局「研究记录」里的因子报告 | 新开一段带来源的独立会话。第三方 Agent 创建的实验、曾在多段对话中出现的实验都适用 |
 
 两种入口都从 Core 读取来源实验，以 `signals.subject` 对应的 `signal_ref` 作为策略输入，预填数据快照 `run.data_ref` 和决策起止日 `run.period.decision_from`、`run.period.decision_to`。用户可以修改这些条件。新策略的 `plan` 给出选股、权重、调仓和成交规则，`run.initial_state` 给出初始账户。点击入口只打开带上下文的对话。用户要求运行且条件齐备时，工作区提交新策略实验，用 `derived_from` 记录来源。
 
-准备上下文时保存所选报告的 `result_ref`。新实验的 `derived_from` 同时记录来源实验和这个报告版本。两个入口共用同一个创建请求编号防重机制。一个项目时直接进入，多项目时先选择新对话所属项目。
+准备上下文时保存所选报告的 `result_ref`。新实验的 `derived_from` 同时记录来源实验和这个报告版本。两个入口共用同一个创建请求编号防重机制。从项目会话中的报告卡片发起时，保留该会话的项目归属。
 
 **验收示例**
 
