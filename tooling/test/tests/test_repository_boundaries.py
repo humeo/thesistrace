@@ -87,34 +87,15 @@ def test_agent_settlement_journal_is_private_and_persistent_alongside_postgres()
     assert "\n  model-settlements:\n" in compose
 
 
-def test_web_shell_declares_only_the_four_product_resources() -> None:
-    source = (ROOT / "apps/web" / "src" / "shell" / "AppShell.tsx").read_text()
-    main = (ROOT / "apps/web" / "src" / "main.tsx").read_text()
-    package = json.loads((ROOT / "apps/web" / "package.json").read_text())
-    browser = (ROOT / "tests" / "playwright.config.ts").read_text()
-    vite = (ROOT / "apps/web" / "vite.config.ts").read_text()
-    core_app = (ROOT / "apps/web" / "src" / "shell" / "CoreApp.tsx").read_text()
-    resource_routes = source.partition("const resourceRoutes = [")[2].partition("] as const;")[0]
-    for route in (
-        'path: "/data"',
-        'path: "/research"',
-        'path: "/research-runs"',
-        'path: "/daily-tracks"',
-    ):
-        assert resource_routes.count(route) == 1
-    for forbidden in ("hosted", "login", "workspace", "manifest", "download"):
-        assert forbidden not in resource_routes.lower()
-    assert 'import { CoreApp } from "./shell/CoreApp"' in main
-    assert "history.replaceState" in main
-    for inactive in ('from "./App"', "HostedAuthBoundary", "isCoreRoute"):
-        assert inactive not in main
-    assert set(package["scripts"]) == {
-        "build",
-        "check:ui-ownership",
-        "dev",
-        "test:browser",
-        "test:shell",
-        "typecheck",
+def test_console_serves_only_current_workspace_routes() -> None:
+    web = ROOT / "apps/web"
+    route_source = (web / "src/research/PublishedResearchWorkspace.tsx").read_text()
+    main = (web / "src/main.tsx").read_text()
+    browser = (ROOT / "tests/playwright.config.ts").read_text()
+    vite = (web / "vite.config.ts").read_text()
+    assert 'import("./research/PublishedResearchWorkspace")' in main
+    assert set(re.findall(r'<Route path="([^"]+)"', route_source)) == {
+        "/workspace", "/research", "/data", "/daily-tracks", "/operator/data", "*"
     }
     assert "THESISTRACE_TEST_WEB_ORIGIN" in browser
     assert "THESISTRACE_TEST_EVIDENCE_DIR" in browser
@@ -128,8 +109,6 @@ def test_web_shell_declares_only_the_four_product_resources() -> None:
     assert 'new URL("./core.html"' not in vite
     assert 'pathname === "/core.html"' in vite
     assert "response.statusCode = 404" in vite
-    assert "isCoreRoute" not in core_app
-    assert "ResourceRoute" not in core_app
     for removed_path in (
         "core.html",
         "e2e",
@@ -139,6 +118,8 @@ def test_web_shell_declares_only_the_four_product_resources() -> None:
         "src/App.tsx",
         "src/hostedAuth.tsx",
         "src/shell/main.tsx",
+        "src/shell/CoreApp.tsx",
+        "vite.daily-prototype.config.ts",
     ):
         assert not (ROOT / "apps/web" / removed_path).exists()
 
