@@ -12,7 +12,7 @@ const ENGLISH_LOCALE = { ...enUS, ...xEnUS };
 const CHAT_THEMES = { dark: { inherit: false, algorithm: theme.darkAlgorithm }, light: { inherit: false, algorithm: theme.defaultAlgorithm } };
 
 /** Scope the official Ant Design theme to the conversation, including its portals. */
-export function ChatUiProvider({ children, appearance = "dark" }: { children: ReactNode; appearance?: "dark" | "light" }) {
+export function LandingChatProvider({ children, appearance = "dark" }: { children: ReactNode; appearance?: "dark" | "light" }) {
   const { i18n } = useTranslation();
   const chinese = i18n.resolvedLanguage === "zh-CN";
   return <XProvider locale={chinese ? CHINESE_LOCALE : ENGLISH_LOCALE}

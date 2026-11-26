@@ -12,10 +12,7 @@
     "test:browser": "playwright test --config playwright.browser.config.ts"
   },
   "dependencies": {
-    "@ag-ui/client": "0.0.59",
-    "@ag-ui/core": "0.0.59",
     "@ant-design/x": "2.9.0",
-    "@ant-design/x-markdown": "2.9.0",
     "@base-ui/react": "^1.8.0",
     "@better-auth/oauth-provider": "1.7.2",
     "@cfworker/json-schema": "4.1.1",
@@ -26,8 +23,6 @@
     "@codemirror/lint": "^6.9.7",
     "@codemirror/state": "^6.7.1",
     "@codemirror/view": "^6.43.8",
-    "@copilotkit/a2ui-renderer": "1.70.0",
-    "@copilotkit/react-core": "1.70.0",
     "@earendil-works/chord": "1.6.0",
     "@earendil-works/pi-ai": "1.6.0",
     "@earendil-works/pi-durable": "1.6.0",
@@ -54,8 +49,6 @@
     "i18next": "26.4.2",
     "jose": "6.2.10",
     "lightweight-charts": "5.2.1",
-    "marked": "15.0.12",
-    "marked-cjk-friendly": "0.1.2",
     "react": "^19.0.0",
     "react-day-picker": "^10.0.1",
     "react-dom": "^19.0.0",

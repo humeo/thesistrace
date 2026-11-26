@@ -117,7 +117,7 @@ export function ConsoleLayout({ account }: { account: ConsoleIdentity }) {
           <NavItem to="/workspace" label="新建会话" Icon={NotePencil} active={inWorkspace && !project && !chat && !history} />
           <NavItem to="/workspace?view=history" label="会话历史" Icon={ClockCounterClockwise} active={inWorkspace && history} />
         </SidebarGroup>
-        <SidebarGroup><SidebarGroupLabel>研究工作区</SidebarGroupLabel>
+        <SidebarGroup>{open && <SidebarGroupLabel>研究工作区</SidebarGroupLabel>}
           {destinations.map(d => <NavItem key={d.to} {...d} active={pathname === d.to} />)}
         </SidebarGroup>
         {open && <><SidebarGroup><SidebarGroupLabel>项目</SidebarGroupLabel>

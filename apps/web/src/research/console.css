@@ -113,11 +113,21 @@ body[data-console-theme] .console-sentiment:is(:hover,[aria-checked="true"]) { b
 .console-result-card { display: grid; gap: 8px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; }
 .console-result-card small, .console-tool-output { color: var(--muted-foreground); }
 .console-tool-output { max-height: 260px; padding-inline: 12px; overflow: auto; font-size: 13px; }
-.console-tool-output pre, .console-markdown pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.console-tool-output pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .console-markdown { white-space: normal; }
 .console-markdown > * + * { margin-top: 10px; }
 .console-markdown a { text-decoration: underline; }
-.console-markdown table { border-collapse: collapse; }
+.console-markdown p { line-height: 26px; }
+.console-markdown strong { font-weight: 600; }
+.console-markdown :not(pre) > code { padding: 2px 6px; border-radius: 4px; background: var(--muted); font-size: 14px; line-height: 20px; }
+.console-markdown table { border-collapse: collapse; font-size: 14px; }
+.console-code-block { min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.console-code-block header { display: flex; align-items: center; justify-content: space-between; padding: 4px 10px; border-bottom: 1px solid var(--border); color: var(--muted-foreground); font-size: 12px; }
+.console-code-block pre { margin: 0; padding: 12px; max-width: 100%; overflow-x: auto; }
+.console-code-block pre, .console-code-block pre code { white-space: pre; overflow-wrap: normal; line-height: 24px; font-size: 14px; }
+.console-code-block .token:is(.keyword,.operator,.boolean) { color: var(--chart-1); }
+.console-code-block .token:is(.function,.string,.number) { color: var(--chart-2); }
+.console-code-block .token.comment { color: var(--muted-foreground); }
 .console-markdown :is(th, td) { padding: 5px 10px; border: 1px solid var(--border); }
 .console-error { padding: 6px 4px; color: var(--destructive); }
 .console-shell [data-slot="sidebar-container"] { border-color: var(--sidebar); }

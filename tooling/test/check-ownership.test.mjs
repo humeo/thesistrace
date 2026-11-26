@@ -4,7 +4,7 @@ import { checkFiles, owners } from './check-ownership.mjs';
 
 test('new unit and integration tests have distinct owners', () => {
   assert.deepEqual(owners('apps/agent/src/new.integration.test.ts'), ['agent-integration']);
-  assert.deepEqual(owners('apps/web/src/chat/new.test.tsx'), ['web-unit']);
+  assert.deepEqual(owners('apps/web/src/research/new.test.tsx'), ['web-unit']);
   assert.deepEqual(owners('apps/core/tests/acceptance/test_real_codex_research_agent_mcp.py'), ['core-codex']);
 });
 test('unknown directories and overlapping suites fail closed', () => {

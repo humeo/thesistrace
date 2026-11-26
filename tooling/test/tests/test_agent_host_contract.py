@@ -103,22 +103,8 @@ def test_final_images_share_exact_agent_stack_versions() -> None:
         "ai": "6.0.271",
         "pg": "8.23.0",
     }
-    assert {
-        name: web_dependencies[name]
-        for name in (
-            "@ag-ui/client",
-            "@ag-ui/core",
-            "@copilotkit/a2ui-renderer",
-            "@copilotkit/react-core",
-            "better-auth",
-        )
-    } == {
-        "@ag-ui/client": "0.0.59",
-        "@ag-ui/core": "0.0.59",
-        "@copilotkit/a2ui-renderer": "1.70.0",
-        "@copilotkit/react-core": "1.70.0",
-        "better-auth": "1.7.2",
-    }
+    assert web_dependencies["@earendil-works/pi-durable"] == "1.6.0"
+    assert web_dependencies["@json-render/core"] == web_dependencies["@json-render/react"] == "0.23.2"
     assert auth_dependencies["better-auth"] == web_dependencies["better-auth"]
 
 
@@ -248,20 +234,6 @@ def test_browser_bundle_source_has_no_provider_or_mcp_credential_contract() -> N
         "THESISTRACE_MCP_",
     ):
         assert forbidden not in source
-
-
-def test_research_chat_uses_copilotkit_public_headless_boundary() -> None:
-    chat_page = (ROOT / "apps/web" / "src" / "chat" / "ChatPage.tsx").read_text()
-    conversation = (ROOT / "apps/web" / "src" / "chat" / "ChatConversation.tsx").read_text()
-    provider = (ROOT / "apps/web" / "src" / "chat" / "ResearchChatCopilotProvider.tsx").read_text()
-
-    assert 'from "./ChatConversation"' in chat_page
-    assert 'from "@copilotkit/react-core/v2/headless"' in conversation
-    assert 'from "@copilotkit/react-core/v2"' not in conversation
-    assert 'from "@copilotkit/react-core/v2/context"' in provider
-    assert 'from "@copilotkit/react-core/v2"' not in provider
-    assert 'runtimeTransport: "rest"' in provider
-    assert "runtimeUrl: RESEARCH_CHAT_RUNTIME_URL" in provider
 
 
 def test_agent_startup_logging_cannot_serialize_configuration_details() -> None:

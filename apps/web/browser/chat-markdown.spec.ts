@@ -21,7 +21,7 @@ for (const streaming of [false, true]) {
     page.on("pageerror", error => errors.push(error.message));
     page.on("console", message => { if (message.type() === "warning" || message.type() === "error") errors.push(message.text()); });
     await page.goto(`https://markdown.fixture/?streaming=${streaming}`);
-    const block = page.locator(".ant-codeHighlighter");
+    const block = page.locator(".console-code-block");
     await expect(block.getByText("python", { exact: true })).toBeVisible();
     const code = block.locator("pre > code");
     const source = "from quantgrove import Targets\n\n\ndef compute(data, state):\n    return Targets.equal_weight(\n        data.eligible,\n        update=(data.session_index % 5 == 0) & data.eligible.any(axis=0),\n        reason='Equal-weight eligible universe; rebalance every 5 sessions',\n    )\n";
@@ -33,12 +33,12 @@ for (const streaming of [false, true]) {
     }
     expect(await keyword.evaluate(element => getComputedStyle(element).color))
       .not.toBe(await code.evaluate(element => getComputedStyle(element).color));
-    expect(await code.textContent()).toBe(source.trimEnd());
+    await expect.poll(() => code.textContent()).toBe(source.trimEnd());
     await block.getByRole("button").click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(source);
     await expect(code).toHaveCSS("white-space", "pre");
     await expect(code).toHaveCSS("line-height", "24px");
-    const prose = page.locator(".chat-markdown-reading");
+    const prose = page.locator(".console-markdown");
     await expect(prose.locator("p")).toHaveCSS("line-height", "26px");
     await expect(prose.locator("strong")).toHaveCSS("font-weight", "600");
     const inline = prose.locator("p code");
@@ -54,7 +54,7 @@ for (const streaming of [false, true]) {
 for (const language of ["", "quantgrove-formula"]) {
   test(`code without a recognized grammar remains readable and copyable (${language || "unlabelled"})`, async ({ page }) => {
     await page.goto(`https://markdown.fixture/?language=${language}`);
-    const block = page.locator(".ant-codeHighlighter");
+    const block = page.locator(".console-code-block");
     await expect(block.getByText(language || "text", { exact: true })).toBeVisible();
     const source = "x < y && y > z\n    **keep literal**\n\ttab-indented\nlong line: " + "x".repeat(160) + "\n";
     await expect.poll(() => block.locator("pre code").textContent()).toBe(source.trimEnd());
