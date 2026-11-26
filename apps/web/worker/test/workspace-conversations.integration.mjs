@@ -104,12 +104,19 @@ test("a researcher's projects, independent Pi transcripts and report references 
   const fresh=await send(rest,solo,{request_id:freshId});
   assert.equal((await send(rest,solo,{request_id:freshId})).id,fresh.id);
   const freshPath=solo+"/"+fresh.id;
+  assert.equal((await control("hold-failure")).status,204);
   await send(rest,freshPath+"/messages",{...makeInput("一项可停止的研究"),delivery:"message"});
   await until(freshPath,h=>h.running);
   const follow=await send(rest,freshPath+"/messages",{...makeInput("下一轮的补充"),delivery:"followUp"});
   await sendNoContent(freshPath+"/queue/steer",{id:follow.submission_id});
   assert.equal((await send(rest,freshPath)).queued[0].mode,"steer");
-  const stopped=await send(rest,freshPath+"/stop",{});
+  const stopping=send(rest,freshPath+"/stop",{});
+  try {
+    await until(freshPath,h=>!h.queued.length);
+  } finally {
+    assert.equal((await control("release")).status,204);
+  }
+  const stopped=await stopping;
   assert.deepEqual(stopped.withdrawn,["下一轮的补充"]);
   assert.deepEqual((await send(rest,freshPath)).queued,[]);
   await send(rest,freshPath+"/title",{title:"更名后的独立会话"});

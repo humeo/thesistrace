@@ -51,7 +51,7 @@ flowchart TB
 
 WorkOS 管网页登录和 MCP 的标准 OAuth 授权。Gateway 提供 MCP 受保护资源元数据，验证令牌签名、签发方、有效期和接收方。工具按实际授权范围核对操作，按业务记录核对资源归属。权限不足时返回授权错误。本轮在 WorkOS Staging 手动注册公共 PKCE 客户端，用同一研究者分别验收只读和可执行授权。只读客户端能打开本人报告，提交实验会被拒绝；撤权后，已有游标的下一页同样需要重新授权。自动注册客户端的验收延期。[WorkOS MCP 授权](https://workos.com/docs/authkit/mcp) · [客户端可申请的权限](https://workos.com/docs/authkit/connect/token-claims#configure-client-scopes)
 
-D1 保存研究方案、实验和批次、所用数据版本引用、任务、可排序的摘要、报告版本和待投递事件。Contabo 在本地保存行情、财务、行业、指数及其索引。数据节点完成本地发布后，Gateway 核对发布回执并在 D1 登记版本。Gateway 通过私有只读入口读取该版本的字段目录、可用区间和受理所需的索引。研究执行器按冻结版本读取本地数据，通过内部 API 领取任务、回报状态。R2 保存正式报告分片、保留七天的逐股明细，以及跟踪继续计算所需的账户和策略状态。每位研究者的 Durable Object 在自己的 SQLite 中保存项目、对话和 Pi 工具收据。[R2 的 S3 接口](https://developers.cloudflare.com/r2/api/s3/api/)
+D1 保存研究方案、实验和批次、所用数据版本引用、任务、可排序的摘要、报告版本和待投递事件。Contabo 在本地保存行情、财务、行业、指数及其索引。数据节点完成本地发布后，Gateway 核对发布回执并在 D1 登记版本。Gateway 通过私有只读入口读取该版本的字段目录、可用区间和受理所需的索引。研究执行器按冻结版本读取本地数据，通过内部 API 领取任务、回报状态。R2 保存正式报告分片、自回测完成起保留七天的执行事件（查看不续期），以及跟踪继续计算所需的账户和策略状态。每位研究者的 Durable Object 在自己的 SQLite 中保存项目、对话和 Pi 工具收据。[R2 的 S3 接口](https://developers.cloudflare.com/r2/api/s3/api/)
 
 ## 一、在项目里找回研究
 
