@@ -7,7 +7,7 @@ import { DataPage } from "../../src/data/DataPage";
 import { WorkspaceQueryProvider } from "../../src/shell/WorkspaceQueryProvider";
 import { AlphaFormulaEditor } from "../../src/research/AlphaFormulaEditor";
 import type { FormulaDiagnostic } from "../../src/research/diagnostics";
-import catalog from "./data-field-catalog.json";
+import catalog from "../../src/data/language-catalog.json";
 import { changeInterfaceLanguage } from "../../src/i18n";
 
 function DataFieldsFixture() {

@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "zod/v3";
 import { coreFetch } from "../auth/coreFetch";
 const app = z.object({ id: z.string().uuid(), client_id: z.string(), name: z.string().nullable(), scopes: z.array(z.string()), authorized_at: z.string().datetime() });
 export type AuthorizedApp = z.infer<typeof app>;

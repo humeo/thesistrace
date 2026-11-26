@@ -755,14 +755,14 @@ def test_daily_basic_fields_bind_to_current_data_families_and_decimal_units() ->
     assert [field.identifier for field in price_only.fields] == ["close_raw"]
 
 
-def test_browser_field_fixture_matches_the_current_public_catalog() -> None:
+def test_console_field_definitions_match_the_current_public_catalog() -> None:
     import json
     from pathlib import Path
 
     fixture = Path(__file__).resolve().parents[4] / (
-        "apps/web/browser/fixtures/data-field-catalog.json"
+        "apps/web/src/data/language-catalog.json"
     )
-    expected = alpha_language.catalog(generation_manifest_sha256="a" * 64).model_dump(mode="json")
+    expected = alpha_language.catalog().model_dump(mode="json")
     assert json.loads(fixture.read_text()) == expected
     assert len(expected["fields"]) == 226
 

@@ -1,6 +1,6 @@
 import { useEffect, useState, type RefObject } from "react";
 import { Turnstile, type TurnstileInstance } from "@marsidev/react-turnstile";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { useTranslation, interfaceLocale } from "../i18n";
 import { Button } from "../components/ui/button";
 import { Alert, AlertDescription } from "../components/ui/alert";

@@ -296,3 +296,34 @@ test("historical report deadline upgrade leaves daily tracking alone and require
   assert.deepEqual(await evidence(),[{...original[0],expires_at:"2025-09-08T00:00:00.000Z"},original[1]]);
   assert.equal((await query("SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1"))[0].name,target);
 });
+
+test("tracking directory upgrade freezes existing and future names and preserves the source on rollback",async t=>{
+  const {dir,migrations,invoke,apply,query,install}=await migrationHarness(t);
+  const target="0018_tracking_directory.sql";
+  const previous=(await readdir(source)).filter(name=>name.endsWith(".sql")&&name<target).sort();
+  for(const name of previous)await install(name);
+  await apply();
+  await query("INSERT INTO researchers(id,workos_subject) VALUES('owner','researcher')");
+  await query("INSERT INTO research_folders(researcher_id,id,name,kind) VALUES('owner','folder_default','默认','default')");
+  await query("INSERT INTO data_versions VALUES('D1','catalog','fixture/data.json','2025-01-01')");
+  await query("INSERT INTO published_results VALUES('R','owner','experiment','E','低波动组合','2025-01-02','fixture/r.json')");
+  await query(`INSERT INTO experiments(experiment_id,researcher_id,request_id,request_hash,data_ref,folder_id,kind,name,plan_ref,frozen_json,total_sessions,quota_day,created_at,state,result_ref)
+    VALUES('E','owner','start-e','hash','D1','folder_default','strategy_backtest','低波动组合','P','{}',1,'2025-01-02','2025-01-02','succeeded','R')`);
+  const insert=(id,ref)=>query(`INSERT INTO forward_tests(id,researcher_id,registered_at,first_session,data_source_ref,start_key,plan_ref,frozen_json,source_scopes,state)
+    VALUES('${id}','owner','2025-01-03','2025-01-03','cn_a_daily','${id}','${ref}','{"plan":{"task":{"strategy":{"policy":{"kind":"top_k_equal_weight","k":10}}}}}','[]','active')`);
+  await insert("A","P");
+  await invoke("export","DB","--output","before-tracking-directory.sql");
+  assert.match(await readFile(path.join(dir,"before-tracking-directory.sql"),"utf8"),/低波动组合/);
+  const sql=await readFile(new URL(target,source),"utf8");
+  await writeFile(path.join(migrations,target),sql+"\nDROP TABLE deliberately_missing;");
+  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("deliberately_missing"));
+  assert.equal((await query("SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1"))[0].name,previous.at(-1));
+  assert.deepEqual(await query("SELECT name FROM sqlite_master WHERE name='forward_names'"),[]);
+  assert.deepEqual(await query("SELECT id FROM forward_tests"),[{id:"A"}]);
+  await install(target);await apply();await apply();
+  await query("UPDATE experiments SET name='后来修改的名称' WHERE experiment_id='E'");
+  await insert("B","P");await insert("C","OTHER");
+  assert.deepEqual(await query("SELECT * FROM forward_names ORDER BY track_id"),[
+    {track_id:"A",name:"低波动组合"},{track_id:"B",name:"后来修改的名称"},{track_id:"C",name:"前 10 名等权组合"}]);
+  assert.deepEqual(await query("SELECT count(*) n FROM d1_migrations WHERE name='0018_tracking_directory.sql'"),[{n:1}]);
+});

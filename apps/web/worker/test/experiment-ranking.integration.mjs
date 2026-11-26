@@ -65,6 +65,14 @@ test("both transports rank individual experiments, project actual report periods
   };
   const q={metric:{key},limit:10};
   const first=await list(q);
+  const numbered=async (page,snapshot)=>{
+    const response=await rest("/api/workspace/records?"+params({...q,page,...(snapshot && {snapshot})}));
+    assert.equal(response.status,200,await response.clone().text());
+    return response.json();
+  };
+  const firstNumbered=await numbered(1);
+  assert.deepEqual(firstNumbered.items,first.items);
+  assert.ok(firstNumbered.total>10);
   assert.deepEqual(await read(q),first);
   assert.deepEqual(first.items.map(row=>row.experiment_id),Array.from({length:10},(_,i)=>named(i+1)));
   assert.deepEqual(first.items.slice(0,3).map(r=>r.metrics[0].value),[.08,.06,0]);
@@ -90,6 +98,10 @@ test("both transports rank individual experiments, project actual report periods
   assert.equal(change.status,200);
   await publish(101,1);
   const next=await read({...q,cursor:first.next_cursor,order_by:{field:"metric",direction:"desc"}});
+  const secondNumbered=await numbered(2,firstNumbered.snapshot);
+  assert.deepEqual(secondNumbered.items,next.items);
+  assert.equal(secondNumbered.total,firstNumbered.total);
+  assert.equal((await numbered(1)).total,firstNumbered.total+1);
   assert.equal(next.items[0].experiment_id,named(11));
   assert.equal(next.items[0].name,"因子 11");
   assert.equal((await read(q)).items[0].experiment_id,named(101));

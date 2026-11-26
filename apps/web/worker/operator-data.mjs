@@ -1,4 +1,4 @@
-import {z} from "zod";
+import {z} from "zod/v3";
 import {collectionPage} from "./collection-page.mjs";
 import {dataOverview} from "./catalog.mjs";
 import {ResearchError} from "./errors.mjs";

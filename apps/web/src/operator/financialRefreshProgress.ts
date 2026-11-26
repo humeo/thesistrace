@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "zod/v3";
 
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const session = z.string().regex(/^(?!0000)\d{4}-\d{2}-\d{2}$/).refine((value) => {

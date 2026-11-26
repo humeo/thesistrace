@@ -1,6 +1,6 @@
 import { changeInterfaceLanguage } from "../../src/i18n";
 import "../../src/styles.css";
-import catalog from "./data-field-catalog.json";
+import catalog from "../../src/data/language-catalog.json";
 import type { AlphaCatalog } from "../../src/alphaCatalog";
 import { createRoot } from "react-dom/client";
 import { ResearchDraftWorkspace } from "../../src/research/ResearchWorkspacePage";

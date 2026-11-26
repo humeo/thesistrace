@@ -7,7 +7,6 @@ import {
 } from "@copilotkit/a2ui-renderer";
 import { useContext, useId, useLayoutEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { z } from "zod";
 import "../i18n";
 
 import {
@@ -94,7 +93,7 @@ function BatchSurface({id}:{id:string}) {
     <Typography.Link href={"/research?"+new URLSearchParams({batch:id})}>{t("researchBatch")} <code>{id}</code></Typography.Link>;
 }
 
-function ExperimentCard({experiment_id,state,result_ref}:z.infer<typeof researchA2UICatalogDefinitions.Experiment.props>) {
+function ExperimentCard({experiment_id,state,result_ref}:(typeof researchA2UICatalogDefinitions.Experiment.props)["_output"]) {
   const {t}=useTranslation("projects");
   const selected=useContext(ResearchResourceDetailsContext);
   return <div role="list"><Listy items={[experiment_id]} rowKey={id=>id} virtual={false} classNames={{item:"chat-research-list-row"}}
@@ -105,7 +104,7 @@ function ExperimentCard({experiment_id,state,result_ref}:z.infer<typeof research
     </div>} /></div>;
 }
 
-function LiveExperiment({id,state}:{id:string;state:z.infer<typeof researchA2UICatalogDefinitions.Experiment.props>["state"]}) {
+function LiveExperiment({id,state}:{id:string;state:(typeof researchA2UICatalogDefinitions.Experiment.props)["_output"]["state"]}) {
   const {t}=useTranslation("projects");
   const detail=useExperiment(id);
   return <><p>{t(`experimentState.${detail.data?.state ?? state}`)}</p>
@@ -113,7 +112,7 @@ function LiveExperiment({id,state}:{id:string;state:z.infer<typeof researchA2UIC
     {detail.isError && <p role="alert">{t("recordError")}</p>}</>;
 }
 
-function AlphaProposalSurface({ props }: { props: z.infer<typeof researchA2UICatalogDefinitions.AlphaProposal.props> }) {
+function AlphaProposalSurface({ props }: { props: (typeof researchA2UICatalogDefinitions.AlphaProposal.props)["_output"] }) {
   const { t } = useTranslation("chat");
   return (
       <section aria-label={t("a2ui.alphaProposal", { title: props.title })} >

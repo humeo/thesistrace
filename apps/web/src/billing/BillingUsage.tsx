@@ -3,7 +3,7 @@ import { Progress, ProgressLabel, ProgressValue } from "../components/ui/progres
 import { Skeleton } from "../components/ui/skeleton";
 import { useTranslation } from "../i18n";
 import { formatNumber } from "../i18n/format";
-import type { z } from "zod";
+import type { z } from "zod/v3";
 import type { coreUsageSchema, modelUsageSchema } from "./client";
 
 export function BillingUsage({

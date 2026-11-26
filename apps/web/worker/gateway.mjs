@@ -1,3 +1,4 @@
+import {mountForwardDirectory} from "./forward-directory.mjs";
 import {requireOpen} from "./recovery-records.mjs";
 import {deleteForward,startForward,refreshForward,getForward,listForward,stopForward} from "./forward-tests.mjs";
 import { httpMcp, validatedResult } from "./research-mcp.mjs";
@@ -13,6 +14,7 @@ import {mountOrganization} from "./research-organization.mjs";
 import {validateInput} from "./contract.mjs";
 import { mountCompute } from "./compute.mjs";
 import { mountWorkspace } from "./personal-workspace.mjs";
+import { mountFeedback } from "./feedback.mjs";
 import { bootstrap,readResult } from "./reports.mjs";
 import {listExperiments,listResearchFolders} from "./research-lists.mjs";
 
@@ -59,17 +61,35 @@ async function authenticate(c, next) {
     if (!["GET", "HEAD"].includes(c.req.method) && c.req.header("Origin") !== c.env.THESISTRACE_PUBLIC_ORIGIN) return c.body(null, 403);
     const dataOperator=Boolean(c.env.WORKOS_OPERATOR_ORGANIZATION_ID) &&
       session.organizationId===c.env.WORKOS_OPERATOR_ORGANIZATION_ID && session.permissions?.includes("data:manage")===true;
-    c.set("actor", { subject: session.user.id, sessionId:session.sessionId, owner: true, dataOperator });
+    c.set("actor", {
+      subject: session.user.id, sessionId: session.sessionId, expiresAt: claims.exp,
+      owner: true, dataOperator, email: session.user.email,
+      name: [session.user.firstName, session.user.lastName].filter(Boolean).join(" "),
+    });
   }
   await next();
 }
 
 app.use("/api/*", authenticate);
 app.use("/mcp", authenticate);
+mountFeedback(app);
+mountForwardDirectory(app);
+app.get("/api/workspace/records",async c=>{
+  const {page="1",snapshot,...query}=listQuery(c);
+  if (!/^[1-9][0-9]{0,6}$/.test(page) || ![10,25,50].includes(query.limit) || query.cursor!==undefined)
+    throw new ResearchError("INVALID_INPUT","Invalid record page");
+  return c.json(await listExperiments(c.env,c.get("actor"),{...query,...(snapshot && {cursor:snapshot})},Number(page)));
+});
+app.get("/api/workspace/account", async c => {
+  const {subject, name, email} = c.get("actor");
+  const {researcher_id} = await bootstrap(c.env, subject);
+  const plan = await c.env.DB.prepare("SELECT plan_tier FROM researchers WHERE id=?").bind(researcher_id).first("plan_tier");
+  return c.json({researcher_id, name, email, plan});
+});
 mountWorkspace(app);
 mountDataOperations(app);
 mountOrganization(app);
-app.get("/api/data",async c=>c.json(await dataOverview(c.env,c.get("actor"))));
+app.get("/api/data",async c=>c.json(await dataOverview(c.env,c.get("actor"),c.req.query("view")==="directory")));
 app.get("/api/catalog/entries",async c=>{
   const query=c.req.query();
   for (const key of ["ids","kinds"]) if (Object.hasOwn(query,key)) query[key]=c.req.queries(key);

@@ -24,17 +24,18 @@ export async function collectionPage(env,subject,name,query,cursor,lifetimeSecon
       throw new ResearchError("INVALID_INPUT","Cursor is invalid for this query","/cursor");
     }
   }
+  const sign=(version,after)=>new SignJWT({after,version,deadline}).setAudience("research-page")
+    .setSubject(identity).setProtectedHeader({alg:"HS256"}).sign(key);
   async function render(pairs,limit,version,build) {
     let count=Math.min(limit,pairs.length);
     for (;;) {
       const more=count<pairs.length;
-      const next=more && count ? await new SignJWT({after:pairs[count-1].key,version,deadline}).setAudience("research-page")
-        .setSubject(identity).setProtectedHeader({alg:"HS256"}).sign(key) : null;
+      const next=more && count ? await sign(version,pairs[count-1].key) : null;
       const page=build(pairs.slice(0,count).map(row=>row.item),next);
       if (bytes.encode(JSON.stringify(page)).length<=32768) return page;
       if (count<=1) throw new ResearchError("ROW_TOO_LARGE","A complete record exceeds the supported page size");
       count--;
     }
   }
-  return {position,render};
+  return {position,render,sign};
 }

@@ -98,7 +98,7 @@ test("batch admission is atomic and only the completed batch notifies its Pi con
   const finished=await history(h=>h.messages.filter(m=>m.kind==="batch" && m.starts_turn).length===1);
   const summary=finished.messages.find(m=>m.starts_turn);
   assert.equal(summary.state,"completed_with_failures");assert.equal(summary.counts.succeeded,10);
-  assert.ok(summary.surface.a2ui_operations.length);
+  assert.equal(summary.surface.elements[summary.surface.root].type,"ResearchBatch");
   const final=await detail();
   assert.deepEqual(await api(route+"/"+id),final);
   assert.equal(final.progress.completed,12);

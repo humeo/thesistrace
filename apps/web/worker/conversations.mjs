@@ -1,16 +1,30 @@
+import {findingsSpec} from "./present-findings.mjs";
 import {checkpointWhen} from "./pi-documents.mjs";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { defineDoc, defineDocFamily, InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
 import { ResearchError } from "./errors.mjs";
 import { messageSessionTitle } from "@thesistrace/contracts/chat-title";
-import { batchSurface,experimentSurface } from "@thesistrace/contracts/research-a2ui";
 import { originDoc, pendingExperiments } from "./chat-research.mjs";
 import {factorSourceEntry} from "./factor-backtest.mjs";
 import {questionDoc} from "./user-questions.mjs";
 
 const directory = defineDoc({kind:"workspace.projects",version:1,checkpointWhen,scope:"session",initial:() => ({items:[]})});
+const standalone = "standalone";
 const projectDoc = defineDocFamily({kind:"workspace.project",version:1,checkpointWhen,scope:"session",family:true,
   initial:title => ({title, conversations:[], reports:[]})});
+const belongsTo = defineDoc({kind:"workspace.project-membership",version:1,checkpointWhen,scope:"conversation",
+  initial:() => ({id:standalone})});
+const readPosition = defineDoc({kind:"workspace.chat-read",version:1,checkpointWhen,scope:"conversation",initial:()=>({entry:0})});
+const deletedChat = defineDocFamily({kind:"workspace.deleted-chat",version:1,checkpointWhen,scope:"session",family:true,
+  initial:()=>({project:null,piId:null})});
+export const projectInstructions = {
+  key:"project_instructions",
+  async render({conversationId,read}, context) {
+    const membership = await read.snapshot(belongsTo,conversationId,context);
+    if (!membership || membership.id === standalone) return undefined;
+    return (await read.snapshot(projectDoc,membership.id,context))?.instructions || undefined;
+  },
+};
 const notFound = () => new ResearchError("NOT_FOUND","Workspace item was not found");
 const prepared = defineDocFamily({kind:"workspace.factor-backtest",version:1,checkpointWhen,scope:"session",family:true,
   initial:()=>({conversation_id:null})});
@@ -20,14 +34,25 @@ function visibleText(content) {
   return (content ?? []).filter(part => part.type === "text").map(part => part.text).join("");
 }
 async function message(entry,chat,tx) {
+  if (entry.kind === "pi.tool-result") {
+    const result = entry.model?.find(part => part.role === "toolResult");
+    if (!result || result.toolName === "ask_user") return null;
+    if (result.toolName==="present_findings" && !result.isError && result.details) {
+      return {id:entry.id,kind:"findings",surface:findingsSpec(result.details)};
+    }
+    return {id:entry.id,kind:"activity",name:result.toolName,call_id:result.toolCallId,
+      status:result.isError ? "failed" : "done",output:visibleText(result.content),duration_ms:result.durationMs,
+      truncated:entry.data?.diagnostics?.some(d=>d.code?.includes("truncat"))??false};
+  }
   if(entry.kind==="research.question"){
     const id=entry.data.question_id;
-    const {question,options,answer,mode}=await tx.doc(questionDoc,id,null);
+    const {question,options,answer,mode,task_id}=await tx.doc(questionDoc,id,null);
+    const task=await tx.task(task_id);
     const choices=options.map(({id,label,experiment_id,result_ref,period})=>({
       id,label,...(experiment_id && {experiment_id,result_ref,period:{decision_from:period.decision_from,decision_to:period.decision_to}})
     }));
     return {id:entry.id,kind:"question",question_id:id,question,mode,options:choices,
-      answer:answer?{option_ids:[...answer.option_ids],text:answer.text}:null};
+      closed:!answer && task?.state.status==="terminal",answer:answer?{option_ids:[...answer.option_ids],text:answer.text}:null};
   }
   if(entry.kind==="research.factor-backtest")return {id:entry.id,kind:"factor-backtest",...entry.data};
   if(entry.data?.batch_id && ["research.control","research.receipt","research.finished"].includes(entry.kind))return researchCard(entry.id,entry.data,entry.kind==="research.finished");
@@ -51,13 +76,14 @@ async function message(entry,chat,tx) {
 }
 
 function researchCard(id,data,starts=false){
-  if(data.batch_id)return {id,kind:"batch",batch_id:data.batch_id,state:data.state,...(data.counts && {counts:data.counts}),starts_turn:starts,surface:batchSurface(data.batch_id,"batch-"+id)};
+  if(data.batch_id)return {id,kind:"batch",batch_id:data.batch_id,state:data.state,...(data.counts && {counts:data.counts}),starts_turn:starts,
+    surface:{root:"batch",elements:{batch:{type:"ResearchBatch",props:{batch_id:data.batch_id}}}}};
   return experimentCard(id,data);
 }
 
 function experimentCard(id,{experiment_id,state,result_ref,research_kind}) {
   return {id,kind:"experiment",experiment_id,state,result_ref,research_kind,
-    surface:experimentSurface({experiment_id,state,result_ref},"experiment-"+id)};
+    surface:{root:"experiment",elements:{experiment:{type:"Experiment",props:{experiment_id,state,result_ref:result_ref ?? null}}}}};
 }
 
 export class Conversations {
@@ -78,20 +104,144 @@ export class Conversations {
   }
   async project(id) {
     const project = await this.harness.snapshot(projectDoc,id,context);
+    if (!project && id === standalone) return {id,title:"",conversations:[],reports:[]};
     if (!project) throw notFound();
-    const conversations = project.conversations.map(({id,title}) => ({id,title}));
-    return {id,title:project.title,conversations,reports:project.reports};
+    const conversations = await this.harness.commit(async tx => Promise.all(project.conversations.map(async ({id,title,piId,updated_at}) => {
+      const head=await tx.latestEntryId(piId);
+      const entry=head && await tx.entry(head);
+      const live=await tx.doc(LiveDoc,piId);
+      const seen=await tx.doc(readPosition,piId);
+      const timestamp=entry?.model?.at(-1)?.timestamp ?? 0;
+      const needsAnswer=live.tools?.some(t=>t.name==="ask_user" && ["waiting","sleeping"].includes(t.status));
+      const unread=head>seen.entry && ["pi.assistant","pi.tool-result","research.finished","research.receipt"].includes(entry?.kind);
+      const status=needsAnswer?"question":live.runFailure && live.runFailure.reason!=="aborted"?"failed":
+        live.run?"running":unread?"unread":"idle";
+      return {id,title,status,updated_at:Math.max(updated_at ?? 0,timestamp)};
+    })),context);
+    return {id,title:project.title,instructions:project.instructions ?? "",conversations,reports:project.reports};
   }
-  async createConversation(projectId,title = null,init) {
+  async setInstructions(id, instructions) {
+    if (id === standalone) throw notFound();
+    const project = await this.project(id);
+    await this.harness.commit(async tx => {
+      const record = await tx.doc(projectDoc, id, project.title);
+      record.instructions = instructions;
+      for (const chat of record.conversations) {
+        (await tx.doc(belongsTo,chat.piId)).id = id;
+      }
+    }, context);
+    return this.project(id);
+  }
+  async allConversations() {
+    const projects = await this.list();
+    const groups = await Promise.all([standalone, ...projects.map(project => project.id)].map(id => this.project(id)));
+    return groups.flatMap(project => project.conversations.map(chat => ({...chat, project:project.id})))
+      .sort((a,b)=>b.updated_at-a.updated_at);
+  }
+  async markRead(project,id,position) {
+    const chat=await this.find(project,id);
+    await chat.commit(async tx=>{
+      const found=await tx.entry(position);
+      if (found?.conversationId!==chat.id) throw notFound();
+      const seen=await tx.doc(readPosition,chat.id);
+      seen.entry=Math.max(seen.entry,position);
+    },context);
+  }
+  async remove(projectId,id) {
+    const project=await this.harness.snapshot(projectDoc,projectId,context);
+    const record=project?.conversations.find(chat=>chat.id===id);
+    const removed=await this.harness.snapshot(deletedChat,id,context);
+    if (!record && (!removed?.piId || removed.project!==projectId)) throw notFound();
+    const piId=record?.piId ?? removed.piId;
+    if(record)await this.harness.commit(async tx=>{
+      Object.assign(await tx.doc(deletedChat,id,null),{project:projectId,piId});
+      const group=await tx.doc(projectDoc,projectId,project.title);
+      group.conversations=group.conversations.filter(c=>c.id!==id);
+    },context);
+    const chat=await this.harness.conversation(piId,context);
+    if(chat)await chat.abort(context);
+  }
+  async includes(projectId,piId) {
+    const group=await this.harness.snapshot(projectDoc,projectId,context);
+    return group?.conversations.some(c=>c.piId===piId) ?? false;
+  }
+  async submitIfPresent(chat, projectId, submission) {
+    return chat.commit(async tx=>{
+      const group=await tx.doc(projectDoc,projectId,"");
+      if (!group.conversations.some(c=>c.piId===chat.id)) return null;
+      return chat.submit(tx,submission);
+    },context);
+  }
+  async rename(projectId,id,title) {
     const project = await this.project(projectId);
-    const conversation = {id:crypto.randomUUID(),title};
-    await this.harness.createConversation({
+    return this.harness.commit(async tx => {
+      const row = (await tx.doc(projectDoc,projectId,project.title)).conversations.find(item => item.id === id);
+      if (!row) throw notFound();
+      row.title = title;
+      return {id,title};
+    },context);
+  }
+  async stop(projectId,id) {
+    const chat = await this.find(projectId,id);
+    const inbox = await this.harness.snapshot(InboxDoc,chat.id,context);
+    const queued = (inbox?.items ?? []).filter(item=>item.entry?.kind==="research.input");
+    await chat.abort(context);
+    const withdrawn = await chat.commit(async tx => {
+      const drafts=[];
+      for (const item of queued) {
+        const record=await tx.submission(item.id);
+        if (record?.reason==="aborted" && !record.entry) drafts.push(visibleText(item.content));
+      }
+      return drafts;
+    },context);
+    return {withdrawn};
+  }
+  async withdraw(projectId,id,submissionId) {
+    const chat = await this.find(projectId,id);
+    const result = await this.harness.abortSubmission(submissionId,context,chat.id);
+    if (result === "not_found") throw notFound();
+    if (result !== "aborted") throw new ResearchError("STATE_CONFLICT","This message has already left the queue");
+  }
+  async steerQueued(projectId,id,submissionId) {
+    const chat = await this.find(projectId,id);
+    await chat.commit(async tx => {
+      if (!(await tx.doc(LiveDoc,chat.id)).run) {
+        throw new ResearchError("STATE_CONFLICT","The current task has already ended");
+      }
+      const inbox = await tx.doc(InboxDoc,chat.id);
+      const item = inbox.items.find(item=>item.id===submissionId && item.entry?.kind==="research.input");
+      if (!item || item.mode !== "followUp") {
+        throw new ResearchError("STATE_CONFLICT","This message is no longer waiting for the next turn");
+      }
+      item.mode = "steer";
+    },context);
+  }
+  async continue(projectId,id,requestId) {
+    const chat = await this.find(projectId,id);
+    const submission = await this.submitIfPresent(chat,projectId,{type:"continue",requestId});
+    if (submission===null) throw notFound();
+    return {submission_id:submission};
+  }
+  async createConversation(projectId,title = null,init,requestedId) {
+    const project = await this.project(projectId);
+    const conversation = {id:requestedId ?? crypto.randomUUID(),title};
+    const known = requestedId && project.conversations.find(chat=>chat.id===requestedId);
+    if (known) return {id:known.id,title:known.title};
+    try { await this.harness.createConversation({
       ownership:{kind:"ownerless"}, agent:{model:this.model},
       init:async (tx,piId) => {
-        (await tx.doc(projectDoc,projectId,project.title)).conversations.push({...conversation,piId});
+        if (requestedId && (await tx.doc(deletedChat,requestedId,null)).piId) throw notFound();
+        const record=await tx.doc(projectDoc,projectId,project.title);
+        if (record.conversations.some(chat=>chat.id===conversation.id)) throw new ResearchError("STATE_CONFLICT","Conversation already exists");
+        record.conversations.push({...conversation,piId,updated_at:Date.now()});
+        if (projectId !== standalone) (await tx.doc(belongsTo,piId)).id = projectId;
         if(init)await init(tx,piId,conversation.id);
       },
-    },context);
+    },context); } catch (error) {
+      const saved = requestedId && (await this.project(projectId)).conversations.find(chat=>chat.id===requestedId);
+      if (!saved) throw error;
+      return {id:saved.id,title:saved.title};
+    }
     return conversation;
   }
   async prepareBacktest(projectId,chatId,requestId,source){
@@ -138,29 +288,36 @@ export class Conversations {
     const activity = await chat.commit(async tx=>{
       const live=await tx.doc(LiveDoc,chat.id);
       const pending=before ? null : await tx.doc(pendingExperiments,chat.id);
-      return {running:!!live.run,partial:visibleText(live.generation?.message?.content),awaiting_completion:!!pending?.ids.length};
+      return {
+        last_entry:await tx.latestEntryId(chat.id) ?? 0,
+        running:!!live.run, partial:visibleText(live.generation?.message?.content),
+        failure:live.runFailure?.reason ?? null, can_continue:!!live.runFailure?.inputs.length && !live.run,
+        activities:(live.tools ?? []).filter(slot=>slot.name!=="ask_user" && slot.status!=="done").map(slot=>({
+          name:slot.name,call_id:slot.callId,status:slot.status,output:slot.output ?? "",truncated:!!slot.droppedBytes})),
+        awaiting_completion:!!pending?.ids.length,
+      };
     },context);
-    // If a reply settles during the read, this page includes it or the client polls again.
     const page = await chat.entries(before ? {maxEntryId:before-1} : {},50,undefined,context);
     const rows = await chat.commit(tx=>Promise.all(page.items.map(entry => message(entry,chat,tx))),context);
     const inbox = before ? null : await this.harness.snapshot(InboxDoc,chat.id,context);
     const queued = (inbox?.items ?? []).filter(item=>item.mode !== "write")
       .map(item=>item.entry?.kind==="research.finished" ? researchCard(item.id,item.entry.data) :
-        {id:item.id,kind:"user",text:visibleText(item.content)});
+        {id:item.id,kind:"user",text:visibleText(item.content),mode:item.mode});
     return {id,messages:rows.filter(Boolean).reverse(),queued,...activity,before:page.next ? page.items.at(-1).id : null};
   }
   async submit(projectId,id,input,sessionId) {
     const chat = await this.find(projectId,id);
-    const submission = await chat.submit({type:"input",content:input.text,requestId:input.request_id,whenBusy:"followUp",
-      entry:{kind:"research.input",data:{request_id:input.request_id,project_id:projectId,session_id:sessionId}}},context);
+    const whenBusy = input.delivery === "steer" ? "steer" : input.delivery === "followUp" ? "followUp" : "reject";
+    const submission = await this.submitIfPresent(chat,projectId,{type:"input",content:input.text,requestId:input.request_id,whenBusy,
+      ...(whenBusy === "steer" && {whenIdle:"reject"}),
+      entry:{kind:"research.input",data:{request_id:input.request_id,project_id:projectId,session_id:sessionId}}});
+    if (submission===null) throw notFound();
     const project = await this.harness.snapshot(projectDoc,projectId,context);
-    if (project.conversations.find(item=>item.id===id)?.title === null) {
-      await this.harness.commit(async tx => {
+    await this.harness.commit(async tx => {
         const row = (await tx.doc(projectDoc,projectId,project.title)).conversations.find(item=>item.id===id);
-        row.title ??= messageSessionTitle(input.text);
-      },context);
-    }
-    return {submission_id:submission.id};
+        if (row) { row.title ??= messageSessionTitle(input.text); row.updated_at=Date.now(); }
+    },context);
+    return {submission_id:submission};
   }
   async recordExperiment(tx,projectId,{experiment_id,result_ref}) {
     const project = await tx.doc(projectDoc,projectId,"");

@@ -1,4 +1,4 @@
-import {z} from "zod";
+import {z} from "zod/v3";
 import {ResearchError} from "./errors.mjs";
 import {sha256} from "./sha256.mjs";
 import {datasetRequestKey} from "./operator-data.mjs";

@@ -1,4 +1,4 @@
-import catalog from "./data-field-catalog.json" with { type: "json" };
+import catalog from "../../src/data/language-catalog.json" with { type: "json" };
 import type { DataSnapshot } from "../../src/data/dataResources";
 
 export const workbenchData = {

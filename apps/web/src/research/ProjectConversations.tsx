@@ -1,164 +1,160 @@
-import React from "react";
-import { Bubble, Sender } from "@ant-design/x";
-const AssistantMarkdown = React.lazy(() => import("../chat/AssistantMarkdown").then(({AssistantMarkdown})=>({default:AssistantMarkdown})));
-const ResearchActivity = React.lazy(() => import("../chat/researchA2UI").then(({ResearchA2UIActivity})=>({default:ResearchA2UIActivity})));
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useTranslation } from "../i18n";
+import { CaretDown } from "@phosphor-icons/react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router";
+import { Bubble, BubbleContent } from "../components/ui/bubble";
 import { Button } from "../components/ui/button";
-import { Input } from "../components/ui/input";
-import { ChatUiProvider } from "../chat/ChatUiProvider";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
-import { request } from "./workspace-request";
-import {PrepareFactorBacktest} from "./FactorBacktestActions";
-import {UserQuestionCard,type UserQuestion} from "./UserQuestionCard";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../components/ui/collapsible";
+import { Message, MessageContent } from "../components/ui/message";
+import { ConsoleComposer, type Delivery } from "./ConsoleComposer";
+import { PrepareFactorBacktest } from "./FactorBacktestActions";
+import { ProjectOverview } from "./ProjectOverview";
+import { UserQuestionCard } from "./UserQuestionCard";
+import { chatLink, projectApi, standalone } from "./console-navigation";
+import { type Activity, type Entry, type QueueItem, useConversation } from "./useConversation";
+import { request, RequestFailure } from "./workspace-request";
 
-type Named = {id:string;title:string};
-type Reference = {experiment_id:string;result_ref:string};
-type Project = Named & {conversations:{id:string;title:string|null}[];reports:{experiment_id:string;result_ref:string|null}[]};
-type Message = {id:number;kind:"user" | "assistant";text:string;failure?:string} | ({id:number;kind:"report";research_kind:string} & Reference) | UserQuestion |
-  ({id:number;kind:"factor-backtest";signal_ref:string;run:{data_ref:string;period:{decision_from:string;decision_to:string}}} & Reference) |
-  {id:number;kind:"batch";batch_id:string;surface:Record<string,unknown>;starts_turn?:boolean} |
-  {id:number;kind:"experiment";research_kind?:string;experiment_id:string;result_ref:string|null;surface:Record<string,unknown>;starts_turn?:true};
-type Queued = {id:number;kind:"user";text:string} | Extract<Message,{kind:"experiment"|"batch"}>;
-type History = {messages:Message[];before:number | null;running:boolean;partial:string;queued:Queued[];awaiting_completion:boolean};
-const projects = "/api/workspace/projects";
-const reportLink = (ref:string) => "/research?" + new URLSearchParams({report:ref});
-function locationFor(project?:string,chat?:string,ref?:string) {
-  const search = new URLSearchParams();
-  if (project) search.set("project",project);
-  if (chat) search.set("chat",chat);
-  if (ref) search.set("attach",ref);
-  return "/workspace" + (search.size ? "?" + search : "");
-}
-function Notice({retry}:{retry?:()=>void}) {
-  const {t} = useTranslation("projects");
-  return <p role="alert" className="text-sm text-destructive">{t("error")} {retry && <Button size="sm" variant="ghost" onClick={retry}>{t("retry")}</Button>}</p>;
+const ResearchSurface = lazy(()=>import("./ResearchSurface"));
+const Markdown = lazy(()=>import("./ConsoleMarkdown"));
+
+function ToolActivity({item}:{item:Activity}) {
+  const status = item.status === "done" ? "已完成" : item.status === "failed" ? "失败" : item.status === "waiting" || item.status === "sleeping" ? "等待中" : "执行中";
+  return <Collapsible><CollapsibleTrigger render={<Button variant="ghost" size="sm" />}>{item.name} · {status}{item.duration_ms!=null && " · "+(item.duration_ms/1000).toFixed(1)+" 秒"}<CaretDown /></CollapsibleTrigger>
+    <CollapsibleContent className="console-tool-output">
+      {item.output && <pre>{item.output}</pre>}{item.truncated && <small>部分输出已截断</small>}
+      {!item.output && <small>暂无输出</small>}
+    </CollapsibleContent>
+  </Collapsible>;
 }
 
-const linksOnly=new Set<string>();
-function ExperimentActivity({item,details}:{item:Extract<Message,{kind:"experiment"|"batch"}>;details:ReadonlySet<string>}) {
-  const {t}=useTranslation("projects");
-  return <React.Suspense fallback={<p role="status">{t("loading")}</p>}>
-    <ResearchActivity key={item.kind==="batch"?item.batch_id:item.result_ref ?? "receipt"} detailIds={details}
-      message={{role:"activity",activityType:"a2ui-surface",id:"a2ui-surface-"+item.id,content:item.surface}} />
-  </React.Suspense>;
+function TranscriptEntry({item,url,expanded,refresh}:{item:Entry;url:string;expanded:boolean;refresh:()=>Promise<unknown>}) {
+  const alignment = item.kind === "user" ? "end" : "start";
+  const report = "result_ref" in item ? item.result_ref : null;
+  return <Message align={alignment}><MessageContent><Bubble align={alignment} variant={item.kind==="user"?"default":"ghost"}><BubbleContent>
+    {item.kind==="user" ? <p className="whitespace-pre-wrap">{item.text}</p> :
+      item.kind==="assistant" ? <Suspense fallback={<p>{item.text}</p>}><Markdown text={item.text}/></Suspense> :
+      item.kind==="activity" ? <ToolActivity item={item}/> :
+      item.kind==="question" ? <UserQuestionCard item={item} url={url} refresh={refresh}/> :
+      item.kind==="factor-backtest" ? <div><Link to={"/research?"+new URLSearchParams({report:item.result_ref})}>回测来源 · {item.experiment_id}</Link>
+        <p>{item.run.period.decision_from} – {item.run.period.decision_to}</p><code>{item.run.data_ref}</code></div> :
+      item.kind==="report" ? <Link to={"/research?"+new URLSearchParams({report:item.result_ref})}>查看报告 · {item.result_ref}</Link> :
+      "surface" in item && <Suspense fallback={<p>正在读取研究结果…</p>}><ResearchSurface spec={item.surface} expanded={expanded}/></Suspense>}
+    {report && "research_kind" in item && item.research_kind==="factor_evaluation" && <PrepareFactorBacktest resultRef={report} threadUrl={url} onPrepared={refresh}/>}
+    {item.kind==="user" && item.failure && <small role="status">{item.failure==="aborted" ? "已停止" : "此消息尚未完成"}</small>}
+  </BubbleContent></Bubble></MessageContent></Message>;
 }
 
-function Thread({url,initialRef,projectKey}:{url:string;initialRef:string;projectKey:string}) {
-  const {t} = useTranslation("projects");
+function Thread({project,chat,initialRef}:{project:string;chat:string;initialRef:string}) {
   const cache = useQueryClient();
-  const [draft,setDraft] = React.useState("");
-  const [ref,setRef] = React.useState(initialRef);
-  const submitted = React.useRef<{text:string;request_id:string} | null>(null);
-  const history = useInfiniteQuery({
-    queryKey:["conversation",url],initialPageParam:null as number | null,
-    queryFn:({pageParam,signal}) => request<History>(url + (pageParam ? "?before=" + pageParam : ""),signal),
-    getNextPageParam:page => page.before ?? undefined,
-    refetchInterval:query => {
-      const state=query.state.data?.pages[0];
-      return state?.running ? 600 : state?.awaiting_completion ? 2000 : false;
-    },
-  });
+  const navigate = useNavigate();
+  const base = projectApi(project) + "/conversations";
+  const url = chat ? base + "/" + encodeURIComponent(chat) : null;
+  const {query, older, reconnecting} = useConversation(url);
+  const state = query.data;
+  const [draft,setDraft] = useState("");
+  const [report,setReport] = useState(initialRef);
+  const createId = useRef(crypto.randomUUID());
+  const attempt = useRef<{input:string;id:string}|null>(null);
+  const resumeId = useRef(crypto.randomUUID());
+  const active = useRef(true);
+  const scroll = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const previousHeight = useRef(0);
+  const attached = useRef("");
+  useEffect(()=>{ active.current=true;return ()=>{active.current=false;}; },[]);
+  useEffect(()=>{
+    if (!draft) return;
+    const warn=(e:BeforeUnloadEvent)=>{e.preventDefault();e.returnValue="";};
+    window.addEventListener("beforeunload",warn);
+    return ()=>window.removeEventListener("beforeunload",warn);
+  },[draft]);
   const refresh = () => cache.invalidateQueries({queryKey:["conversation",url]});
-  const send = useMutation({
-    mutationFn:async (text:string) => {
-      if (submitted.current?.text !== text) submitted.current = {text,request_id:crypto.randomUUID()};
-      return request(url + "/messages",undefined,"POST",submitted.current);
-    },
-    onSuccess:async () => {submitted.current = null;setDraft("");await Promise.all([refresh(),cache.invalidateQueries({queryKey:["project",projectKey]})]);},
-  });
-  const records=useInfiniteQuery({queryKey:["report-references"],initialPageParam:null as string|null,
-    queryFn:({signal,pageParam})=>request<{items:(Reference & {name:string})[];next_cursor:string|null}>(
-      "/api/workspace/report-references"+(pageParam?"?"+new URLSearchParams({cursor:pageParam}):""),signal),
-    getNextPageParam:page=>page.next_cursor});
-  const attach = useMutation({
-    mutationFn:() => request(url + "/reports",undefined,"POST",{result_ref:ref}),
-    onSuccess:async () => {setRef("");await Promise.all([refresh(),cache.invalidateQueries({queryKey:["project",projectKey]})]);},
-  });
-  const latest = history.data?.pages[0];
-  const items = history.data?.pages.slice().reverse().flatMap(page => page.messages) ?? [];
-  const turnStart=items.map(item=>item.kind==="user" || ((item.kind==="experiment" || item.kind==="batch") && !!item.starts_turn)).lastIndexOf(true);
-  const latestRefs=[...items.slice(Math.max(0,turnStart)),...(latest?.queued ?? [])]
-    .flatMap(item=>item.kind==="batch"?[item.batch_id]:item.kind==="experiment"?[item.experiment_id]:[]).reverse();
-  const details=new Set([...new Set(latestRefs)].slice(0,5));
-  return <ChatUiProvider><div className="mx-auto flex min-h-[30rem] max-w-[808px] flex-col gap-5">
-    {history.isError && <Notice retry={() => void history.refetch()} />}
-    {history.isPending && <p role="status">{t("loading")}</p>}
-    {history.hasNextPage && <Button variant="ghost" size="sm" disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>{t("older")}</Button>}
-    <Bubble.List aria-live="polite" className="flex-1" items={items.map((item,index) => ({
-      key:item.id, role:item.kind === "user" ? "user" : "ai",
-      placement:item.kind === "user" ? "end" : "start", variant:item.kind === "user" ? "filled" : "borderless",
-      content:item.kind==="batch"? <ExperimentActivity item={item} details={index>=turnStart ? details : linksOnly}/> : item.kind === "experiment" || item.kind==="report" ? <>
-        {item.kind==="experiment" ? <ExperimentActivity item={item} details={index>=turnStart ? details : linksOnly}/> :
-          <a href={reportLink(item.result_ref)}>{t("openReport")} <code>{item.result_ref}</code></a>}
-        {item.result_ref && item.research_kind==="factor_evaluation" &&
-          <PrepareFactorBacktest key={item.result_ref} resultRef={item.result_ref} threadUrl={url} onPrepared={refresh}/>}</> :
-        item.kind==="question" ? <UserQuestionCard item={item} url={url} refresh={refresh}/> :
-        item.kind==="factor-backtest" ? <div><a href={reportLink(item.result_ref)}>{t("backtestSource")} · {item.experiment_id}</a>
-          <p>{item.run.period.decision_from} – {item.run.period.decision_to}</p><code>{item.run.data_ref}</code></div> :
-        item.kind === "assistant" ? <div aria-label={t("assistant")}><React.Suspense fallback={<p>{item.text}</p>}><AssistantMarkdown content={item.text} /></React.Suspense></div> :
-        <><p className="whitespace-pre-wrap">{item.text}</p>{item.failure && <p role="alert">{t("failed")} <code>{item.failure}</code></p>}</>,
-    }))} />
-    {latest?.running && <p role="status" className="whitespace-pre-wrap text-sm text-muted-foreground">{latest.partial || t("working")}</p>}
-    {latest?.queued.map(item=><div key={item.id}><p role="status">{t(latest.running ? "queued" : "paused")}{item.kind==="user" && " · "+item.text}</p>
-      {(item.kind==="experiment" || item.kind==="batch") && <ExperimentActivity item={item} details={details}/>}</div>)}
-    <div className="flex items-center gap-2">
-      <Select value={ref} onValueChange={value => setRef(value ?? "")}>
-        <SelectTrigger aria-label={t("chooseReport")}><SelectValue placeholder={t("chooseReport")} /></SelectTrigger>
-        <SelectContent>{records.data?.pages.flatMap(p=>p.items).map(item =>
-          <SelectItem key={item.result_ref} value={item.result_ref}>{item.name || item.experiment_id} · {item.result_ref}</SelectItem>)}</SelectContent>
-      </Select>
-      {records.hasNextPage && <Button variant="ghost" disabled={records.isFetchingNextPage} onClick={()=>void records.fetchNextPage()}>{t("moreRecords")}</Button>}
-      <Button size="sm" variant="outline" disabled={!ref || attach.isPending} onClick={()=>attach.mutate()}>{t("reference")}</Button>
+  async function refreshLists() {
+    await Promise.all([cache.invalidateQueries({queryKey:["conversations"]}),cache.invalidateQueries({queryKey:["project",project]})]);
+  }
+  const action = useMutation({mutationFn:async (operation:()=>Promise<void>)=>operation()});
+  function send(mode:Delivery) {
+    const text=draft.trim();
+    if (!text || action.isPending) return;
+    action.mutate(async ()=>{
+      const targetId=chat || (await request<{id:string}>(base,undefined,"POST",{request_id:createId.current})).id;
+      const target=base + "/" + encodeURIComponent(targetId);
+      if (report && attached.current!==report) {
+        await request(target+"/reports",undefined,"POST",{result_ref:report});
+        attached.current=report;
+      }
+      const identity=JSON.stringify([text, mode]);
+      if (attempt.current?.input!==identity) attempt.current={input:identity,id:crypto.randomUUID()};
+      await request(target+"/messages",undefined,"POST",{request_id:attempt.current.id,text,delivery:mode});
+      attempt.current=null;
+      if (active.current) {
+        setDraft(current=>current.trim()===text?"":current);
+        setReport("");
+        if (!chat || initialRef) navigate(chatLink(project,targetId),{replace:true});
+      }
+      if(chat)await refresh();
+      await refreshLists();
+    });
+  }
+  function stop() {
+    action.mutate(async ()=>{
+      const result=await request<{withdrawn:string[]}>(url+"/stop",undefined,"POST");
+      setDraft(text=>[...result.withdrawn,text].filter(Boolean).join("\n"));
+      await refresh();await refreshLists();
+    });
+  }
+  function updateQueue(command:"steer"|"withdraw"|"edit",item:Extract<QueueItem,{kind:"user"}>) {
+    action.mutate(async ()=>{
+      try {
+        await request(url+"/queue/"+(command==="edit"?"withdraw":command),undefined,"POST",{id:item.id});
+        if(command==="edit")setDraft(text=>[item.text,text].filter(Boolean).join("\n"));
+      } finally { await refresh(); }
+    });
+  }
+  useLayoutEffect(()=>{
+    if(!scroll.current)return;
+    if(previousHeight.current){scroll.current.scrollTop+=scroll.current.scrollHeight-previousHeight.current;previousHeight.current=0;}
+    else if(follow.current)scroll.current.scrollTop=scroll.current.scrollHeight;
+  },[state]);
+  const messages = state?.messages ?? [];
+  const lastTurn = messages.map(item=>item.kind==="user" || ("starts_turn" in item && !!item.starts_turn)).lastIndexOf(true);
+  const error = action.error instanceof RequestFailure && action.error.status===409 ?
+    "会话状态已更新，请核对消息队列。" : "操作失败，请重试。";
+  const composer = <><ConsoleComposer draft={draft} setDraft={setDraft} busy={action.isPending || (!!url && !state)}
+    running={!!state?.running} queue={state?.queued ?? []} send={send} stop={stop} updateQueue={updateQueue} report={report}
+    chooseReport={url ? ref=>action.mutate(async()=>{await request(url+"/reports",undefined,"POST",{result_ref:ref});await refresh();}) : undefined}/>
+    {action.isError && <p role="alert" className="console-error">{error}</p>}</>;
+  if (!url) return <section className="console-new"><div><h1>今天想研究什么？</h1>{composer}</div></section>;
+  return <section className="console-thread">
+    <div className="console-transcript" ref={scroll} onScroll={event=>{const el=event.currentTarget;follow.current=el.scrollHeight-el.scrollTop-el.clientHeight<64;}}>
+      <div className="console-transcript-inner">
+        {query.isError && <p role="alert">无法打开会话。<Button variant="ghost" onClick={()=>void query.refetch()}>重试</Button></p>}
+        {query.isPending && <p role="status">正在打开会话…</p>}
+        {state?.before && <Button variant="ghost" disabled={older.isPending} onClick={()=>{
+          previousHeight.current=scroll.current?.scrollHeight ?? 0;older.mutate(state.before!);
+        }}>查看更早消息</Button>}
+        {older.isError && <p role="alert">未能读取更早消息。</p>}
+        {messages.map((item,index)=><TranscriptEntry key={item.id} item={item} url={url} expanded={index>=lastTurn} refresh={refresh}/>)}
+        {state?.running && <div role="status">{state.partial ||
+          (state.activities.length ? null : <span className="text-muted-foreground">正在思考…</span>)}</div>}
+        {state?.activities.map(item=><ToolActivity key={item.call_id} item={item}/>)}
+        {state?.queued.filter(item=>item.kind!=="user").map(item=><Suspense key={item.id}><ResearchSurface spec={item.surface} expanded/></Suspense>)}
+        {state?.failure && <div role="status">{state.failure==="aborted" ? "已停止" : "执行失败 · "+state.failure}
+          {state.can_continue && <Button size="sm" variant="outline" disabled={action.isPending} onClick={()=>action.mutate(async()=>{
+            await request(url+"/continue",undefined,"POST",{request_id:resumeId.current});resumeId.current=crypto.randomUUID();await refresh();
+          })}>继续</Button>}</div>}
+        {reconnecting && <p role="status">正在重新连接…</p>}
+      </div>
     </div>
-    {attach.isError && <Notice />}
-    <p id="research-chat-label" className="text-sm text-foreground">{t("message")}</p>
-    <Sender aria-labelledby="research-chat-label" aria-label={t("message")} value={draft}
-      disabled={send.isPending} onChange={text=>setDraft(text.slice(0,32000))}
-      onSubmit={text=>{if (text.trim() && !send.isPending) send.mutate(text.trim());}}
-      suffix={(_, {components:{SendButton}})=><SendButton aria-label={t("send")} disabled={!draft.trim() || send.isPending} />} />
-    {send.isError && <Notice />}
-  </div></ChatUiProvider>;
+    <div className="console-thread-footer">{composer}</div>
+  </section>;
 }
 
 export default function ProjectConversations() {
-  const {t} = useTranslation("projects");
-  const search = new URLSearchParams(window.location.search);
-  const id = search.get("project") || "", chat = search.get("chat") || "", ref = search.get("attach") || "";
-  const [name,setName] = React.useState("");
-  const list = useQuery({queryKey:["projects"],queryFn:({signal})=>request<{items:Named[]}>(projects,signal)});
-  const base = projects + "/" + encodeURIComponent(id);
-  const project = useQuery({queryKey:["project",id],enabled:!!id,queryFn:({signal})=>request<Project>(base,signal)});
-  const createProject = useMutation({mutationFn:()=>request<Named>(projects,undefined,"POST",{title:name.trim()}),
-    onSuccess:p=>window.location.assign(locationFor(p.id,undefined,ref))});
-  const createChat = useMutation({mutationFn:()=>request<{id:string}>(base + "/conversations",undefined,"POST",{}),
-    onSuccess:c=>window.location.assign(locationFor(id,c.id,ref))});
-  return <div className="grid min-h-[68vh] grid-cols-[15rem_minmax(0,1fr)] border-t">
-    <aside className="space-y-5 border-r py-5 pr-4">
-      <h2 className="text-sm font-medium">{t("projects")}</h2>
-      {list.isError && <Notice retry={()=>void list.refetch()} />}
-      <ul className="space-y-1">{list.data?.items.map(p=><li key={p.id}><a aria-current={p.id===id ? "page" : undefined}
-        className="block rounded-md px-2 py-1.5 text-sm hover:bg-muted aria-[current=page]:bg-muted"
-        href={locationFor(p.id,undefined,ref)}>{p.title}</a></li>)}</ul>
-      <form className="space-y-2" onSubmit={e=>{e.preventDefault();if(name.trim()) createProject.mutate();}}>
-        <Input aria-label={t("title")} placeholder={t("title")} value={name} maxLength={160} onChange={e=>setName(e.target.value)} />
-        <Button type="submit" size="sm" variant="outline" disabled={!name.trim() || createProject.isPending}>{t("create")}</Button>
-      </form>
-      {createProject.isError && <Notice />}
-      {project.data && <><h2 className="text-sm font-medium">{t("chats")}</h2><ul className="space-y-1">{project.data.conversations.map(c=>
-        <li key={c.id}><a aria-current={c.id===chat ? "page" : undefined} className="block rounded-md px-2 py-1.5 text-sm hover:bg-muted aria-[current=page]:bg-muted"
-          href={locationFor(id,c.id,ref)}>{c.title ?? t("chat")}</a></li>)}</ul>
-        <Button variant="outline" size="sm" disabled={createChat.isPending} onClick={()=>createChat.mutate()}>{t("createChat")}</Button>
-        {createChat.isError && <Notice />}</>}
-    </aside>
-    <section className="space-y-5 px-7 py-5">
-      <h1 className="text-xl font-medium">{project.data?.title || t("space")}</h1>
-      {project.isError ? <Notice retry={()=>void project.refetch()} /> : chat && project.data ?
-        <Thread key={chat} url={base + "/conversations/" + encodeURIComponent(chat)} initialRef={ref} projectKey={id} /> :
-        <p className="text-sm text-muted-foreground">{id ? t("start") : t("select")}</p>}
-      {!chat && !!project.data?.reports.length && <section className="space-y-2"><h2 className="text-sm">{t("reports")}</h2>
-        {project.data.reports.map(report=><a className="block font-mono text-sm" key={report.experiment_id}
-          href={report.result_ref ? reportLink(report.result_ref) : "/research?" + new URLSearchParams({experiment:report.experiment_id})}>{report.experiment_id}</a>)}</section>}
-    </section>
-  </div>;
+  const [params] = useSearchParams();
+  const project = params.get("project") || standalone;
+  const chat = params.get("chat") || "";
+  const attach = params.get("attach") || "";
+  if (project!==standalone && !chat && params.get("new")!=="1") return <ProjectOverview key={project} id={project} attach={attach}/>;
+  return <Thread key={JSON.stringify([project,chat,attach])} project={project} chat={chat} initialRef={attach}/>;
 }

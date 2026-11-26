@@ -81,12 +81,30 @@ test("manual progression keeps the closing account, historical reports and deleg
   await evening(mon);
   const first=await refresh("monday");assert.equal(first.target?.through_session,mon,JSON.stringify(first));
   const monday=await finish(mon);
+  const cards=async()=>read("/api/workspace/tracks");
+  const metricRoute=ref=>"/api/workspace/tracks/"+id+"/reports/"+ref+"/metrics";
+  const firstCard=(await cards()).items.find(r=>r.id===id);
+  assert.equal(firstCard.name,"000001.SZ 定额买入策略");
+  assert.equal(firstCard.result_ref,monday.track.result_ref);
+  const firstMetrics=await read(metricRoute(firstCard.result_ref));
+  assert.deepEqual(firstMetrics,{daily_return:0,cumulative_return:0,max_drawdown:0});
+  assert.deepEqual(await read(metricRoute(firstCard.result_ref)),firstMetrics);
+  assert.equal((await cards()).items[0].indexed_ref,firstCard.result_ref);
+
   assert.equal(monday.report.account_snapshot.cash,"5000.00");
   await evening(wed);
   const next=await (await post(path+"/refresh",{request_id:"to-tuesday"})).json();
   assert.deepEqual(next.target,{from_session:tue,through_session:tue,data_ref:market.manifest.data_ref},JSON.stringify(next));
   const tuesday=await finish(tue);
   assert.equal(tuesday.report.account_snapshot.cash,"3999.70");
+  const secondMetrics=await read(metricRoute(tuesday.track.result_ref));
+  assert.ok(secondMetrics.daily_return<0);
+  assert.equal(secondMetrics.cumulative_return,secondMetrics.daily_return);
+  assert.ok(Math.abs(secondMetrics.max_drawdown+secondMetrics.daily_return)<1e-10);
+  const another=await restFor("other-owner");
+  assert.deepEqual((await (await another("/api/workspace/tracks")).json()).items,[]);
+  assert.equal((await another(metricRoute(tuesday.track.result_ref))).status,404);
+
   const wait=await refresh("still-waiting");
   assert.equal(wait.outcome,"waiting_for_data");assert.equal(wait.reason.missing_input.session,wed);
   assert.ok(["open","close"].includes(wait.reason.missing_input.catalog_id));

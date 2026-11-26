@@ -86,6 +86,14 @@ test("cash settlement and consecutive strategy handover on the real research nod
   assert.deepEqual(equity.rows.at(-1).values,{session:days[21],strategy_return:-0.00006,benchmark_return:0.01});
   const holdings=await table(a.result_ref,"terminal_holdings",["asset","shares","sellable_shares"]);
   assert.deepEqual(holdings.rows[0].values,{asset:"000001.SZ",shares:100,sellable_shares:0});
+  const summary=await table(a.result_ref,"portfolio_summary",["metric_id","value","reason"]);
+  const annual=summary.rows.find(row=>row.values.metric_id==="net_cagr")?.values;
+  assert.deepEqual(annual,{metric_id:"net_cagr",value:null,reason:"annualization_unavailable"});
+  let checkExpired;
+  if(process.env.THESISTRACE_TEST_DESKTOP==="1"){
+    const {checkHistoricalStrategy}=await import("./workspace-desktop.mjs");
+    checkExpired=await checkHistoricalStrategy(t,rest,a,annual.value);
+  }
   const evidence=a.tables.find(t=>t.name==="execution_events").evidence_ref;
   const deadline=()=>env.DB.prepare("SELECT expires_at FROM report_evidence WHERE evidence_ref=?").bind(evidence).first("expires_at");
   const originalDeadline=await deadline();
@@ -102,6 +110,7 @@ test("cash settlement and consecutive strategy handover on the real research nod
   const expired=await call("read_evidence",{evidence_ref:evidence});
   assert.deepEqual([expired.availability,expired.rows,expired.next_cursor],["expired",[],null]);
   await purgeExpiredSamples(env);
+  if(checkExpired)await checkExpired();
   assert.equal(await env.REPORTS.head(tableKey),null);
   assert.deepEqual(await table(a.result_ref,"portfolio_return_curve",["session","strategy_return","benchmark_return"]),equity);
   const partial=structuredClone(args);
@@ -220,6 +229,9 @@ test("same-stage sales finance whole-lot purchases under either execution time",
   strategy.policy.asset="000002.SZ";strategy.policy.amount="2000.00";
   strategy.execution.cost_model_ref="zero_costs_v1";
   const source=await run(seed,false);
+  const seedMetrics=(await client.callTool({name:"read_result",arguments:{result_ref:source.result_ref,table:"portfolio_summary",
+    select:["metric_id","value"],where:{metric_id:"net_cagr"}}})).structuredContent;
+  assert.equal(typeof seedMetrics.rows[0]?.values.value,"number",JSON.stringify(seedMetrics));
   assert.equal(source.account_snapshot.cash,"0.00");
   const score=market.input.plan.task.signal;
   for(const [at,shares,cash] of [["next_open",100,"999.10"],["next_close",200,"198.74"]]){

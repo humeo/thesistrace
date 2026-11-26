@@ -71,7 +71,7 @@ function selectedMetric(metric) {
   return {sql:"(SELECT m.value FROM json_each(metrics) m WHERE "+tests.join(" AND ")+" LIMIT 1)",args};
 }
 
-export async function listExperiments(env,actor,input) {
+export async function listExperiments(env,actor,input,pageNumber) {
   requireScopes(actor,["research:read"]);
   validateInput("list_experiments",input);
   const filters={...input.filters};
@@ -82,10 +82,10 @@ export async function listExperiments(env,actor,input) {
   const select=[...(input.select??["kind","name","created_at","result_ref",...(metric?["metrics"]:[])])].sort();
   const order=input.order_by??{field:metric?"metric":"created_at",direction:"desc"};
   const limit=input.limit??20;
-  const {page,owner,version,after}=await listSnapshot(env,actor,"experiment",{filters,metric,select,order},input.cursor);
+  const {page,owner,version,after}=await listSnapshot(env,actor,pageNumber?"workspace-records":"experiment",{filters,metric,select,order},input.cursor);
   const direction=order.direction==="desc"?"DESC":"ASC";
   const sort=order.field==="metric"?"json_extract(observed,'$.value')":"creation_time";
-  const condition=after?"WHERE (sort_value "+(direction==="DESC"?"<":">")+" ? OR (sort_value=? AND experiment_id>?))":"";
+  const condition=after?.length?"WHERE (sort_value "+(direction==="DESC"?"<":">")+" ? OR (sort_value=? AND experiment_id>?))":"";
   const projection=select.map(key=>{
     if(key!=="metrics")return key;
     return metric?"json_array(json(observed)) AS metrics":
@@ -104,15 +104,18 @@ export async function listExperiments(env,actor,input) {
     WHERE ${inRevision} AND NOT EXISTS (SELECT 1 FROM recovery_compute_holds q WHERE q.resource_id=h.id)
       AND NOT EXISTS (SELECT 1 FROM recovery_deleted_resources d WHERE d.researcher_id=h.researcher_id AND d.kind='experiment' AND d.id=h.id)),
     observations AS (SELECT *,${observation.sql} AS observed FROM versions${limits.sql}),
-    ordered AS (SELECT *,${sort} AS sort_value FROM observations ${metric?"WHERE observed IS NOT NULL":""})
-    SELECT experiment_id,state,${projection.join(",")},sort_value FROM ordered ${condition}
-    ORDER BY sort_value ${direction},experiment_id ASC LIMIT ?`;
-  const {results}=await env.DB.prepare(sql).bind(owner,"experiment",Number(version),Number(version),...observation.args,...limits.args,
-    ...(after?[after[0],after[0],after[1]]:[]),limit+1).all();
-  const pairs=results.map(({sort_value,...item})=>{
+    ordered AS (SELECT *,${sort} AS sort_value FROM observations ${metric?"WHERE observed IS NOT NULL":""})`;
+  const args=[owner,"experiment",Number(version),Number(version),...observation.args,...limits.args];
+  const query=sql+` SELECT experiment_id,state,${projection.join(",")},sort_value FROM ordered ${condition}
+    ORDER BY sort_value ${direction},experiment_id ASC LIMIT ?`+(pageNumber?" OFFSET ?":"");
+  const list=env.DB.prepare(query).bind(...args,...(after?.length?[after[0],after[0],after[1]]:[]),
+    ...(pageNumber?[limit,(pageNumber-1)*limit]:[limit+1]));
+  const [rows,count]=pageNumber?await env.DB.batch([list,env.DB.prepare(sql+" SELECT count(*) AS total FROM ordered").bind(...args)]):[await list.all()];
+  const pairs=rows.results.map(({sort_value,...item})=>{
     for(const key of ["kind","data_ref","plan_ref","period"])if(item[key]===null)delete item[key];
     for(const key of ["derived_from","period","metrics"])if(typeof item[key]==="string")item[key]=JSON.parse(item[key]);
     return {key:[sort_value,item.experiment_id],item};
   });
+  if(pageNumber)return {items:pairs.map(row=>row.item),total:count.results[0].total,snapshot:input.cursor??await page.sign(version,[])};
   return page.render(pairs,limit,version,asPage);
 }

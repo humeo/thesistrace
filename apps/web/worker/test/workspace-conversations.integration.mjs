@@ -65,13 +65,14 @@ test("a researcher's projects, independent Pi transcripts and report references 
   await control("hold-failure");
   await send(rest,second + "/messages",makeInput("第一次回答会失败"));
   await until(second,h=>h.running);
-  await send(device,second + "/messages",makeInput("仍然排队的问题"));
+  assert.equal((await device(second + "/messages",{method:"POST",body:JSON.stringify(makeInput("已有任务，普通消息不可直接发送"))})).status,409);
+  await send(device,second + "/messages",{...makeInput("仍然排队的问题"),delivery:"followUp"});
   assert.equal((await send(device,second)).queued?.[0]?.text,"仍然排队的问题");
   await control("release");
   const failed = await until(second,h => !h.running);
   assert.equal(failed.messages.find(item=>item.text==="第一次回答会失败")?.failure,"model_error");
   assert.equal(failed.queued[0].text,"仍然排队的问题");
-  await send(rest,second + "/messages",makeInput("继续讨论"));
+  await send(rest,second + "/continue",{request_id:crypto.randomUUID()});
   await until(second,h=>!h.running && !h.queued.length);
   await control("slow-reply");
   await send(rest,first + "/messages",makeInput("中途重连"));
@@ -99,6 +100,50 @@ test("a researcher's projects, independent Pi transcripts and report references 
     const {checkWorkspaceDesktop} = await import("./workspace-desktop.mjs");
     await checkWorkspaceDesktop(t,rest,device,result_ref,newer);
   }
+  const freshId=crypto.randomUUID(),solo="/api/workspace/projects/standalone/conversations";
+  const fresh=await send(rest,solo,{request_id:freshId});
+  assert.equal((await send(rest,solo,{request_id:freshId})).id,fresh.id);
+  const freshPath=solo+"/"+fresh.id;
+  await send(rest,freshPath+"/messages",{...makeInput("一项可停止的研究"),delivery:"message"});
+  await until(freshPath,h=>h.running);
+  const follow=await send(rest,freshPath+"/messages",{...makeInput("下一轮的补充"),delivery:"followUp"});
+  await sendNoContent(freshPath+"/queue/steer",{id:follow.submission_id});
+  assert.equal((await send(rest,freshPath)).queued[0].mode,"steer");
+  const stopped=await send(rest,freshPath+"/stop",{});
+  assert.deepEqual(stopped.withdrawn,["下一轮的补充"]);
+  assert.deepEqual((await send(rest,freshPath)).queued,[]);
+  await send(rest,freshPath+"/title",{title:"更名后的独立会话"});
+  assert.equal((await send(rest,"/api/workspace/conversations")).items.find(row=>row.id===fresh.id).title,"更名后的独立会话");
+  assert.equal((await rest(freshPath,{method:"DELETE"})).status,204);
+  assert.equal((await device(freshPath)).status,404);
+  assert.equal((await rest(solo,{method:"POST",body:JSON.stringify({request_id:freshId})})).status,404);
+  const display=await send(rest,solo,{title:"结构化研究结果"});
+  const displayPath=solo+"/"+display.id;
+  const steps=[
+    {tool:"present_findings",args:{sources:["https://unread.example.test/unknown"]}},
+    {tool:"read_result",args:{result_ref,table:"factor_summary"}},
+    {tool:"present_findings",args:{
+      summary:{title:"五日动量",description:"已读取历史报告。"},
+      comparison:{caption:"预测周期比较",columns:["周期","结果"],rows:[["5 日","已评估"]]},
+      sources:[result_ref]}},{text:"已完成。"}];
+  const script=await runtime.fetch("https://fixture.invalid/fixture/responses",{method:"POST",
+    headers:{"x-fixture-object":account.researcher_id},body:JSON.stringify(steps)});
+  assert.equal(script.status,204);
+  await send(rest,displayPath+"/messages",makeInput("显示研究摘要、对比表和来源"));
+  const facts=await until(displayPath,h=>!h.running && h.messages.some(m=>m.kind==="findings"));
+  const cards=facts.messages.find(m=>m.kind==="findings").surface.elements;
+  assert.equal(cards.summary.type,"ResultSummary");
+  assert.deepEqual(cards.comparison.props.rows,[["5 日","已评估"]]);
+  assert.deepEqual(cards.sources.props.items,[{title:"研究报告",url:"/research?report="+result_ref}]);
+  assert.ok(facts.messages.some(m=>m.kind==="activity"&&m.name==="present_findings"&&m.status==="failed"));
+  if(process.env.THESISTRACE_TEST_DESKTOP==="1"){
+    const {checkFindingsDesktop}=await import("./workspace-desktop.mjs");
+    await checkFindingsDesktop(t,device,display.id,result_ref);
+  }
+  async function sendNoContent(path,body) {
+    const response=await rest(path,{method:"POST",body:JSON.stringify(body)});
+    assert.equal(response.status,204,await response.text());
+  }
   await send(rest,second + "/reports",{result_ref:newer});
   assert.deepEqual((await send(device,endpoint + "/" + a.id)).reports,[{experiment_id,result_ref:newer}]);
   assert.ok((await send(device,first)).messages.filter(m=>m.kind==="report").every(m=>m.result_ref===result_ref));
@@ -118,4 +163,10 @@ test("AuthKit receives the original workspace path for a returning device",async
   const response = await app.request("/auth/login?page=workspace&project=P1&chat=C2&attach=R1");
   assert.equal(response.status,302);
   assert.equal(requested,"/workspace?project=P1&chat=C2&attach=R1");
+  await app.request("/auth/login?page=workspace&project=P1&new=1");
+  assert.equal(requested,"/workspace?project=P1&new=1");
+  await app.request("/auth/login");
+  assert.equal(requested,"/workspace");
+  await app.request("/auth/login?report=R1");
+  assert.equal(requested,"/research?report=R1");
 });

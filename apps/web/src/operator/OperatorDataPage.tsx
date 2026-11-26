@@ -5,6 +5,7 @@ import { i18n, useTranslation } from "../i18n";
 import { formatNumber } from "../i18n/format";
 import { CalendarDateField } from "../components/layout/CalendarDateField";
 import { Page, PageContent, PageHeader } from "../components/layout/Page";
+import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "../components/ui/collapsible";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
 import { Alert, AlertDescription } from "../components/ui/alert";
@@ -147,9 +148,9 @@ export function OperatorDataPage() {
         <h2><time>{op.as_of}</time></h2><p><code>{op.idempotency_key}</code> · <span role="status">{op.status}</span></p>
         {op.data_ref && <p>{workspace("snapshot")} <code>{op.data_ref}</code></p>}
         {op.failure_code && <p role="alert">{op.failure_code}</p>}
-        {Object.values(op.stages).map(stage=><details key={stage.phase}><summary>{stage.phase} · {stage.status}</summary>
+        {Object.values(op.stages).map(stage=><Collapsible key={stage.phase}><CollapsibleTrigger render={<Button variant="ghost" size="sm" />}>{stage.phase} · {stage.status}</CollapsibleTrigger><CollapsibleContent>
           <p>{workspace("completeThrough")} {stage.observation_through_session}</p>
-          <dl>{Object.entries(stage.counts ?? {}).map(([name,count])=><div key={name}><dt>{name}</dt><dd>{formatNumber(count)}</dd></div>)}</dl></details>)}
+          <dl>{Object.entries(stage.counts ?? {}).map(([name,count])=><div key={name}><dt>{name}</dt><dd>{formatNumber(count)}</dd></div>)}</dl></CollapsibleContent></Collapsible>)}
         {["accepted","running"].includes(op.status) && <Button disabled={change.isPending} onClick={()=>action("cancel",op)}>{workspace("cancelUpdate")}</Button>}
         {["failed","cancelled"].includes(op.status) && <Button disabled={change.isPending} onClick={()=>action("retry",op)}>{workspace("retry")}</Button>}
       </article>)}

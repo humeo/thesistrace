@@ -1,4 +1,4 @@
-import {z} from "zod";
+import {z} from "zod/v3";
 import {ResearchError} from "./errors.mjs";
 
 const day=z.string().date();

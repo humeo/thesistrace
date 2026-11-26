@@ -11,7 +11,7 @@
 | WorkOS Staging AuthKit | 网页回调为 `https://thesistrace.com/auth/callback`，退出返回 `https://thesistrace.com`。资格环境单独登记自己的回调和返回地址。 |
 | WorkOS Connect | 手动注册两个公共 PKCE 客户端，分别授予 `research:read` 和 `research:read research:execute`。回调地址按客户端登记。Gateway 使用另一个机密客户端实时内省令牌。 |
 | Worker 变量 | 核对 `WORKOS_CLIENT_ID`、`WORKOS_SESSION_ISSUER`、`WORKOS_CONNECT_ISSUER`、`WORKOS_CONNECT_CLIENT_ID`、`THESISTRACE_PUBLIC_ORIGIN` 和 `THESISTRACE_CHAT_MODEL`。在选定的 WorkOS 数据运营组织授予运营人员 `data:manage`。 |
-| Worker secrets | 在选定环境写入 `WORKOS_API_KEY`、`WORKOS_CONNECT_CLIENT_SECRET`、`WORKOS_COOKIE_PASSWORD`、`THESISTRACE_AGENT_OPENAI_API_KEY` 和 `WORKOS_OPERATOR_ORGANIZATION_ID`。发布时从当前环境的私有 JSON 文件一并提供这五项，保留组织绑定。其中 cookie 密钥也用于签署列表游标，发布新版本时沿用。 |
+| Worker secrets | 在选定环境写入 `WORKOS_API_KEY`、`WORKOS_CONNECT_CLIENT_SECRET`、`WORKOS_COOKIE_PASSWORD`、`THESISTRACE_AGENT_OPENAI_API_KEY` 、`WORKOS_OPERATOR_ORGANIZATION_ID`、`RESEND_API_KEY` 和已验证的发件地址 `RESEND_FROM_EMAIL`。发布时从当前环境的私有 JSON 文件一并提供这些值，保留组织绑定。其中 cookie 密钥也用于签署列表游标，发布新版本时沿用。 |
 | Contabo | 使用仅限研究桶的 R2 Object Read & Write 凭据，R2 endpoint 取自建桶账号。TuShare 密钥只注入数据执行器。[R2 凭据](https://developers.cloudflare.com/r2/api/tokens/) |
 
 资格环境使用 `qualification.thesistrace.com`、名为 `thesistrace-qualification` 的独立 Worker 和 D1，以及私有桶 `thesistrace-qualification-research`、`thesistrace-qualification-recovery`。在 WorkOS 添加该域名的回调和退出地址。取得这些资源后，从已核对的资格 D1 UUID 生成专用配置，每次验收部署都显式选择它。为所选 D1 应用版本化迁移前，备份已有数据。历史研究的备份、按所有者映射、分阶段写入与校验使用 [历史研究迁移说明](retained-research.md)；先在副本演练。用于恢复的 R2 凭据由操作人员单独保管。

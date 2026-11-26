@@ -1,3 +1,4 @@
+import {presentFindings} from "./present-findings.mjs";
 import {requireOpen,chatWriteIdentity,finishChatWrite,previousEvent,saveOnce} from "./recovery-records.mjs";
 import {checkpointWhen} from "./pi-documents.mjs";
 import { defineDoc, defineDocFamily } from "@earendil-works/pi-durable";
@@ -82,7 +83,7 @@ export function chatResearch(workspace) {
       return {output:result.content,isError:result.isError===true,...(terminate && {control:{terminate:true}})};
     },
   }));
-  return {name:"thesistrace-research",tools:[...tools,askUserTool(workspace)]};
+  return {name:"thesistrace-research",tools:[...tools,askUserTool(workspace),presentFindings(workspace)]};
 }
 
 export async function receiveCompletion(workspace,event,context) {
@@ -96,6 +97,9 @@ export async function receiveCompletion(workspace,event,context) {
   const target=batch?"batch_id":"experiment_id";
   if (!origin || !event[target] || (origin.receipt && origin.receipt[target]!==event[target])) {
     throw new ResearchError("NOT_FOUND","The originating research request was not found");
+  }
+  if (!await workspace.conversations.includes(origin.project_id,origin.conversation_id)) {
+    return {event_id:event.event_id,disposition:"conversation_deleted"};
   }
   const conversation = await workspace.harness.conversation(origin.conversation_id,context);
   const kind=batch?null:await workspace.env.DB.prepare("SELECT kind FROM experiments WHERE experiment_id=? AND researcher_id=?")
@@ -112,8 +116,9 @@ export async function receiveCompletion(workspace,event,context) {
   await saveOnce(workspace.env.RECOVERY,acknowledged.key.replace("facts/events/","intents/events/"),
     {event,conversation:origin.conversation_id,project:origin.project_id});
   await workspace.arm();
-  const submission = await conversation.submit({requestId:event.event_id,type:"input",whenBusy:"followUp",
-    content:JSON.stringify({type:event.event_type,...record}),entry:{kind:"research.finished",data:{...record,session_id:origin.session_id}}},context);
+  const submissionId = await workspace.conversations.submitIfPresent(conversation,origin.project_id,{requestId:event.event_id,type:"input",whenBusy:"followUp",
+    content:JSON.stringify({type:event.event_type,...record}),entry:{kind:"research.finished",data:{...record,session_id:origin.session_id}}});
+  if (submissionId===null) return {event_id:event.event_id,disposition:"conversation_deleted"};
   await conversation.commit(async tx=>{
     const request=await tx.doc(originDoc,event.request_id,{});
     request.finished=true;
@@ -125,7 +130,7 @@ export async function receiveCompletion(workspace,event,context) {
     for(const member of (members??[record]))await workspace.conversations.recordExperiment(tx,origin.project_id,member);
   },context);
   workspace.state.waitUntil(conversation.waitForIdle(context));
-  const receipt={event_id:event.event_id,submission_id:submission.id};
+  const receipt={event_id:event.event_id,submission_id:submissionId};
   if(decision==="redeliver")await workspace.env.DB.prepare("UPDATE recovery_event_decisions SET action='delivered' WHERE event_id=? AND action='redeliver'").bind(event.event_id).run();
   return (await saveOnce(workspace.env.RECOVERY,acknowledged.key,{type:"event",owner:event.researcher_id,event,origin,record:{...record,session_id:origin.session_id},receipt})).receipt;
 }

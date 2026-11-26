@@ -253,6 +253,13 @@ def portfolio_report(
             "CSI 300 closing index return from the fixed benchmark baseline.",
         ),
     }
+    if "forward_plan_ref" not in config:
+        values["net_cagr"] = (
+            "1",
+            "ratio",
+            metrics["net_cagr"],
+            "Compound annual growth of net assets after costs, using 252 trading intervals per year.",
+        )
     tables = frozen.evidence_policy["tables"]
     closing_valuation = (
         {
@@ -295,6 +302,8 @@ def portfolio_report(
                     "unit": unit,
                     "reason": benchmark_reason
                     if key == "benchmark_return"
+                    else "annualization_unavailable"
+                    if key == "net_cagr" and value is None
                     else "no_rebalance"
                     if value is None
                     else None,

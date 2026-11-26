@@ -9,12 +9,13 @@ const compare=(a,b)=>a<b ? -1 : Number(a>b);
 const order=(a,b)=>compare(a.kind,b.kind) || compare(a.id,b.id);
 const definition=(kind,id,name,summary,coverage)=>({kind,id,name,summary,detail:{definition_ref:id,coverage}});
 
-export async function dataOverview(env,actor) {
+export async function dataOverview(env,actor,includeDirectory=false) {
   requireScopes(actor,["research:read"]);
   const latest=await env.DB.prepare("SELECT * FROM data_versions ORDER BY published_at DESC,data_ref DESC LIMIT 1").first();
-  if (!latest) return {data_ref:null,catalog_ref:null,data_source_ref:dataSource,coverage:null};
+  if (!latest) return {data_ref:null,catalog_ref:null,data_source_ref:dataSource,coverage:null,...(includeDirectory && {fields:{},family_coverage:{}})};
   const manifest=await readPublishedData(env,latest);
-  return {data_ref:latest.data_ref,catalog_ref:latest.catalog_ref,data_source_ref:dataSource,coverage:manifest.data_coverage};
+  return {data_ref:latest.data_ref,catalog_ref:latest.catalog_ref,data_source_ref:dataSource,coverage:manifest.data_coverage,
+    ...(includeDirectory && {fields:manifest.fields,family_coverage:manifest.field_coverage})};
 }
 
 export async function lookupCatalog(env,actor,raw) {

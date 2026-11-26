@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "zod/v3";
 import { i18n } from "../i18n";
 import { formatNumber } from "../i18n/format";
 

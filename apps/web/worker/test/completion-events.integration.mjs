@@ -58,7 +58,7 @@ test("a Pi research tool returns its receipt immediately and admits each termina
     assert.equal(await count(),total+1);
     assert.equal(await (await control("model-count")).json(),calls+1);
     const row=receipts(history).at(-1);
-    assert.ok(row.surface.a2ui_operations.length);
+    assert.equal(row.surface.elements[row.surface.root].type,"Experiment");
     return row.experiment_id;
   }
   const machineToken=crypto.randomUUID();
@@ -150,7 +150,7 @@ test("a Pi research tool returns its receipt immediately and admits each termina
   await api(browser,"/api/experiments/"+interrupted+"/cancel",{request_id:crypto.randomUUID()});
   await control("release");
   const paused=await after(h=>!h.running && h.queued.some(item=>item.experiment_id===interrupted));
-  assert.ok(paused.queued[0].surface.a2ui_operations.length);
+  assert.equal(paused.queued[0].surface.elements[paused.queued[0].surface.root].type,"Experiment");
   await scripts([{text:"已看到先前排队的取消通知。"}]);
   await send("继续讨论");
   await after(h=>!h.running && h.messages.filter(m=>m.experiment_id===interrupted).length===2);

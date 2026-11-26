@@ -4,12 +4,12 @@ import {requireOpen} from "./recovery-records.mjs";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
-import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { ConversationBusy, ConversationIdle, createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import {WorkOS} from "@workos-inc/node";
 import { Hono } from "hono";
-import { z } from "zod";
-import { Conversations } from "./conversations.mjs";
+import { z } from "zod/v3";
+import { Conversations, projectInstructions } from "./conversations.mjs";
 import { chatResearch, receiveCompletion } from "./chat-research.mjs";
 import { callChatTool } from "./research-mcp.mjs";
 import { ResearchError } from "./errors.mjs";
@@ -18,7 +18,11 @@ import {factorBacktestSource} from "./factor-backtest.mjs";
 import {answerQuestion} from "./user-questions.mjs";
 
 const title = z.object({title:z.string().trim().min(1).max(160)}).strict();
-const input = z.object({request_id:z.string().uuid(),text:z.string().trim().min(1).max(32000)}).strict();
+const input = z.object({request_id:z.string().uuid(),text:z.string().trim().min(1).max(32000),
+  delivery:z.enum(["message","followUp","steer"]).optional()}).strict();
+const requestId = z.object({request_id:z.string().uuid()}).strict();
+const instructions = z.object({instructions:z.string().trim().max(16000)}).strict();
+const queueItem = z.object({id:z.number().int().positive().safe()}).strict();
 const resultRef = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._~-]*$/);
 const attach = z.object({result_ref:resultRef}).strict();
 const card = attach.extend({experiment_id:resultRef,research_kind:z.enum(["factor_evaluation","strategy_backtest"])});
@@ -53,7 +57,7 @@ export function mountWorkspace(app) {
       receipt:row.response?JSON.parse(row.response).structuredContent:null});
   });
   app.all(prefix + "/*",async c => {
-    if (!/^\/api\/workspace\/projects(?:\/|$)/.test(c.req.path)) return c.body(null,404);
+    if (!/^\/api\/workspace\/(?:projects(?:\/|$)|conversations$)/.test(c.req.path)) return c.body(null,404);
     const actor = c.get("actor");
     const known = await c.env.DB.prepare("SELECT id FROM researchers WHERE workos_subject=?").bind(actor.subject).first("id");
     const researcher = known ?? (await bootstrap(c.env,actor.subject)).researcher_id;
@@ -62,6 +66,12 @@ export function mountWorkspace(app) {
     url.pathname = url.pathname.slice(prefix.length);
     if(!actor.sessionId)return c.body(null,401);
     const options = {method:c.req.method,headers:{"x-workspace-researcher":researcher,"x-workspace-session":actor.sessionId}};
+    if (url.pathname.endsWith("/live")) {
+      if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") return c.body(null,426);
+      if (c.req.header("Origin") !== c.env.THESISTRACE_PUBLIC_ORIGIN) return c.body(null,403);
+      options.headers.Upgrade = "websocket";
+      options.headers["x-workspace-expires"] = String(actor.expiresAt);
+    }
     if(c.req.method==="POST" && url.pathname.endsWith("/factor-backtests")){
       const {request_id,result_ref}=await body(c,prepare);
       const source=await factorBacktestSource(c.env,actor,result_ref);
@@ -83,9 +93,14 @@ const service = c => c.env.workspace.conversations;
 const thread = "/projects/:project/conversations/:id";
 api.post("/events",async c=>c.json(await receiveCompletion(c.env.workspace,await c.req.json(),context),202));
 api.get("/projects",async c => c.json({items:await service(c).list()}));
+api.get("/conversations",async c => c.json({items:await service(c).allConversations()}));
 api.post("/projects",async c => c.json(await service(c).createProject((await body(c,title)).title),201));
 api.get("/projects/:project",async c => c.json(await service(c).project(c.req.param("project"))));
-api.post("/projects/:project/conversations",async c => c.json(await service(c).createConversation(c.req.param("project"),(await body(c,title.partial())).title),201));
+api.post("/projects/:project/instructions",async c => c.json(await service(c).setInstructions(c.req.param("project"),(await body(c,instructions)).instructions)));
+api.post("/projects/:project/conversations",async c => {
+  const input=await body(c,title.partial().extend({request_id:z.string().uuid().optional()}));
+  return c.json(await service(c).createConversation(c.req.param("project"),input.title,undefined,input.request_id),201);
+});
 api.get(thread,async c => {
   const before = c.req.query("before");
   if (before !== undefined && (!/^[1-9][0-9]*$/.test(before) || !Number.isSafeInteger(Number(before)))) {
@@ -101,6 +116,40 @@ api.post(thread + "/messages",async c => {
   workspace.state.waitUntil(workspace.harness.waitForIdle(context));
   return c.json(receipt,202);
 });
+api.get(thread + "/live",async c => {
+  const workspace = c.env.workspace;
+  const expiresAt = Number(c.req.header("x-workspace-expires")) * 1000;
+  if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") return c.body(null,426);
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return c.body(null,401);
+  return workspace.watchConversation(c.req.param("project"),c.req.param("id"),expiresAt);
+});
+api.post(thread + "/title",async c => c.json(await service(c).rename(c.req.param("project"),c.req.param("id"),(await body(c,title)).title)));
+api.delete(thread,async c=>{
+  await service(c).remove(c.req.param("project"),c.req.param("id"));
+  return c.body(null,204);
+});
+api.post(thread + "/read",async c => {
+  const {id:entry}=await body(c,queueItem);
+  await service(c).markRead(c.req.param("project"),c.req.param("id"),entry);
+  return c.body(null,204);
+});
+api.post(thread + "/stop",async c => {
+  await c.env.workspace.arm();
+  return c.json(await service(c).stop(c.req.param("project"),c.req.param("id")));
+});
+api.post(thread + "/continue",async c => {
+  const {request_id} = await body(c,requestId);
+  await c.env.workspace.arm();
+  return c.json(await service(c).continue(c.req.param("project"),c.req.param("id"),request_id),202);
+});
+api.post(thread + "/queue/:action",async c => {
+  const action = c.req.param("action");
+  if (action !== "steer" && action !== "withdraw") return c.body(null,404);
+  const {id} = await body(c,queueItem);
+  const operation = action === "steer" ? "steerQueued" : "withdraw";
+  await service(c)[operation](c.req.param("project"),c.req.param("id"),id);
+  return c.body(null,204);
+});
 api.post(thread + "/reports",async c => c.json(await service(c).reference(c.req.param("project"),c.req.param("id"),await body(c,card)),201));
 api.post(thread+"/questions/:question/answer",async c=>{
   const input=await body(c,questionAnswer);
@@ -113,6 +162,10 @@ for(const route of ["/projects/:project/factor-backtests",thread+"/factor-backte
   });
 }
 api.onError((error,c) => {
+  if (error instanceof ConversationIdle || error instanceof ConversationBusy) {
+    error = new ResearchError("STATE_CONFLICT",error instanceof ConversationIdle ?
+      "The current task has already ended" : "Choose Follow Up or Steer while the conversation is running");
+  }
   if (error instanceof ResearchError) return c.json(error.body,error.status);
   return c.json({error:{code:"TEMPORARILY_UNAVAILABLE",message:"Conversation unavailable",retryable:true}},503);
 });
@@ -127,7 +180,8 @@ export class PersonalWorkspace {
       this.piStorage=storage;
       const {models,model} = this.agent(env);
       const registry = createRegistry();
-      registry.install(chatResearch(this));
+      const research = chatResearch(this);
+      registry.install({...research,sections:[projectInstructions]});
       const onWake=wake=>void this.schedule(wake).catch(()=>state.abort("Unable to persist Pi wake time"));
       this.harness = await Harness.open(storage,{models,registry,onWake},context);
       this.conversations = new Conversations(this.harness,model);
@@ -175,6 +229,48 @@ export class PersonalWorkspace {
     await this.arm();
     if(!await this.resumeIfOpen())return;
     await this.schedule(this.harness.wake());
+  }
+  async watchConversation(project,id,expiresAt) {
+    const chat = await this.conversations.find(project,id);
+    const watch = await chat.watch(context);
+    const [client,server] = Object.values(new WebSocketPair());
+    server.accept();
+    let previous;
+    const timer = setTimeout(()=>server.close(1008,"Session expired"),Math.max(0,expiresAt-Date.now()));
+    const cleanup = () => {
+      clearTimeout(timer);
+      void watch.stop();
+    };
+    server.addEventListener("close",cleanup);
+    server.addEventListener("error",cleanup);
+    const publish = async () => {
+      if (server.readyState !== WebSocket.OPEN) return;
+      if (Date.now() >= expiresAt) {
+        server.close(1008,"Session expired");
+        return;
+      }
+      // Project the watch through the same public view as the history endpoint.
+      // Pi's raw documents also contain private tool and provider state.
+      const next = JSON.stringify(await this.conversations.history(project,id));
+      if (next !== previous && server.readyState === WebSocket.OPEN) server.send(next);
+      previous = next;
+    };
+    try {
+      await publish();
+      watch.start(async change => {
+        if (change.kind === "value") await publish();
+      });
+    } catch (error) {
+      cleanup();
+      server.close(1011,"Conversation unavailable");
+      throw error;
+    }
+    void watch.closed.then(reason => {
+      if (reason.kind !== "stopped" && server.readyState === WebSocket.OPEN) {
+        server.close(1011,"Conversation unavailable");
+      }
+    });
+    return new Response(null,{status:101,webSocket:client});
   }
   async fetch(request) {
     await this.ready;

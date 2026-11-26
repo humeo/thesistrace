@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "zod/v3";
 import { coreFetch } from "../auth/coreFetch";
 const plan = z.enum(["free", "pro", "max"]);
 const count = z.number().int().nonnegative();

@@ -6,7 +6,7 @@ import { fontStylesheet, serveBrandAssets } from "./brand-assets";
 
 let styles: string;
 const catalog = JSON.parse(readFileSync(
-  new URL("./fixtures/data-field-catalog.json", import.meta.url), "utf8",
+  new URL("../src/data/language-catalog.json", import.meta.url), "utf8",
 )) as AlphaCatalog;
 let script: string;
 

@@ -12,6 +12,10 @@ import {prepareComputeMarket} from "./compute-market.mjs";
 
 test("a mounted data generation produces a published 5-session Rank IC without reading inputs from R2", async t => {
   const { env, rest, subject, clientFor } = await workspaceClient(t);
+  if(process.env.THESISTRACE_TEST_DESKTOP==="1"){
+    const {checkDataBeforePublication}=await import("./workspace-desktop.mjs");
+    await checkDataBeforePublication(t,rest);
+  }
   const {input,manifest,formulas,token,pollFrom,dataMount}=await prepareComputeMarket(t,env);
   const appRequest = (route,options) => app.fetch(new Request("https://product.example" + route,options),env);
   for (const [source, valid] of Object.entries(formulas)) {
@@ -122,6 +126,10 @@ test("a mounted data generation produces a published 5-session Rank IC without r
   assert.deepEqual(groups.columns.map(c=>c.name),["horizon_sessions","quantile","mean_return","valid_sessions"]);
   assert.deepEqual(groups.rows.map(r=>r.values.valid_sessions),[...Array(5).fill(5),...Array(5).fill(1),...Array(5).fill(0)]);
   assert.ok(groups.rows.slice(10).every(r=>r.values.mean_return===null));
+  if(process.env.THESISTRACE_TEST_DESKTOP==="1"){
+    const {checkHistoricalFactor}=await import("./workspace-desktop.mjs");
+    await checkHistoricalFactor(t,rest,evaluated.result_ref);
+  }
   const ranked=await call("list_experiments",{metric:{key:{id:"mean_daily_rank_ic",version:"1",horizon_sessions:5}}});
   assert.deepEqual(ranked.items.map(r=>r.experiment_id),[receipt.experiment_id,accepted.experiment_id].sort());
   for(const record of ranked.items)assert.equal(record.metrics[0].value,five.value);

@@ -1,7 +1,7 @@
 import { createContext, useContext } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Trans, useTranslation } from "react-i18next";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react";
 import "./researchResourceList.css";
 import { coreFetch } from "../auth/coreFetch";

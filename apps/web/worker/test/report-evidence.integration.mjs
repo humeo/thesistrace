@@ -61,10 +61,6 @@ test("factor samples expire at the completion deadline while the original report
   assert.deepEqual(first.rows[0].values,{asset:"A01",score:0});
   assert.ok(first.next_cursor);
   assert.equal((await scope.callTool({name:"read_evidence",arguments:args})).structuredContent.error.code,"FORBIDDEN");
-  if(process.env.THESISTRACE_TEST_DESKTOP==="1"){
-    const {checkEvidenceDesktop}=await import("./workspace-desktop.mjs");
-    await checkEvidenceDesktop(t,rest,"R1");
-  }
   await env.DB.prepare("UPDATE report_evidence SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE evidence_ref=?").bind(ref).run();
   const expired=(await reader.callTool({name:"read_evidence",arguments:{...args,cursor:first.next_cursor}})).structuredContent;
   assert.deepEqual([expired.availability,expired.rows,expired.next_cursor],["expired",[],null]);

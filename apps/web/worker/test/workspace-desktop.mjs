@@ -21,6 +21,18 @@ async function desktop(t) {
         ...(key && {headers:{"Idempotency-Key":key}})});
       await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
     });
+    await context.routeWebSocket(/\/api\/workspace\/projects\/[^/]+\/conversations\/[^/]+\/live$/,async client=>{
+      const upgrade=await rest(new URL(client.url()).pathname,{headers:{Upgrade:"websocket"}});
+      if (upgrade.status!==101 || !upgrade.webSocket) {
+        await client.close({code:1011,reason:"Upgrade failed"});
+        return;
+      }
+      const upstream=upgrade.webSocket;
+      upstream.addEventListener("message",event=>client.send(event.data));
+      upstream.addEventListener("close",()=>void client.close());
+      client.onClose(()=>{if(upstream.readyState===1)upstream.close(1000,"Browser closed");});
+      upstream.accept();
+    });
     return context.newPage();
   }
   return {origin,device};
@@ -55,13 +67,13 @@ export async function checkRankingDesktop(t,session){
   const page=await device(session);
   await page.goto(origin+"/research");
   await page.getByRole("combobox",{name:/Order records|记录排序/}).click();
-  await page.getByRole("option",{name:"Rank IC"}).click();
-  const winner=page.getByRole("row").filter({hasText:"factor-001"});
-  await expect(winner.getByRole("cell",{name:"0.08",exact:true})).toBeVisible();
+  await page.getByRole("option",{name:"Rank IC 从高到低"}).click();
+  const winner=page.getByRole("row").filter({has:page.locator('a[href="/research?report=R1"],a[href^="/research?report=R1&"]')});
+  await expect(winner.getByRole("cell",{name:/Rank IC\s+0\.080/})).toBeVisible();
   await expect(winner.getByText("2025-01-02 – 2025-06-30")).toBeVisible();
   await page.screenshot({path:".local/issue-06/ranking.png"});
   await winner.getByRole("link").click();
-  await expect(page.getByRole("cell",{name:"0.08",exact:true})).toBeVisible();
+  await expect(page.getByText("0.0800",{exact:true}).first()).toBeVisible();
   await page.goto(origin+"/research");
   const search=page.getByRole("textbox",{name:/Search names|搜索名称/});
   await search.fill("中期溢价");await search.press("Enter");
@@ -94,22 +106,69 @@ export async function checkRankingDesktop(t,session){
   await expect(winner.getByRole("cell",{name:"桌面归档",exact:true})).toBeVisible();
 }
 
-export async function checkEvidenceDesktop(t,session,ref){
+export async function checkHistoricalStrategy(t,session,manifest,annualReturn) {
   const {origin,device}=await desktop(t);
   const page=await device(session);
-  await page.goto(origin+"/research?report="+ref);
-  await page.getByRole("combobox",{name:"结果表"}).click();
-  await page.getByRole("option",{name:"factor_samples"}).click();
-  await page.getByRole("textbox",{name:/Security|证券/}).fill("A02");
-  const date=page.getByRole("textbox",{name:/Trading date|交易日/});
-  await date.fill("2025-02-31");
+  const url=origin+"/research?"+new URLSearchParams({report:manifest.result_ref});
+  await page.goto(url);
+  const annual=page.locator("dl div").filter({has:page.getByText("策略年化收益",{exact:true})});
+  await expect(annual.locator("dd")).toHaveText(annualReturn==null?"—":annualReturn.toLocaleString("zh-CN",{style:"percent",minimumFractionDigits:2,maximumFractionDigits:2}));
+  await expect(page.getByRole("img",{name:"策略与沪深 300 累计收益"})).toBeVisible();
+  await page.getByRole("tab",{name:"研究设置"}).click();
+  await expect(page.getByRole("heading",{name:"组合构建"})).toBeVisible();
+  await expect(page.getByText("cn_a_commission_3bp_v1",{exact:true})).toBeVisible();
+  await page.getByRole("tab",{name:"数据明细"}).click();
+  await page.getByRole("button",{name:"期末持仓"}).click();
+  await expect(page.getByRole("cell",{name:"000001.SZ",exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"结算账户"})).toBeVisible();
+  await page.getByRole("button",{name:"执行事件"}).click();
+  await expect(page.getByRole("cell",{name:"已成交",exact:true})).toBeVisible();
+  await expect(page.getByText(/发布后保留 7 天/)).toBeVisible();
+  const asset=page.getByRole("textbox",{name:/Security|证券/});
+  await asset.fill("000999.SZ");
   await page.getByRole("button",{name:/Apply filters|应用筛选/}).click();
-  await expect(date).toHaveAttribute("aria-invalid","true");
-  await date.fill("2025-09-01");
-  await page.getByRole("button",{name:/Apply filters|应用筛选/}).click();
-  await expect(page.getByRole("cell",{name:"A02",exact:true})).toBeVisible();
-  await expect(page.getByRole("cell",{name:"A01",exact:true})).toHaveCount(0);
-  await page.screenshot({path:".local/issue-07/score-table.png"});
+  await expect(page.getByText("当前条件下没有记录。")).toBeVisible();
+  return async()=>{
+    await page.reload();
+    await page.getByRole("tab",{name:"数据明细"}).click();
+    await page.getByRole("button",{name:"执行事件"}).click();
+    await expect(page.getByText(/执行事件已到期/)).toBeVisible();
+    await page.context().close();
+  };
+}
+
+export async function checkHistoricalFactor(t,session,resultRef) {
+  const {origin,device}=await desktop(t);
+  const page=await device(session);
+  await page.goto(origin+"/research?"+new URLSearchParams({report:resultRef}));
+  await expect(page.getByRole("img",{name:"每日 Rank IC"})).toBeVisible();
+  await expect(page.getByRole("img",{name:"区间五分组收益"})).toBeVisible();
+  await page.getByRole("button",{name:"20 日",exact:true}).click();
+  const paired=page.locator(".console-metrics div").filter({has:page.getByText("配对样本（股 · 日）",{exact:true})});
+  await expect(paired.locator("dd")).toHaveText("0");
+  await page.getByRole("tab",{name:"研究设置"}).click();
+  await expect(page.getByRole("heading",{name:"因子信号"})).toBeVisible();
+  await expect(page.getByText("1、5、20 个交易日",{exact:true})).toBeVisible();
+  await page.getByRole("tab",{name:"数据明细"}).click();
+  await page.getByRole("button",{name:"样本覆盖"}).click();
+  const five=page.getByRole("row").filter({has:page.getByRole("cell",{name:"5 日",exact:true})});
+  await expect(five.getByRole("cell").last()).toHaveText("30");
+  await page.getByRole("button",{name:"五分组收益"}).click();
+  await expect(page.getByRole("cell",{name:"Q5",exact:true})).toHaveCount(3);
+  await expect(page.getByRole("button",{name:/逐股样本|缺失原因/})).toHaveCount(0);
+  await page.context().close();
+}
+
+export async function checkDataBeforePublication(t,session){
+  const {origin,device}=await desktop(t);
+  const page=await device(session);
+  await page.goto(origin+"/data");
+  await expect(page.getByText("当前可用 0 / 226",{exact:true})).toBeVisible();
+  await page.getByRole("textbox",{name:"搜索字段"}).fill("复权开盘价");
+  await page.getByRole("link",{name:"复权开盘价",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"复权开盘价"})).toBeVisible();
+  await expect(page.locator("dl").getByText("尚无覆盖",{exact:true})).toHaveCount(3);
+  await page.context().close();
 }
 
 export async function checkPublishedDataDesktop(t,session,version,coverage) {
@@ -117,31 +176,55 @@ export async function checkPublishedDataDesktop(t,session,version,coverage) {
   const page=await device(session);
   await page.goto(origin+"/research");
   await page.getByRole("link",{name:/^(Data|数据)$/}).click();
-  await expect(page.getByText(version,{exact:true})).toBeVisible();
-  const search=page.getByRole("textbox",{name:/Search fields|搜索字段/});
-  await search.fill("close");
-  await search.press("Enter");
-  const close=page.getByRole("button").filter({has:page.locator("code").filter({hasText:/^close$/})});
-  await close.click();
-  await expect(page.getByText("after_close",{exact:true})).toBeVisible();
-  await expect(page.getByText("CNY/share",{exact:true})).toBeVisible();
-  await expect(page.getByText(coverage.available_from+" – "+coverage.available_to,{exact:true})).toBeVisible();
-  await expect(page.getByRole("definition").filter({hasText:coverage.published_through}).last()).toBeVisible();
+  await expect(page.getByText("最新可用交易日")).toBeVisible();
+  await expect(page.getByText(version,{exact:true})).toHaveCount(0);
+  const search=page.getByRole("textbox",{name:"搜索字段"});
+  await search.fill("收盘价");
+  await page.getByRole("button",{name:"刷新",exact:true}).click();
+  await expect(search).toHaveValue("收盘价");
+  await page.getByRole("link",{name:"复权收盘价",exact:true}).click();
+  const facts=page.locator("dl");
+  await expect(facts.getByText("close",{exact:true})).toBeVisible();
+  await expect(facts.getByText("收盘后",{exact:true})).toBeVisible();
+  await expect(facts.getByText("元/股",{exact:true})).toBeVisible();
+  await expect(facts.getByText(coverage.available_from+" — "+coverage.available_to,{exact:true})).toBeVisible();
+  await expect(facts.getByText(coverage.published_through,{exact:true})).toBeVisible();
+  await page.getByRole("link",{name:"字段目录",exact:true}).click();
+  await expect(search).toHaveValue("收盘价");
+  await page.getByRole("link",{name:"研究参考数据",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"研究参考数据"})).toBeVisible();
+  await expect(page.getByText("基准指数",{exact:true})).toBeVisible();
   if(process.env.THESISTRACE_DATA_EVIDENCE) await page.screenshot({path:process.env.THESISTRACE_DATA_EVIDENCE});
   await page.context().close();
 }
 
 export async function checkTrackingDesktop(t,session,id,through){
   const {origin,device}=await desktop(t),page=await device(session);
-  await page.goto(origin+"/daily-tracks");await page.getByRole("link",{name:new RegExp(id)}).click();
-  await expect(page.getByText(/No initial holdings|初始空仓/)).toBeVisible();
+  await page.goto(origin+"/daily-tracks");
+  const table=page.getByRole("table",{name:"追踪策略"});
+  const strategy=table.getByRole("link",{name:"000001.SZ 定额买入策略"});
+  await expect(strategy).toBeVisible();
+  await page.getByRole("textbox",{name:"搜索策略名称"}).fill("000001");
+  await page.getByRole("combobox",{name:"追踪排序"}).click();
+  await page.getByRole("option",{name:"累计收益最高"}).click();
+  await page.getByRole("button",{name:"刷新列表"}).click();
+  await expect(page.getByText("已刷新追踪列表")).toBeVisible();
+  await page.getByRole("button",{name:"指标说明"}).click();
+  await expect(page.getByRole("dialog").getByText(/相对前一交易日/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await strategy.click();
+  await expect(page.getByText(/初始空仓/)).toBeVisible();
   await expect(page.getByRole("status").filter({hasText:through})).toContainText("equity.adjustment_factor");
+  await page.getByRole("button",{name:"停止追踪"}).click();
+  await page.getByRole("dialog").getByRole("button",{name:"取消"}).click();
   for(let i=0;i<2;i++){
     await expect(page.getByRole("link",{name:through,exact:true})).toBeVisible();
     await page.reload();
   }
   await page.getByRole("link",{name:through,exact:true}).click();
-  await expect(page.getByRole("combobox")).toBeVisible();
+  await expect(page.getByRole("heading",{name:"追踪报告"})).toBeVisible();
+  await expect(page.getByText("本期累计收益",{exact:true})).toBeVisible();
+  await expect(page.getByText("截至 "+through+" 收盘",{exact:true})).toBeVisible();
   await page.screenshot({path:".local/issue-13/published-track.png"});
 }
 
@@ -184,8 +267,9 @@ export async function watchCompletionDesktop(t,session,project,chat,experiment,i
   await expect(page.getByText(new RegExp(input.plan.task.metrics[0]))).toBeVisible();
   return async ref=>{
     await expect(cards).toHaveCount(2,{timeout:10000});
-    const rows=page.getByRole("listitem").filter({has:page.getByRole("link",{name:new RegExp(experiment)})});
-    const original=rows.first().getByRole("link",{name:new RegExp(ref)});
+    const rows=page.locator(".console-result-card").filter({has:page.getByRole("link",{name:new RegExp(experiment)})});
+    const original=rows.first().getByRole("link",{name:/Open report|打开报告/});
+    await expect(original).toHaveAttribute("href","/research?report="+ref);
     await expect(original).toBeVisible();
     await expect(rows.first().getByText(input.run.data_ref,{exact:true})).toHaveCount(0);
     await expect(rows.last().getByText(input.run.data_ref,{exact:true})).toBeVisible();
@@ -194,8 +278,8 @@ export async function watchCompletionDesktop(t,session,project,chat,experiment,i
     await expect(original).toBeVisible();
     if (process.env.THESISTRACE_COMPLETION_EVIDENCE) await page.screenshot({path:process.env.THESISTRACE_COMPLETION_EVIDENCE});
     await original.click();
-    await expect(page.getByText(ref,{exact:true})).toBeVisible();
-    await expect(page.getByText("0.9973303670745273",{exact:true})).toBeVisible();
+    await expect(page.getByRole("tab",{name:"结果概览"})).toBeVisible();
+    await expect(page.getByText("0.9973",{exact:true}).first()).toBeVisible();
   };
 }
 
@@ -204,38 +288,64 @@ export async function checkWorkspaceDesktop(t, firstDevice, secondDevice, result
   const first = await device(firstDevice);
   await first.goto(origin + "/research?report=" + encodeURIComponent(resultRef));
   await first.getByRole("link",{name:/Discuss in workspace|在工作区讨论/}).click();
-  await first.getByRole("textbox",{name:/Project name|项目名称/}).fill("桌面验收项目");
-  await first.getByRole("button",{name:/Create project|创建项目/}).click();
-  await first.getByRole("button",{name:/New conversation|新建对话/}).click();
-  await first.getByRole("textbox",{name:/Ask a research question|输入研究问题/}).fill("请解释这份动量报告");
-  await first.getByRole("button",{name:/^Send$|^发送$/}).click();
-  const reply = first.getByLabel(/Research Agent|研究助手/);
+  await expect(first.getByRole("heading",{name:"今天想研究什么？"})).toBeVisible();
+  await expect(first.getByText("引用报告 · "+resultRef)).toBeVisible();
+  const list=async()=> (await (await firstDevice("/api/workspace/conversations")).json()).items;
+  const before=(await list()).length;
+  await first.getByRole("textbox",{name:"消息",exact:true}).fill("请解释这份动量报告");
+  assert.equal((await list()).length,before);
+  await first.getByRole("button",{name:"发送",exact:true}).click();
+  const reply=first.locator(".console-markdown").last();
   await expect(reply).toBeVisible();
-  const savedReply = await reply.innerText();
+  const savedReply=await reply.innerText();
   assert.ok(savedReply.trim());
-  await first.getByRole("button",{name:/Add report to this conversation|引用到当前对话/}).click();
-  const reportCard = {name:/Open report|打开报告/};
-  await expect(first.getByRole("link",reportCard)).toBeVisible();
-  const location = new URL(first.url());
+  const reportCard={name:/查看报告 ·/};
+  await expect(first.getByRole("link",reportCard)).toHaveCount(1);
+  const location=new URL(first.url());
   assert.ok(location.searchParams.get("chat"));
-  location.searchParams.delete("attach");
+  assert.equal(location.searchParams.get("project"),null);
+  assert.equal((await list()).length,before+1);
   await first.context().close();
-  const second = await device(secondDevice);
+  const second=await device(secondDevice);
   await second.goto(location.href);
-  await expect(second.getByRole("heading",{name:"桌面验收项目"})).toBeVisible();
-  await expect(second.getByRole("paragraph").filter({hasText:"请解释这份动量报告"})).toBeVisible();
-  await expect(second.getByLabel(/Research Agent|研究助手/)).toHaveText(savedReply);
+  await expect(second.getByText("请解释这份动量报告",{exact:true}).last()).toBeVisible();
+  await expect(second.locator(".console-markdown").last()).toHaveText(savedReply);
   if (process.env.THESISTRACE_DESKTOP_EVIDENCE) await second.screenshot({path:process.env.THESISTRACE_DESKTOP_EVIDENCE});
-  await second.getByRole("combobox",{name:/Choose a published report|选择已发布的报告/}).click();
-  await expect(second.getByRole("option",{name:"20 日动量 · " + resultRef})).toBeVisible();
-  await second.getByRole("option",{name:"20 日动量 · " + newerRef}).click();
-  await second.getByRole("button",{name:/Add report to this conversation|引用到当前对话/}).click();
+  await second.getByRole("button",{name:"引用研究报告",exact:true}).click();
+  await second.getByRole("button",{name:"20 日动量 · "+newerRef,exact:true}).click();
   await expect(second.getByRole("link",reportCard)).toHaveCount(2);
   await expect(second.getByRole("link",reportCard).last()).toHaveAttribute("href","/research?report=" + newerRef);
   await second.getByRole("link",reportCard).first().click();
   await expect(second.getByRole("heading",{name:"研究报告"})).toBeVisible();
+  await expect(second.getByRole("tab",{name:"结果概览"})).toHaveAttribute("aria-selected","true");
+  await expect(second.getByText("0.9973",{exact:true}).first()).toBeVisible();
+  await expect(second.getByRole("img",{name:"每日 Rank IC"})).toBeVisible();
+  await second.getByRole("tab",{name:"研究设置"}).click();
   await expect(second.getByText(resultRef,{exact:true})).toBeVisible();
-  await expect(second.getByText("0.9973303670745273",{exact:true})).toBeVisible();
+  await second.getByRole("link",{name:"会话历史",exact:true}).click();
+  await expect(second.getByRole("table",{name:"会话历史"}).getByRole("columnheader",{name:"最近活动"})).toBeVisible();
+  const account=second.getByRole("button",{name:"个人账户",exact:true});
+  await account.click();
+  await second.getByRole("button",{name:"账户资料",exact:true}).click();
+  const profile=second.getByRole("dialog",{name:"账户资料"});
+  await expect(profile.getByText("user_researcher@example.test",{exact:true})).toBeVisible();
+  await profile.getByRole("button",{name:"完成"}).click();
+  await account.click();
+  await second.getByRole("button",{name:"订阅与价格",exact:true}).click();
+  const plans=second.getByRole("dialog",{name:"订阅与价格"});
+  await expect(plans.getByText("US$20 / 月",{exact:true})).toBeVisible();
+  await plans.getByRole("button",{name:"完成"}).click();
+}
+
+export async function checkFindingsDesktop(t,session,id,ref){
+  const {origin,device}=await desktop(t),page=await device(session);
+  await page.goto(origin+"/workspace?"+new URLSearchParams({chat:id}));
+  await expect(page.getByRole("heading",{name:"五日动量",exact:true})).toBeVisible();
+  await expect(page.getByRole("table",{name:"预测周期比较"}).getByRole("cell",{name:"5 日",exact:true})).toBeVisible();
+  await expect(page.getByRole("link",{name:"研究报告",exact:true})).toHaveAttribute("href","/research?report="+ref);
+  await page.reload();
+  await expect(page.getByRole("heading",{name:"来源",exact:true})).toBeVisible();
+  await page.context().close();
 }
 
 export async function checkOperatorDataDesktop(t,operator) {

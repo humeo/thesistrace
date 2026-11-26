@@ -112,4 +112,4 @@ export function researchIssueField(field: string, locale: InterfaceLocale = inte
   return Object.hasOwn(researchEn.issueFields, field)
     ? t(`issueFields.${field as keyof typeof researchEn.issueFields}`) : field;
 }
-import { z } from "zod";
+import { z } from "zod/v3";

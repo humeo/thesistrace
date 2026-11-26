@@ -166,4 +166,4 @@ export function createDiagnosticsScheduler(
 
   return { diagnose, dispose };
 }
-import { z } from "zod";
+import { z } from "zod/v3";

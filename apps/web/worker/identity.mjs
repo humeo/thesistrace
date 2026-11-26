@@ -37,15 +37,19 @@ export function applyAuthHeaders(context, headers) {
 
 export function mountLogin(app, service) {
   app.get("/auth/login", async c => {
-    const workspace = c.req.query("page") === "workspace";
+    const page = c.req.query("page");
+    const workspace = page === "workspace";
     const tracking=c.req.query("page")==="daily-tracks";
     const params = new URLSearchParams();
     for (const key of (tracking?["track"]:workspace ? ["project","chat","attach"] : ["report","experiment","batch"])) {
       const value = c.req.query(key);
       if (value && /^[a-zA-Z0-9][a-zA-Z0-9._~-]{0,127}$/.test(value)) params.set(key,value);
     }
-    const returnPathname = c.req.query("page")==="operator-data" ? "/operator/data" :
-      c.req.query("page")==="data" ? "/data" : (tracking?"/daily-tracks":workspace ? "/workspace" : "/research") + (params.size ? "?" + params : "");
+    if (workspace && params.has("project") && c.req.query("new") === "1") params.set("new","1");
+    if (workspace && c.req.query("view") === "history") params.set("view","history");
+    const returnPathname = page === "operator-data" ? "/operator/data" :
+      page === "data" ? "/data" : (tracking ? "/daily-tracks" : workspace || (!page && !params.size) ? "/workspace" : "/research") +
+      (params.size ? "?" + params : "");
     const result = await service(c.env).createSignIn(undefined, { returnPathname });
     applyAuthHeaders(c, result.headers);
     return c.redirect(result.url);
