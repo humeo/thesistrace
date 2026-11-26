@@ -11,6 +11,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group';
 import { Metric, MetricGroup } from '../components/product/MetricGroup';
 import { changeInterfaceLanguage, interfaceLocale, publicLanguageCode, synchronizeEntryLanguage, useTranslation, type InterfaceLocale } from '../i18n';
+import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
+import { CopyButton } from '../mcp/CopyButton';
 import { DeferredPreview } from './DeferredPreview';
 import { factorExamples, trackingExample } from './examples';
 import './landing.css';
@@ -25,9 +27,8 @@ export default function Landing() {
   const { t: translate } = useTranslation('landing');
   const language = interfaceLocale();
   const t = translate('page', { returnObjects: true });
-  const loginHref = `/login?lang=${publicLanguageCode(language)}`;
-  const destination = (path: string) => `${loginHref}&returnTo=${encodeURIComponent(path)}`;
-  const mcpHref = destination('/connections/mcp');
+  const loginHref = "/auth/login";
+  const mcpUrl = new URL("/mcp", window.location.origin).href;
   const [appearance, setAppearance] = useState<'light' | 'dark'>('light');
   const [paused, setPaused] = useState(false);
   const [workspaceTab, setWorkspaceTab] = useState('chat');
@@ -60,8 +61,8 @@ export default function Landing() {
   const textLink = (href: string, label: string) => <a className="qh-text-link" href={href}>{label}<ArrowRightIcon size={18} aria-hidden="true" /></a>;
   const navLinks = <><a href="#preview">{t.product}</a><a href="#mcp">{t.mcp}</a><a href={discordHref} target="_blank" rel="noopener noreferrer">{t.community}<ArrowUpRightIcon size={14} aria-hidden="true" /></a></>;
   const comparison = <img className="qh-comparison" src={`/brand/rank-ic-${language === 'en' ? 'en' : 'zh'}.svg`} width={360} height={224} alt={t.comparisonDescription} />;
-  const sidebarLinks = ['#preview', '#evidence', destination('/research'), destination('/research-runs')];
-  const capabilityLinks = ['#preview', destination('/research'), '#tracking', '#mcp'];
+  const sidebarLinks = ['#preview', '#evidence', '/research', '/research'];
+  const capabilityLinks = ['#preview', '/research', '#tracking', '#mcp'];
   return <div className="landing-page" data-appearance={appearance} data-motion={paused ? 'paused' : 'running'}>
     <a className="qh-skip" href="#main">{t.skip}</a>
     <header className="qh-header">
@@ -124,14 +125,18 @@ export default function Landing() {
             <TabsContent value="evidence"><div className="qh-evidence-summary"><span className="qh-field-label">{t.selectedFactor}</span><h3>{t[factor.key]}</h3><code>{factor.expression}</code><ToggleGroup value={[horizon]} onValueChange={values => { if (values[0]) setHorizon(values[0]); }} variant="outline" aria-label={t.horizonLabel}>{['1', '5'].map((value, index) => <ToggleGroupItem key={value} value={value}>{t.horizons[index]}</ToggleGroupItem>)}</ToggleGroup><p className="qh-ic">Rank IC <strong>{horizon === '1' ? factor.oneDay : factor.fiveDay}</strong></p><p className="qh-small-note">{t.comparisonNote}</p></div><div className="qh-evidence-visual"><h3>{t.comparisonTitle}</h3>{comparison}{factorIndex === 0 ? <Table><TableHeader><TableRow><TableHead>{t.period}</TableHead><TableHead>{t.coverage}</TableHead></TableRow></TableHeader><TableBody><TableRow><TableCell>{t.august}</TableCell><TableCell>{horizon === '1' ? '19' : '15'} / 21 {t.days}</TableCell></TableRow></TableBody></Table> : <p className="qh-small-note">{t.contextUnavailable}</p>}</div></TabsContent>
             {(['inputs', 'configuration'] as const).map(key => <TabsContent key={key} value={key}><div className="qh-facts-heading"><h3>{t[factor.key]}</h3><code>{factor.expression}</code></div><dl className="qh-facts">{(key === 'inputs' ? t.inputLabels : t.configLabels).map((label, index) => <div key={label}><dt>{label}</dt><dd>{key === 'inputs' ? factorIndex === 1 && index < 2 ? t.contextUnavailable : t.inputValues[index] : index === 1 ? `${factorIndex === 0 ? '5' : '20'} ${t.days}` : t.configValues[index]}</dd></div>)}</dl></TabsContent>)}
           </Tabs>
-          <div className="qh-evidence-bottom"><span>{t.evidenceFooter}</span>{textLink(destination('/research-runs'), t.openRuns)}</div>
+          <div className="qh-evidence-bottom"><span>{t.evidenceFooter}</span>{textLink('/research', t.openRuns)}</div>
         </div>
       </section>
       <section id="tracking" className="qh-tracking-band" aria-labelledby="tracking-title"><div className="qh-tracking qh-container">
-        <div className="qh-section-copy"><h2 id="tracking-title">{t.trackingHeadline.map(line => <span key={line}>{line}</span>)}</h2><p>{t.dailyBody}</p><div className="qh-tracking-note"><span>{t.dailyTracking}</span><p>{t.trackingDetail}</p></div>{textLink(destination('/daily-tracks'), t.openTracking)}</div>
+        <div className="qh-section-copy"><h2 id="tracking-title">{t.trackingHeadline.map(line => <span key={line}>{line}</span>)}</h2><p>{t.dailyBody}</p><div className="qh-tracking-note"><span>{t.dailyTracking}</span><p>{t.trackingDetail}</p></div>{textLink('/daily-tracks', t.openTracking)}</div>
         <div className="qh-tracking-panel"><div className="qh-track-heading"><div><h3>{t.exampleStrategy}</h3><p>{t.dailyPeriod}</p></div><Badge variant="outline">{t.simulated}</Badge></div><MetricGroup variant="observation" label={t.dailyTracking} className="grid-cols-3">{['-1.23%', '8.30%', '13'].map((value, index) => <Metric key={value} variant="observation" label={t.metrics[index === 2 ? 3 : index]} value={value} />)}</MetricGroup><div className="qh-chart"><h3>{t.performance}</h3><DeferredPreview height={216}><TrackingReturnChart observation={trackingExample} originSession="2026-08-31" appearance={appearance} /></DeferredPreview></div><div className="qh-net-value"><span>{t.metrics[2]}</span><strong>¥1,424,714.10</strong></div><p className="qh-small-note">{t.dailyNote}</p></div>
       </div></section>
-      <section id="mcp" className="qh-collaboration qh-container" aria-labelledby="mcp-title"><div className="qh-section-copy"><h2 id="mcp-title">{t.mcpTitle}</h2><p>{t.mcpBody}</p></div><div className="qh-collaboration-layout"><div className="qh-collaboration-art"><img src="/brand/editorial-cover.webp" width={1672} height={941} alt={t.coverAlt} loading="lazy" /></div><div className="qh-entry-options">{t.entryTitles.map((title, index) => <div className="qh-entry-option" key={title}><span className="qh-field-label">{t.entryLabels[index]}</span><h3>{title}</h3><p>{t.entryBodies[index]}</p>{textLink(index === 0 ? destination('/chat') : mcpHref, index === 0 ? t.openChat : t.connect)}</div>)}</div></div></section>
+      <section id="mcp" className="qh-collaboration qh-container" aria-labelledby="mcp-title"><div className="qh-section-copy"><h2 id="mcp-title">{t.mcpTitle}</h2><p>{t.mcpBody}</p></div><div className="qh-collaboration-layout"><div className="qh-collaboration-art"><img src="/brand/editorial-cover.webp" width={1672} height={941} alt={t.coverAlt} loading="lazy" /></div><div className="qh-entry-options">{t.entryTitles.map((title, index) => <div className="qh-entry-option" key={title}><span className="qh-field-label">{t.entryLabels[index]}</span><h3>{title}</h3><p>{t.entryBodies[index]}</p>{index === 0 ? textLink('/workspace', t.openChat) :
+          <Popover><PopoverTrigger render={<Button variant="link" className="qh-text-link" />}>{t.connect}<ArrowRightIcon size={18} aria-hidden="true" /></PopoverTrigger>
+            <PopoverContent><span>{language === 'zh-CN' ? 'MCP 服务器地址' : 'MCP server URL'}</span>
+              <code>{mcpUrl}</code><CopyButton text={mcpUrl} label={language === 'zh-CN' ? '复制地址' : 'Copy URL'} />
+            </PopoverContent></Popover>}</div>)}</div></div></section>
       <section className="qh-closing" aria-labelledby="closing-title"><img src="/brand/editorial-cover.webp" width={1672} height={941} alt="" loading="lazy" /><div className="qh-container"><h2 id="closing-title">{t.closing}</h2><p>{t.mcpBody}</p>{startLink()}</div></section>
     </main>
     <footer className="qh-footer qh-container"><div><a className="qh-brand" href="#top" aria-label={t.home}><Brand tone="jade" size={30} inverse={dark} /></a><p>{t.footerTagline}</p><a href="mailto:support@qagentis.com">support@qagentis.com</a></div><div className="flex flex-col gap-4"><nav aria-label={t.footerNavigation}>{navLinks}</nav><PolicyLinks /></div></footer>

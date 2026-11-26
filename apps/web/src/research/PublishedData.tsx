@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowClockwise, ArrowLeft, CaretRight, MagnifyingGlass, Stack } from "@phosphor-icons/react";
 import { Link, useSearchParams } from "react-router";
-import { Button } from "../components/ui/button";
+import { Button, buttonVariants } from "../components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../components/ui/input-group";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { catalogLabel, fieldDisplay } from "../i18n/catalog";
@@ -37,7 +37,7 @@ export function PublishedData() {
   const [refreshed,setRefreshed] = useState(false);
   const [first,setFirst] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
-  const directory = useQuery({queryKey:["published-field-directory"],queryFn:({signal})=>request<Directory>("/api/data?view=directory",signal)});
+  const directory = useQuery({queryKey:["data-overview","directory"],queryFn:({signal})=>request<Directory>("/api/data?view=directory",signal)});
   const data = directory.data;
   const family = params.get("family") ?? "all";
   const mode = params.get("available") ?? (data?.data_ref ? "available" : "all");
@@ -66,8 +66,8 @@ export function PublishedData() {
     setFirst(0);
   },[family,mode,search]);
   const showReference = params.get("view")==="reference";
-  const clear = <Button variant="ghost" size="sm" render={<Link to={to(showReference?"view":"field","")}/>}>
-    <ArrowLeft/>{showReference?"数据":"字段目录"}</Button>;
+  const clear = <Link to={to(showReference?"view":"field","")} className={buttonVariants({variant: "ghost", size: "sm"})}>
+    <ArrowLeft/>{showReference?"数据":"字段目录"}</Link>;
   if (!data && directory.isPending) return <p role="status">正在读取数据目录…</p>;
   if (!data) return <section><p role="alert">数据目录读取失败</p><Button onClick={()=>void directory.refetch()}>重试</Button></section>;
   if (showReference) return <section className="console-directory">{clear}<h1>研究参考数据</h1>
@@ -97,7 +97,7 @@ export function PublishedData() {
     <div><small>最新可用交易日</small><div className="console-data-date">{data.coverage?.published_through??"尚无覆盖"}</div></div>
     {refreshed && <small role="status">已刷新</small>}
     {directory.isError && <p role="alert">刷新失败，当前显示上次读取的数据。</p>}
-    <header><h2>可用数据集</h2><Button variant="outline" size="sm" render={<Link to={to("view","reference")}/>}><Stack/>研究参考数据</Button></header>
+    <header><h2>可用数据集</h2><Link to={to("view","reference")} className={buttonVariants({variant: "outline", size: "sm"})}><Stack/>研究参考数据</Link></header>
     <div className="console-data-families">{Object.entries(names).map(([key,label])=>{
       const members=definitions.filter(f=>f.family_id===key);
       return <Button key={key} variant="outline" aria-pressed={family===key} onClick={()=>setParams(location("family",family===key?"":key))}>
@@ -118,7 +118,7 @@ export function PublishedData() {
           <TableCell><Link to={to("field",field.identifier)}>{field.name}</Link></TableCell><TableCell><code>{field.identifier}</code></TableCell>
           <TableCell>{names[field.family_id]}</TableCell><TableCell>{catalogLabel("units",field.unit,"zh-CN")}</TableCell>
           <TableCell>{available(field.identifier)?"可用":"尚无覆盖"}</TableCell><TableCell>{coverage(field.identifier)?.published_through??"—"}</TableCell>
-          <TableCell><Button size="icon-sm" variant="ghost" aria-label={"查看"+field.name} render={<Link to={to("field",field.identifier)}/>}><CaretRight/></Button></TableCell>
+          <TableCell><Link to={to("field",field.identifier)} aria-label={"查看"+field.name} className={buttonVariants({variant: "ghost", size: "icon-sm"})}><CaretRight/></Link></TableCell>
         </TableRow>)}</TableBody></Table>
     </div>
     {rows.length?<small>第 {first+1}–{Math.min(first+10,rows.length)} 条　共 {rows.length} 条</small>:<p>没有符合条件的字段</p>}

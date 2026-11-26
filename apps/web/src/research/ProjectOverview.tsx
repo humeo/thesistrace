@@ -2,7 +2,7 @@ import { FileText, Folder, NotePencil } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
-import { Button } from "../components/ui/button";
+import { Button, buttonVariants } from "../components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
 import { ConversationList } from "./ConversationList";
 import { Textarea } from "../components/ui/textarea";
@@ -34,7 +34,7 @@ export function ProjectOverview({ id, attach }: { id:string; attach:string }) {
   return <section className="console-project">
     <div className="console-project-heading"><h1><Folder />{project.title}</h1>
       <Button variant="ghost" size="sm" onClick={()=>setEdit(true)}><FileText />项目指令</Button></div>
-    <div className="console-project-heading"><h2>项目会话</h2><Button render={<Link to={newChat} />}><NotePencil />新建会话</Button></div>
+    <div className="console-project-heading"><h2>项目会话</h2><Link to={newChat} className={buttonVariants({})}><NotePencil />新建会话</Link></div>
     {project.conversations.length ? <ConversationList label="项目会话" attach={attach} items={project.conversations.map(chat=>({...chat,project:id})).sort((a,b)=>b.updated_at-a.updated_at)}/> : <p className="text-muted-foreground">这个项目还没有会话。</p>}
     {!!project.reports.length && <section className="grid gap-3"><h2>项目研究报告</h2>
       {project.reports.map(r=><Link key={r.experiment_id} to={"/research?" + new URLSearchParams(r.result_ref ? {report:r.result_ref} : {experiment:r.experiment_id})}>{r.experiment_id}</Link>)}

@@ -47,12 +47,11 @@ export async function checkBatchDesktop(t,session,project,chat,summary){
   const succeeded=summary.items.find(item=>item.state==="succeeded");
   const link=page.getByRole("link",{name:succeeded.item_key,exact:true}).last();
   await expect(link).toHaveAttribute("href","/research?report="+succeeded.result_ref);
-  await expect(page.getByText("The data snapshot could not be verified",{exact:false}).first()).toBeVisible();
-  await expect(page.getByText("The available history is too short",{exact:false}).first()).toBeVisible();
+  await expect(page.getByText("数据快照校验失败",{exact:false}).first()).toBeVisible();
+  await expect(page.getByText("计算所需的历史数据不足",{exact:false}).first()).toBeVisible();
   const old=page.getByRole("link",{name:new RegExp(summary.batch_id)}).first();
   await expect(old).toHaveAttribute("href","/research?batch="+summary.batch_id);
   await old.click();
-  await page.evaluate(()=>localStorage.setItem("quantgrove.interface-language","zh-CN"));
   await page.reload();
   await page.getByRole("button",{name:"批次成员"}).click();
   await expect(page.getByText("数据快照校验失败",{exact:false}).first()).toBeVisible();
@@ -69,7 +68,7 @@ export async function checkRankingDesktop(t,session){
   await page.getByRole("combobox",{name:/Order records|记录排序/}).click();
   await page.getByRole("option",{name:"Rank IC 从高到低"}).click();
   const winner=page.getByRole("row").filter({has:page.locator('a[href="/research?report=R1"],a[href^="/research?report=R1&"]')});
-  await expect(winner.getByRole("cell",{name:/Rank IC\s+0\.080/})).toBeVisible();
+  await expect(winner.getByRole("cell",{name:/Rank IC\s+\+0\.080/})).toBeVisible();
   await expect(winner.getByText("2025-01-02 – 2025-06-30")).toBeVisible();
   await page.screenshot({path:".local/issue-06/ranking.png"});
   await winner.getByRole("link").click();

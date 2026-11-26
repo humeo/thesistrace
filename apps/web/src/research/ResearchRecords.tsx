@@ -1,12 +1,14 @@
-import {useRef,useState} from "react";
+import {Fragment,useEffect,useRef,useState} from "react";
 import {useInfiniteQuery,useMutation,useQuery,useQueryClient} from "@tanstack/react-query";
 import {Link,useSearchParams} from "react-router";
 import {Button} from "../components/ui/button";
-import {DotsThree} from "@phosphor-icons/react";
+import {CaretDown,DotsThree,Folder as FolderIcon,FolderPlus,MagnifyingGlass,SortDescending} from "@phosphor-icons/react";
 import {DropdownMenu,DropdownMenuContent,DropdownMenuGroup,DropdownMenuItem,DropdownMenuSub,DropdownMenuSubContent,
   DropdownMenuSubTrigger,DropdownMenuTrigger} from "../components/ui/dropdown-menu";
 import {Dialog,DialogContent,DialogTitle} from "../components/ui/dialog";
 import {Input} from "../components/ui/input";
+import {InputGroup,InputGroupAddon,InputGroupInput} from "../components/ui/input-group";
+import {Pagination,PaginationContent,PaginationItem,PaginationEllipsis} from "../components/ui/pagination";
 import {Textarea} from "../components/ui/textarea";
 import {ConsoleSelect as Choice} from "./ConsoleSelect";
 import {Table,TableBody,TableCell,TableHead,TableHeader,TableRow} from "../components/ui/table";
@@ -71,6 +73,8 @@ export default function ResearchRecords() {
   const page=Math.max(1,Math.min(9999999,Number(params.get("page"))||1));
   const size=[10,25,50].includes(Number(params.get("size")))?Number(params.get("size")):10;
   const [draft,setDraft]=useState(search);
+  const searchTimer=useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(()=>{ setDraft(search); return ()=>clearTimeout(searchTimer.current); },[search]);
   const token=useRef<{key:string;snapshot:string}|null>(null);
   function change(key:string,value:string) {
     setParams(current=>{const next=new URLSearchParams(current);if(value)next.set(key,value);else next.delete(key);
@@ -105,18 +109,25 @@ export default function ResearchRecords() {
   const sorted=[["created_desc","最近创建"],["created_asc","最早创建"],["rank_desc","Rank IC 从高到低"],["rank_asc","Rank IC 从低到高"],
     ["return_desc","累计收益从高到低"],["return_asc","累计收益从低到高"]].map(([value,label])=>({value,label}));
   const rows=records.data?.items??[],total=records.data?.total??0,maxPage=Math.max(1,Math.ceil(total/size));
-  return <section className="console-records space-y-4"><h1>研究记录</h1>
-    <form className="flex flex-wrap items-center gap-2" onSubmit={ev=>{ev.preventDefault();setSearch(draft.trim());}}>
-      <Input className="w-72" aria-label={t("searchRecords")} placeholder={t("searchRecords")} value={draft} onChange={ev=>setDraft(ev.target.value)}/>
-      <Button type="submit" variant="outline">{t("searchAction")}</Button>
+  const pageNumbers = [...new Set([1,2,3,page-1,page,page+1,maxPage])].filter(n=>n>=1 && n<=maxPage).sort((a,b)=>a-b);
+  function commitSearch(value:string) {
+    clearTimeout(searchTimer.current);
+    if(value.trim()!==search)setSearch(value.trim());
+  }
+  return <section className="console-records"><header className="console-records-heading"><h1>研究记录</h1>
+    <Button size="sm" variant="ghost" onClick={()=>setEditor({type:"newFolder"})}><FolderPlus/>{t("foldNew")}</Button>
+  </header>
+    <form className="console-record-filters" onSubmit={ev=>{ev.preventDefault();commitSearch(draft);}}>
+      <InputGroup><InputGroupAddon><MagnifyingGlass/></InputGroupAddon>
+        <InputGroupInput aria-label={t("searchRecords")} placeholder="搜索研究名称、备注或表达式" value={draft}
+          onChange={ev=>{const text=ev.target.value;setDraft(text);clearTimeout(searchTimer.current);
+            if(!(ev.nativeEvent as InputEvent).isComposing)searchTimer.current=setTimeout(()=>commitSearch(text),300);}}
+          onCompositionEnd={ev=>{const text=ev.currentTarget.value;clearTimeout(searchTimer.current);searchTimer.current=setTimeout(()=>commitSearch(text),300);}}/>
+      </InputGroup>
       <Choice label="研究类型" value={kind} onChange={v=>change("kind",v)} options={[{value:"all",label:"全部类型"},{value:"factor_evaluation",label:"因子评估"},{value:"strategy_backtest",label:"策略回测"}]}/>
-      <Choice label={t("sortRecords")} value={sort} options={sorted} onChange={v=>change("sort",v)}/>
-      {ranking==="mean_daily_rank_ic" && <Choice label="预测周期" value={horizon} options={[1,5,20].map(h=>({value:String(h),label:h+" 日"}))}
-        onChange={v=>change("horizon",v)}/>}
-    </form>
-    <div className="flex flex-wrap gap-2"><DropdownMenu>
-      <DropdownMenuTrigger render={<Button variant="outline" aria-label={t("folder")}/>}>
-        {selected?folderDisplayName({id:selected.folder_id,name:selected.name}):t("allFolders")}
+      <DropdownMenu>
+      <DropdownMenuTrigger render={<Button type="button" variant="outline" aria-label={t("folder")}/>}>
+        <FolderIcon/>{selected?folderDisplayName({id:selected.folder_id,name:selected.name}):t("allFolders")}<CaretDown/>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
         <DropdownMenuItem onClick={()=>setFolder("")}>{t("allFolders")}</DropdownMenuItem>
@@ -132,16 +143,17 @@ export default function ResearchRecords() {
             </DropdownMenuSubContent></DropdownMenuSub>}
           </DropdownMenuGroup>;
         })}
-      </DropdownMenuContent>
-    </DropdownMenu>
-      {loadFolders && <Button variant="ghost" onClick={loadFolders}>{t("moreFolders")}</Button>}
-      <Button variant="ghost" onClick={()=>setEditor({type:"newFolder"})}>{t("foldNew")}</Button>
-    </div>
+        {loadFolders && <DropdownMenuItem onClick={loadFolders}>{t("moreFolders")}</DropdownMenuItem>}
+      </DropdownMenuContent></DropdownMenu>
+      <Choice label={t("sortRecords")} value={sort} options={sorted} onChange={v=>change("sort",v)} prefix={<><SortDescending/>排序 · </>}/>
+      {ranking==="mean_daily_rank_ic" && <Choice label="预测周期" value={horizon} options={[1,5,20].map(h=>({value:String(h),label:h+" 日"}))}
+        onChange={v=>change("horizon",v)}/>}
+    </form>
     {folderQuery.isError && <p role="alert">{t("error")} <Button variant="ghost" onClick={()=>void folderQuery.refetch()}>{t("retry")}</Button></p>}
     {records.isPending?<p role="status">{t("loading")}</p>:records.isError?<p role="alert">{t("recordError")}
       <Button variant="ghost" onClick={()=>{token.current=null;void records.refetch();}}>{t("retry")}</Button></p>:rows.length?
-    <Table scrollLabel={t("records")}><TableHeader><TableRow>{["研究名称","类型","文件夹","决策区间","关键结果","状态","创建时间","操作"]
-      .map(col=><TableHead key={col}>{col}</TableHead>)}</TableRow></TableHeader>
+    <Table scrollLabel={t("records")}><TableHeader><TableRow>{["研究名称","研究类型","文件夹","研究区间","结果摘要","状态","创建日期",""]
+      .map(col=><TableHead key={col}>{col||<span className="sr-only">操作</span>}</TableHead>)}</TableRow></TableHeader>
       <TableBody>{rows.map(row=>{
         const isFactor=row.kind==="factor_evaluation";
         const score=row.metrics?.find(m=>isFactor ? m.key.id==="mean_daily_rank_ic" && m.key.horizon_sessions===Number(horizon) : m.key.id==="total_return");
@@ -151,20 +163,26 @@ export default function ResearchRecords() {
         return <TableRow key={row.experiment_id}><TableCell><Link to={"/research?"+link}>{row.name || row.experiment_id}</Link></TableCell>
           <TableCell>{row.kind ? isFactor?"因子评估":"策略回测" : "—"}</TableCell><TableCell>{options.find(f=>f.value===row.folder_id)?.label??"—"}</TableCell>
           <TableCell>{period?period.from+" – "+period.to:"—"}</TableCell><TableCell>{score?.value==null?"—":isFactor ?
-            "Rank IC  "+score.value.toFixed(3):"累计收益  "+score.value.toLocaleString("zh-CN",{style:"percent",maximumFractionDigits:2})}</TableCell>
-          <TableCell>{t(`experimentState.${row.state}`)}</TableCell><TableCell>{row.created_at?.slice(0,10)??"—"}</TableCell>
+            "Rank IC  "+(score.value>0?"+":"")+score.value.toFixed(3):"累计收益  "+score.value.toLocaleString("zh-CN",{style:"percent",minimumFractionDigits:2,maximumFractionDigits:2,signDisplay:"exceptZero"})}</TableCell>
+          <TableCell>{row.state==="succeeded"?"已完成":t(`experimentState.${row.state}`)}</TableCell><TableCell>{row.created_at?.slice(0,10)??"—"}</TableCell>
           <TableCell>{row.kind && <Button variant="ghost" size="icon-xs" aria-label={row.name+" · "+t("organize")} onClick={()=>setEditor({type:"record",row})}><DotsThree/></Button>}</TableCell>
         </TableRow>;
       })}</TableBody></Table>:<p>{t("recordEmpty")}</p>}
-    {records.isSuccess && <nav className="flex flex-wrap items-center gap-2" aria-label="研究记录分页">
-      <span className="mr-auto text-muted-foreground">{total ? "第 "+((page-1)*size+1)+"–"+Math.min(page*size,total)+" 条，共 "+total+" 条" : "共 0 条"}</span>
+    {records.isSuccess && <Pagination className="console-record-pages" aria-label="研究记录分页">
+      <span className="text-muted-foreground">{total ? "第 "+((page-1)*size+1)+"–"+Math.min(page*size,total)+" 条，共 "+total+" 条" : "共 0 条"}</span>
       <Choice label="每页条数" value={String(size)} options={[10,25,50].map(n=>({value:String(n),label:"每页 "+n+" 条"}))} onChange={v=>change("size",v)}/>
       <Button variant="outline" disabled={page<=1} onClick={()=>change("page",String(page-1))}>上一页</Button>
-      {maxPage<=150 ? <Choice label="选择页码" value={String(page)} options={Array.from({length:maxPage},(_,i)=>({value:String(i+1),label:"第 "+(i+1)+" 页"}))}
+      <PaginationContent>{pageNumbers.map((n,i)=><Fragment key={n}>
+        {i>0 && n>pageNumbers[i-1]+1 && <PaginationItem><PaginationEllipsis/></PaginationItem>}
+        <PaginationItem><Button type="button" variant={n===page?"secondary":"ghost"} size="icon-sm" aria-label={"第 "+n+" 页"}
+          aria-current={n===page?"page":undefined} onClick={()=>change("page",String(n))}>{n}</Button></PaginationItem>
+      </Fragment>)}</PaginationContent>
+      <Button variant="outline" disabled={page>=maxPage} onClick={()=>change("page",String(page+1))}>下一页</Button>
+      {maxPage<=150 ? <Choice label="选择页码" value={String(page)} options={Array.from({length:maxPage},(_,i)=>({value:String(i+1),label:"跳至 "+(i+1)+" 页"}))}
         onChange={v=>change("page",v)}/> : <form key={page} onSubmit={event=>{event.preventDefault();const n=Number(new FormData(event.currentTarget).get("page"));
           if(Number.isInteger(n)&&n>=1&&n<=maxPage)change("page",String(n));}}>
         <Input className="w-20" aria-label="跳转到页码" type="number" name="page" min={1} max={maxPage} defaultValue={page}/></form>}
-      <Button variant="outline" disabled={page>=maxPage} onClick={()=>change("page",String(page+1))}>下一页</Button></nav>}
+    </Pagination>}
     {editor && <Organize editor={editor} folders={options} close={()=>setEditor(null)} loadMore={loadFolders} onSaved={async deleted=>{
       await refresh();if(deleted && editor.type==="folder" && editor.folder.folder_id===folder)setFolder("");
     }}/>}

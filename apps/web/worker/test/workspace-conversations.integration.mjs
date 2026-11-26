@@ -169,4 +169,6 @@ test("AuthKit receives the original workspace path for a returning device",async
   assert.equal(requested,"/workspace");
   await app.request("/auth/login?report=R1");
   assert.equal(requested,"/research?report=R1");
+  await app.request("/auth/login?page=daily-tracks&track=T1&report=R1");
+  assert.equal(requested,"/daily-tracks?track=T1&report=R1");
 });

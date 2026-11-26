@@ -2,7 +2,7 @@ import { expect, test } from "./workbench-fixture";
 
 for (const width of [1220, 1440]) {
   test(`public landing language, evidence preview and login at ${width}px`, async ({ page }) => {
-    // Exercise the actual production bundle, both languages and the lazy Auth route.
+    // Exercise the actual production bundle, both languages and the WorkOS entry.
     test.setTimeout(60_000);
     const apiRequests: string[] = [];
     await page.route('**/api/**', async route => {
@@ -23,9 +23,11 @@ for (const width of [1220, 1440]) {
     expect(await page.locator('.qh-header .quantgrove-wordmark svg').evaluate(el => Math.round(el.getBoundingClientRect().width))).toBe(148);
     await expect.poll(() => page.locator('.qh-brand img').first().evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
     await expect(page.getByRole('link', { name: 'Community', exact: true }).first()).toHaveAttribute('href', 'https://discord.gg/tdwxubVhMJ');
-    await expect(page.getByRole('link', { name: 'Connect your agent with MCP' })).toHaveAttribute('href', '/login?lang=en&returnTo=%2Fconnections%2Fmcp');
+    await page.getByRole('button', { name: 'Connect your agent with MCP' }).click();
+    await expect(page.getByText('https://workbench.fixture/mcp', { exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
     await expect(page.getByRole('banner').getByRole('link', { name: 'Get started', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('banner').getByRole('link', { name: 'Log in', exact: true })).toHaveAttribute('href', '/login?lang=en');
+    await expect(page.getByRole('banner').getByRole('link', { name: 'Log in', exact: true })).toHaveAttribute('href', '/auth/login');
     await page.getByRole('banner').getByRole('link', { name: 'Product', exact: true }).click();
     await expect(page.getByText('Two factor evaluations completed.', { exact: true })).toBeVisible();
     await expect(page.locator('.qh-workspace-footer')).toContainText('Built-in AI');
@@ -51,7 +53,7 @@ for (const width of [1220, 1440]) {
     await expect(page.locator('.qh-header-actions').getByText('EN', { exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: /从一个想法，\s*到可验证的研究。/ })).toBeVisible();
     await expect(page.getByRole('tab', { name: '配置', exact: true })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByRole('link', { name: '开始研究', exact: true }).first()).toHaveAttribute('href', '/login?lang=zh');
+    await expect(page.getByRole('link', { name: '开始研究', exact: true }).first()).toHaveAttribute('href', '/auth/login');
     await page.getByRole('tab', { name: '因子证据', exact: true }).click();
     await expect(page.getByRole('button', { name: '1 个交易日', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await page.getByRole('button', { name: '切换为深色模式', exact: true }).click();
@@ -85,10 +87,8 @@ for (const width of [1220, 1440]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
     await page.screenshot({ path: test.info().outputPath(`landing-en-${width}.png`), fullPage: true });
+    await page.route('**/auth/login', route => route.fulfill({ contentType: 'text/html', body: 'WorkOS sign-in handoff' }));
     await page.getByRole('link', { name: 'Log in', exact: true }).first().click();
-    await expect(page.getByRole('heading', { name: 'Welcome to QAgentis' })).toBeVisible();
-    await expect(page.getByLabel('Email', { exact: true })).toBeVisible();
-    await expect(page.locator('.login-brand .quantgrove-wordmark')).toHaveCSS('font-family', /^"?Source Serif 4"?(?:,|$)/);
-    await expect(page.locator('.login-brand .quantgrove-wordmark')).toHaveCSS('font-weight', '650');
+    await expect(page).toHaveURL('https://workbench.fixture/auth/login');
   });
 }

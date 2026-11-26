@@ -5,9 +5,9 @@ import * as statusClient from "./operatorDataStatusClient";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { notifyManager } from "@tanstack/react-query";
-import { DataPage } from "../data/DataPage";
+import { MemoryRouter } from "react-router";
+import { PublishedData } from "../research/PublishedData";
 import { WorkspaceQueryProvider } from "../shell/WorkspaceQueryProvider";
-import { workbenchData } from "../../browser/fixtures/workbench-data";
 
 import {
   datasetStatusNeedsPolling,
@@ -30,9 +30,12 @@ describe("Operator Dataset status", () => {
     notifyManager.setNotifyFunction(callback => { act(callback); });
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     let published = false;
-    vi.stubGlobal("fetch", () => Promise.resolve(Response.json(published
-      ? { ...workbenchData, market_coverage: { start: "2010-01-04", end: "2026-10-05" } }
-      : workbenchData)));
+    vi.stubGlobal("fetch", async (url: string) => {
+      expect(url).toBe("/api/data?view=directory");
+      const through = published ? "2026-10-05" : "2026-08-13";
+      return Response.json({data_ref: "snapshot", fields: {}, family_coverage: {},
+        coverage: {available_from: "2010-01-04", available_to: through, published_through: through, known_gaps: []}});
+    });
     vi.spyOn(statusClient, "loadDatasetOperationalStatus").mockImplementation(async () => {
       const current = statusPage();
       return { ...current, head: { ...current.head, dataIdentity: (published ? "b" : "a").repeat(64), dataThroughSession: published ? "2026-10-05" : "2026-08-13" } };
@@ -42,12 +45,12 @@ describe("Operator Dataset status", () => {
     const unexpectedAccess = () => { throw new Error("Unexpected access rejection"); };
     const render = (view: "data" | "operator", reloadGeneration = 0) => act(async () => root.render(
       <WorkspaceQueryProvider researcherId="operator-cache">
-        {view === "data" ? <DataPage /> : <OperatorDatasetStatus onAccessNotFound={unexpectedAccess} reloadGeneration={reloadGeneration} />}
+        {view === "data" ? <MemoryRouter initialEntries={["/data"]}><PublishedData /></MemoryRouter> : <OperatorDatasetStatus onAccessNotFound={unexpectedAccess} reloadGeneration={reloadGeneration} />}
       </WorkspaceQueryProvider>,
     ));
     try {
       await render("data");
-      await vi.waitFor(() => expect(host.textContent).toContain("2010-01-04 — 2026-08-13"));
+      await vi.waitFor(() => expect(host.textContent).toContain("2026-08-13"));
       published = publication === "before arrival";
       await render("operator");
       if (!published) {
@@ -56,7 +59,7 @@ describe("Operator Dataset status", () => {
       }
       expect(host.textContent).toContain("2026-10-05");
       await render("data");
-      await vi.waitFor(() => expect(host.textContent).toContain("2010-01-04 — 2026-10-05"));
+      await vi.waitFor(() => expect(host.textContent).toContain("2026-10-05"));
     } finally {
       await act(async () => root.unmount()); host.remove();
       notifyManager.setNotifyFunction(callback => callback());

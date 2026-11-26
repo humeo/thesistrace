@@ -19,7 +19,8 @@ import { Alert, AlertDescription } from "../components/ui/alert";
 import { formatTimestamp } from "../i18n/format";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { request, RequestFailure } from "./workspace-request";
-import { useTranslation } from "../i18n";
+import { i18n, useTranslation } from "../i18n";
+import { I18nextProvider } from "react-i18next";
 import ProjectConversations from "./ProjectConversations";
 import {useExperiment} from "./ExperimentSummary";
 import ResearchRecords from "./ResearchRecords";
@@ -227,13 +228,15 @@ function WorkspaceRoute() {
   return params.get("view") === "history" ? <ConsoleHistory /> : <ProjectConversations />;
 }
 
+const consoleLanguage = i18n.cloneInstance({ lng: "zh-CN" });
+
 export default function Workspace() {
   const account = useQuery({ queryKey: ["workspace-account"], queryFn: ({ signal }) => request<ConsoleIdentity>("/api/workspace/account", signal) });
   if (account.isPending) return <main className="p-8" role="status">正在打开工作区…</main>;
   if (account.isError) return <main className="p-8"><Failed error={account.error} retry={() => void account.refetch()} /></main>;
   return <BrowserRouter><React.Suspense fallback={<p role="status">正在读取…</p>}><Routes>
     <Route path="/operator/data" element={<main className="mx-auto max-w-5xl p-8"><OperatorData /></main>} />
-    <Route element={<ConsoleLayout account={account.data} />}>
+    <Route element={<I18nextProvider i18n={consoleLanguage}><ConsoleLayout account={account.data} /></I18nextProvider>}>
       <Route path="/workspace" element={<WorkspaceRoute />} />
       <Route path="/research" element={<ResearchRoute />} />
       <Route path="/daily-tracks" element={<div className="console-page"><ForwardTracking /></div>} />

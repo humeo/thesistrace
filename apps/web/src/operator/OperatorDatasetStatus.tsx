@@ -1,6 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { dataSnapshotQuery } from "../data/dataResources";
 
 import { catalogLabel } from "../i18n/catalog";
 import { i18n, useTranslation } from "../i18n";
@@ -90,9 +89,9 @@ export function OperatorDatasetStatus({
         if (disposed || generation !== requestGeneration) return;
         // An Operator Head read can observe publication while Data was cached.
         // Revalidate the next workspace visit without loading an unused catalog.
-        await queryClient.cancelQueries({ queryKey: dataSnapshotQuery.queryKey });
+        await queryClient.cancelQueries({ queryKey: ["data-overview"] });
         if (disposed || generation !== requestGeneration) return;
-        void queryClient.invalidateQueries({ queryKey: dataSnapshotQuery.queryKey, refetchType: "none" });
+        void queryClient.invalidateQueries({ queryKey: ["data-overview"], refetchType: "none" });
         lastKnown = next;
         currentPage.current = { cursor, data: next };
         setData(next);

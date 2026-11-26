@@ -65,7 +65,7 @@ body[data-console-theme="light"] {
 .console-shell [data-slot="sidebar-menu-button"] svg { width: 16px; height: 16px; }
 .console-shell [data-slot="sidebar-footer"] { padding: 10px 12px 14px; }
 .console-main { min-width: 0; flex: 1; display: flex; flex-direction: column; }
-.console-header { display: flex; align-items: center; flex: none; height: 46px; padding: 0 24px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.console-header { display: flex; align-items: center; flex: none; height: 46px; gap: 8px; padding: 0 24px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .console-content { min-height: 0; flex: 1; overflow: auto; }
 .console-content :is(h1, h2, h3, p, ul), .console-search-results :is(h2, p, ul) { margin: 0; }
 .console-content h1 { font-size: 24px; line-height: 32px; font-weight: 550; }
@@ -196,3 +196,43 @@ body[data-console-theme] .console-profile-modal { max-width: 424px; min-height: 
 .console-report-fields dd { margin: 4px 0 0; overflow-wrap: anywhere; font-size: 14px; }
 .console-report-fields pre { white-space: pre-wrap; max-height: 240px; overflow: auto; }
 .console-report-title > a { display: inline-block; margin-bottom: 16px; }
+
+.console-records { display: grid; width: min(100%,1120px); margin-inline: auto; gap: 16px; }
+.console-page:has(.console-records) { padding-top: 40px; }
+.console-records-heading { display: flex; align-items: center; justify-content: space-between; min-height: 48px; }
+.console-records-heading h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 550; }
+.console-record-filters { display: flex; align-items: center; gap: 8px; }
+.console-record-filters > [data-slot="input-group"] { flex: 1; min-width: 160px; }
+.console-record-filters > :is([data-slot="input-group"],button) { height: 38px; }
+.console-record-filters [data-slot="select-value"] { display: inline-flex; align-items: center; gap: 6px; }
+.console-record-filters [aria-label="研究类型"] { min-width: 118px; }
+.console-choice-popup { min-width: max-content; }
+.console-records table { font-size: 14px; }
+.console-records thead { background: var(--sidebar); }
+.console-records th { height: 36px; color: var(--muted-foreground); font-size: 12px; font-weight: 450; }
+.console-records tbody td { height: 49px; color: var(--muted-foreground); }
+.console-records tbody td:first-child { color: var(--foreground); }
+.console-records td a { color: inherit; }
+.console-record-pages { justify-content: flex-start; align-items: center; gap: 6px; font-size: 12px; }
+.console-record-pages > [data-slot="select-trigger"]:first-of-type { margin-right: auto; }
+.console-record-pages > button, .console-record-pages li button { height: 32px; }
+
+html:has(body[data-console-theme]) { scrollbar-gutter: auto; overflow: hidden; }
+.console-header > a { color: var(--muted-foreground); text-decoration: none; }
+.console-page table { border-collapse: collapse; }
+.console-page tbody tr { border-bottom: 1px solid var(--border); }
+.console-records table { table-layout: fixed; }
+.console-records th, .console-records td { padding: 0 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.console-records thead tr { height: 36px; }
+.console-records th:nth-child(2) { width: 8.6%; }
+.console-records th:nth-child(3) { width: 9.5%; }
+.console-records th:nth-child(4) { width: 18.1%; }
+.console-records th:nth-child(5) { width: 14.3%; }
+.console-records th:nth-child(6) { width: 6.9%; }
+.console-records th:nth-child(7) { width: 9%; }
+.console-records th:last-child { width: 36px; }
+.console-records td:last-child { padding: 0 4px; }
+.console-records td a { text-decoration: none; }
+.console-records td a:hover { text-decoration: underline; }
+.console-record-filters button[aria-label="记录排序"] { min-width: 216px; }
+.console-record-filters > [data-slot="input-group"] { background: var(--card); }

@@ -2,7 +2,7 @@ import {useRef,useState} from "react";
 import {useInfiniteQuery,useMutation,useQueries,useQuery,useQueryClient} from "@tanstack/react-query";
 import {ArrowClockwise,ArrowLeft,Info,MagnifyingGlass} from "@phosphor-icons/react";
 import {Link,useSearchParams} from "react-router";
-import {Button} from "../components/ui/button";
+import {Button,buttonVariants} from "../components/ui/button";
 import {Dialog,DialogContent,DialogTitle} from "../components/ui/dialog";
 import {InputGroup,InputGroupAddon,InputGroupInput} from "../components/ui/input-group";
 import {Table,TableBody,TableCell,TableHead,TableHeader,TableRow} from "../components/ui/table";
@@ -57,7 +57,7 @@ function TrackReport({row,id,refId}:{row?:TrackRow;id:string;refId:string}){
   const manifest=useQuery({queryKey:["result",refId],queryFn:({signal})=>request<{last_valued_at:string;coverage:{window:{from:string;to:string}};owner:{forward_test_id?:string}}>("/api/results/"+encodeURIComponent(refId),signal)});
   if(result.isPending||manifest.isPending)return <p role="status">正在打开追踪报告…</p>;
   if(result.isError||manifest.isError||manifest.data.owner.forward_test_id!==id)return <p role="alert">无法打开这份追踪报告。</p>;
-  return <section className="console-tracks"><Button variant="ghost" size="sm" render={<Link to={row?trackLink(id):"/daily-tracks"}/>}><ArrowLeft/>{row?"返回策略详情":"每日追踪"}</Button>
+  return <section className="console-tracks"><Link to={row?trackLink(id):"/daily-tracks"} className={buttonVariants({variant: "ghost", size: "sm"})}><ArrowLeft/>{row?"返回策略详情":"每日追踪"}</Link>
     <h1>追踪报告</h1><p>截至 {manifest.data.last_valued_at.slice(0,10)} 收盘</p>
     <dl className="console-data-facts">{row&&<div><dt>策略</dt><dd>{row.name}</dd></div>}<div><dt>本期累计收益</dt><dd>{metric(result.data.cumulative_return)}</dd></div>
       {row?<div><dt>开始追踪</dt><dd>{row.first_session}</dd></div>:<div><dt>报告区间</dt><dd>{manifest.data.coverage.window.from} — {manifest.data.coverage.window.to}</dd></div>}</dl></section>;
@@ -74,7 +74,7 @@ function TrackDetail({row,through,commands}:{row:TrackRow;through:string|null;co
   const current=metrics[history.findIndex(v=>v.result_ref===row.result_ref)]?.data??row;
   const status=trackStatus(row,through);
   return <section className="console-tracks">
-    <Button variant="ghost" size="sm" render={<Link to="/daily-tracks"/>}><ArrowLeft/>每日追踪</Button>
+    <Link to="/daily-tracks" className={buttonVariants({variant: "ghost", size: "sm"})}><ArrowLeft/>每日追踪</Link>
     <header><div><h1>{row.name}</h1><p>开始追踪　{row.first_session}　　结果截至　{row.decision_through??"—"}</p></div>
       {row.state!=="stopped" && <div className="flex gap-2">
         <Button variant="outline" size="sm" disabled={commands.busy||inProgress(row)} onClick={()=>commands.run(row,"refresh")}>{status==="等待数据"?"重试更新":"更新追踪"}</Button>
@@ -137,7 +137,7 @@ function TrackList({rows,through,commands,refresh,refreshing}:{rows:TrackRow[];t
           <TableCell>{metric(row.daily_return)}</TableCell><TableCell>{metric(row.cumulative_return)}</TableCell><TableCell>{metric(row.max_drawdown,true)}</TableCell>
           <TableCell>{row.decision_through??"—"}</TableCell><TableCell>{status}</TableCell><TableCell>
             {["可更新","等待数据","尚无报告"].includes(status)?<Button variant="outline" size="sm" disabled={commands.busy} onClick={()=>commands.run(row,"refresh")}>{status==="等待数据"?"重试更新":"更新追踪"}</Button>:
-            <Button variant="ghost" size="sm" render={<Link to={trackLink(row.id)}/>}>查看详情</Button>}</TableCell></TableRow>;
+            <Link to={trackLink(row.id)} className={buttonVariants({variant: "ghost", size: "sm"})}>查看详情</Link>}</TableCell></TableRow>;
       })}</TableBody></Table>
     {!sorted.length&&<p>{rows.length?"没有符合条件的策略":"还没有追踪策略。"}</p>}
     <footer><small>{sorted.length?"第 "+(from+1)+"–"+Math.min(from+10,sorted.length)+" 条　·　每页 10 条":"共 0 条"}</small><div className="flex gap-2">

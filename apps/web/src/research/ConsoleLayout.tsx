@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode, type CSSProperties } from "react";
-import { Books, CalendarBlank, ClockCounterClockwise, Database, FileText, Folder, MagnifyingGlass, NotePencil, Plus, SidebarSimple, type Icon } from "@phosphor-icons/react";
+import { Books, CaretRight, CalendarBlank, ClockCounterClockwise, Database, FileText, Folder, MagnifyingGlass, NotePencil, Plus, SidebarSimple, type Icon } from "@phosphor-icons/react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useLocation, useNavigate, useSearchParams } from "react-router";
 import { Button } from "../components/ui/button";
@@ -100,7 +100,8 @@ export function ConsoleLayout({ account }: { account: ConsoleIdentity }) {
   }, []);
   const inWorkspace = pathname === "/workspace";
   const title = inWorkspace ? (history ? "会话历史" : chats.data?.items.find(c => c.id === chat)?.title ||
-    projects.data?.items.find(p => p.id === project)?.title || "新建会话") : destinations.find(d => d.to === pathname)?.label;
+    (search.has("new") ? "新建会话" : projects.data?.items.find(p => p.id === project)?.title) || "新建会话") : destinations.find(d => d.to === pathname)?.label;
+  const projectTitle = projects.data?.items.find(item => item.id === project)?.title;
   function toggle() {
     localStorage.setItem("console.sidebar", open ? "collapsed" : "expanded");
     setOpen(!open);
@@ -134,7 +135,7 @@ export function ConsoleLayout({ account }: { account: ConsoleIdentity }) {
         onTheme={value => { setTheme(value); localStorage.setItem("console.theme", value); }} /></SidebarFooter>
     </Sidebar>
     <main className="console-main">
-      <header className="console-header">{title}</header>
+      <header className="console-header">{inWorkspace && projectTitle && <>{chat || search.has("new") ? <Link to={chatLink(project!)}>{projectTitle}</Link> : <span className="text-muted-foreground">项目</span>}<CaretRight size={12} aria-hidden="true" /></>}{destinations.some(item => item.to === pathname) && <><span className="text-muted-foreground">研究工作区</span><CaretRight size={12} aria-hidden="true" /></>}{title}</header>
       <div key={pathname} className="console-content"><Outlet /></div>
     </main>
     {dialog === "project" && <NewProject close={() => setDialog(null)} />}
