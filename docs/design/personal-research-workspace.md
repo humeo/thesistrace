@@ -2,6 +2,14 @@
 
 研究者通过对话发起研究，也可以从研究记录打开已有成果接着研究。浏览器通过 REST、Pi 和第三方 Agent 通过 MCP 访问同一个研究业务模块。本文称该模块为 Core，它随 Gateway Worker 发布。聊天卡片和研究记录页凭同一个报告引用打开成果。[部署决策](../adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md) · [个人研究工作区](../../CONTEXT.md#个人研究工作区)
 
+## 研究者控制台
+
+开发阶段一次性切换登录后的研究者控制台。普通登录进入空白独立会话，从项目、研究报告或每日追踪的链接登录则回到原位置。公开首页、WorkOS 登录和运营后台分别保留自己的入口。会话、研究记录、每日追踪、数据和个人菜单采用同一份桌面设计。[Figma 研究者控制台](https://www.figma.com/design/itFpv5SfcgQ2hoD34sDQQg/?node-id=2-62)
+
+页面采用 React、TypeScript 和 Vite。shadcn/ui、Tailwind CSS 和 Phosphor 提供控件、样式和图标。React Router 管导航，TanStack Query 管服务器数据和缓存。聊天中的结构化结果使用原生 json-render，历史报告图表使用 Apache ECharts。
+
+用户通过个人菜单提交反馈，服务端投递到 `support@qagentis.com`。每日追踪在创建时确定名称，从回测创建时沿用该回测当时的名称，直接创建时按策略规则命名。
+
 ## 项目整体架构
 
 ```mermaid
@@ -13,7 +21,7 @@ flowchart TB
         Gateway["Gateway Worker + Static Assets<br/>Web、Chat、REST、MCP、共用研究服务"]
         Workspace["每位研究者一个 Durable Object<br/>pi-durable · 项目、对话和工具收据"]
         DB[("D1 · 研究记录、任务、摘要和发布索引")]
-        Files[("R2 · 研究报告、逐股明细和续算检查点")]
+        Files[("R2 · 研究报告、限期执行事件和续算检查点")]
     end
     subgraph Contabo["Contabo"]
         Compute["研究执行器"]
