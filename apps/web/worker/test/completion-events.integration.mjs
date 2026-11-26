@@ -157,3 +157,52 @@ test("a Pi research tool returns its receipt immediately and admits each termina
   assert.ok(!(await api(browser,elsewhere)).messages.some(m=>m.kind==="experiment"));
   await experiment([{tool:"get_experiment",args:{id}}]);
 });
+
+test("a reviewed Pi tool executes only its own allowed call after the original researcher answers",async t=>{
+  const {env,rest,restFor,runtime,account}=await personalWorkspaceClient(t);
+  const {input}=await publishRunFixture(env);
+  const {request_id,...args}=input;
+  const base="/api/workspace/projects/standalone/conversations";
+  const post=(device,url,body)=>device(url,{method:"POST",body:JSON.stringify(body)});
+  const created=await post(rest,base,{title:"复核后提交"});
+  assert.equal(created.status,201);
+  const id=(await created.json()).id,path=base+"/"+id;
+  const outsider=await restFor("user_other");
+  const count=()=>env.DB.prepare("SELECT COUNT(*) n FROM experiments").first("n");
+  for(const choice of ["deny","allow"]){
+    const steps=[{tools:[{tool:"run_experiment",args:{...args,name:"复核 · "+choice,review_before_execution:true}}]},
+      {text:"本次请求已处理。"}];
+    const setup=await runtime.fetch("https://fixture.invalid/fixture/responses",{method:"POST",body:JSON.stringify(steps),headers:{"x-fixture-object":account.researcher_id}});
+    assert.equal(setup.status,204);
+    const submit=await post(rest,path+"/messages",{request_id:crypto.randomUUID(),text:"先给我确认这次研究再提交"});
+    assert.equal(submit.status,202);
+    const deadline=Date.now()+12000;
+    let question;
+    while(Date.now()<deadline && !question){
+      const history=await (await rest(path)).json();
+      question=history.messages.find(m=>m.mode==="approval" && !m.answer && !m.closed);
+      if(!question)await delay(30);
+    }
+    assert.ok(question,"the tool must expose an actionable confirmation");
+    assert.ok(question.target.includes("复核 · "+choice));
+    assert.equal(await count(),0);
+    const decisions=path+"/questions/"+question.question_id+"/answer";
+    assert.equal((await post(outsider,decisions,{option_ids:[choice]})).status,404);
+    assert.equal((await post(rest,decisions,{option_ids:["allow","deny"]})).status,422);
+    if(process.env.THESISTRACE_TEST_DESKTOP==="1"){
+      const {answerOperationDesktop}=await import("./workspace-desktop.mjs");
+      await answerOperationDesktop(t,rest,id,choice);
+    }else assert.equal((await post(rest,decisions,{option_ids:[choice]})).status,202);
+    assert.equal((await post(rest,decisions,{option_ids:[choice]})).status,202);
+    assert.equal((await post(rest,decisions,{option_ids:[choice==="allow"?"deny":"allow"]})).status,409);
+    let history;
+    const until=Date.now()+12000;
+    do{
+      history=await (await rest(path)).json();
+      if(!history.running)break;
+      await delay(30);
+    }while(Date.now()<until);
+    assert.equal(history.running,false);
+    assert.equal(await count(),choice==="allow"?1:0);
+  }
+});

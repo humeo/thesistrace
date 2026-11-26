@@ -46,12 +46,12 @@ async function message(entry,chat,tx) {
   }
   if(entry.kind==="research.question"){
     const id=entry.data.question_id;
-    const {question,options,answer,mode,task_id}=await tx.doc(questionDoc,id,null);
+    const {question,options,answer,mode,task_id,target}=await tx.doc(questionDoc,id,null);
     const task=await tx.task(task_id);
     const choices=options.map(({id,label,experiment_id,result_ref,period})=>({
       id,label,...(experiment_id && {experiment_id,result_ref,period:{decision_from:period.decision_from,decision_to:period.decision_to}})
     }));
-    return {id:entry.id,kind:"question",question_id:id,question,mode,options:choices,
+    return {id:entry.id,kind:"question",question_id:id,question,mode,options:choices,...(mode==="approval" && {target}),
       closed:!answer && task?.state.status==="terminal",answer:answer?{option_ids:[...answer.option_ids],text:answer.text}:null};
   }
   if(entry.kind==="research.factor-backtest")return {id:entry.id,kind:"factor-backtest",...entry.data};
@@ -114,7 +114,8 @@ export class Conversations {
       const timestamp=entry?.model?.at(-1)?.timestamp ?? 0;
       const needsAnswer=live.tools?.some(t=>t.name==="ask_user" && ["waiting","sleeping"].includes(t.status));
       const unread=head>seen.entry && ["pi.assistant","pi.tool-result","research.finished","research.receipt"].includes(entry?.kind);
-      const status=needsAnswer?"question":live.runFailure && live.runFailure.reason!=="aborted"?"failed":
+      const needsApproval=live.tools?.some(t=>t.details?.waiting_for==="approval" && ["waiting","sleeping"].includes(t.status));
+      const status=needsApproval?"approval":needsAnswer?"question":live.runFailure && live.runFailure.reason!=="aborted"?"failed":
         live.run?"running":unread?"unread":"idle";
       return {id,title,status,updated_at:Math.max(updated_at ?? 0,timestamp)};
     })),context);

@@ -43,30 +43,59 @@ export function askUserTool(workspace){
       required:["question","selection_mode"],additionalProperties:false},
     replay:"safe",async execute(args,api,ctx){
       const {session_id}=await originatingInput(workspace,api,ctx);
-      const qid=await api.memo("question_id",crypto.randomUUID(),ctx);
-      const signal=await api.readSignal(answered,"answer",ctx);
-      if(signal && "value" in signal){
-        const state=await api.snapshot(questionDoc,qid,ctx);
-        if(signal.value!==qid || !state?.answer)throw new ResearchError("STATE_CONFLICT","Question answer could not be verified");
-        if(state.source)await activeSessionActor(workspace,session_id);
-        return {output:[{type:"text",text:JSON.stringify({question_id:qid,...state.answer,...(state.source && {source:state.source})})}]};
-      }
-      const previous=await api.snapshot(questionDoc,qid,ctx);
-      if(!previous?.conversation_id){
-        const options=await optionsFor(workspace,args,session_id);
-        await api.commit(async tx=>{
-          const state=await tx.doc(questionDoc,qid,null);
-          if(state.conversation_id)return;
-          Object.assign(state,{conversation_id:api.conversationId,task_id:api.taskId,question:args.question,mode:args.selection_mode,options});
-          await tx.appendEntry(api.conversationId,{kind:"research.question",data:{question_id:qid}});
-        },ctx);
-      }
-      return {sleep:{signals:[answered.key("answer")]}};
+      const wait=await requestAnswer(api,ctx,async()=>({question:args.question,mode:args.selection_mode,
+        options:await optionsFor(workspace,args,session_id)}));
+      if(wait.sleep)return wait;
+      if(wait.state.source)await activeSessionActor(workspace,session_id);
+      return {output:[{type:"text",text:JSON.stringify({question_id:wait.qid,...wait.state.answer,...(wait.state.source && {source:wait.state.source})})}]};
     }};
+}
+
+// Pi keeps the original tool task asleep. Replaying it consumes only the signal addressed to this request.
+async function requestAnswer(api,ctx,describe){
+  const qid=await api.memo("question_id",crypto.randomUUID(),ctx);
+  const signal=await api.readSignal(answered,"answer",ctx);
+  const state=await api.snapshot(questionDoc,qid,ctx);
+  if(signal && "value" in signal){
+    if(signal.value!==qid || !state?.answer)throw new ResearchError("STATE_CONFLICT","Question answer could not be verified");
+    return {state,qid};
+  }
+  if(!state?.conversation_id){
+    const info=await describe();
+    await api.commit(async tx=>{
+      const current=await tx.doc(questionDoc,qid,null);
+      if(current.conversation_id)return;
+      Object.assign(current,{conversation_id:api.conversationId,task_id:api.taskId,...info});
+      await tx.appendEntry(api.conversationId,{kind:"research.question",data:{question_id:qid}});
+    },ctx);
+  }
+  return {sleep:{signals:[answered.key("answer")]}};
+}
+
+const changes={run_experiment:"提交历史实验",submit_research_batch:"提交批量研究",cancel_experiment:"取消实验",
+  cancel_research_batch:"取消批量研究",start_forward_test:"创建每日追踪",refresh_forward_test:"更新每日追踪",stop_forward_test:"停止每日追踪"};
+
+export async function reviewOperation(name,args,api,ctx){
+  const decision=await requestAnswer(api,ctx,async()=>{
+    const target=args.id ?? args.forward_test_id ?? args.name ?? args.plan?.plan_ref ?? args.data_source_ref ?? args.scope?.data_ref;
+    const period=args.run?.period ?? args.scope?.period;
+    const affected=[target,period && (period.decision_from+" 至 "+period.decision_to),
+      args.items && args.items.length+" 项实验",args.selected_ids?.join("、")].filter(Boolean).join(" · ");
+    return {mode:"approval",question:changes[name],target:affected,options:[{id:"allow",label:"允许本次"},{id:"deny",label:"拒绝"}]};
+  });
+  if(decision.sleep){
+    await api.details({waiting_for:"approval"},ctx);
+    return decision;
+  }
+  if(decision.state.answer.option_ids[0]==="deny"){
+    return {output:[{type:"text",text:JSON.stringify({decision:"denied",operation:name})}],isError:true};
+  }
+  return null;
 }
 
 function normalizeAnswer(state,input){
   const ids=input.option_ids??[],text=input.text?.trim()??"";
+  if(state.mode==="approval" && (text || ids.length!==1))throw invalid("Choose one decision for this operation");
   if(state.mode==="free_text"){
     if(!text || ids.length)throw invalid("Enter an answer to this question");
   }else if(!ids.length || (state.mode==="single_select" && ids.length!==1) ||

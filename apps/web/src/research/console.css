@@ -124,7 +124,7 @@ body[data-console-theme] .console-sentiment:is(:hover,[aria-checked="true"]) { b
 .console-shell [data-slot="sidebar-group-action"] { color: var(--muted-foreground); background: transparent; border: none; cursor: pointer; }
 .console-chat-status { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; margin-left: auto; }
 .console-chat-status.status-unread > span { width: 6px; height: 6px; border-radius: 50%; background: #3898ff; }
-.console-chat-status.status-question { color: #e8ae38; }
+.console-chat-status.status-question, .console-chat-status.status-approval { color: #e8ae38; }
 .console-chat-status.status-failed { color: var(--destructive); }
 .console-chat-status svg { width: 16px; height: 16px; }
 .console-report-stack { display: grid; gap: 16px; }

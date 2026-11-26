@@ -10,7 +10,7 @@ import {request} from "./workspace-request";
 
 type QuestionOption={id:string;label:string;experiment_id?:string;period?:{decision_from:string;decision_to:string}};
 type Answer={option_ids:string[];text:string};
-export type UserQuestion={id:number;kind:"question";question:string;question_id:string;mode:"single_select"|"multi_select"|"free_text";options:QuestionOption[];closed?:boolean;answer:Answer|null};
+export type UserQuestion={id:number;kind:"question";question:string;question_id:string;target?:string;mode:"approval"|"single_select"|"multi_select"|"free_text";options:QuestionOption[];closed?:boolean;answer:Answer|null};
 
 export function UserQuestionCard({item,url,refresh}:{item:UserQuestion;url:string;refresh:()=>Promise<unknown>}){
   const {t}=useTranslation("chat");
@@ -20,6 +20,12 @@ export function UserQuestionCard({item,url,refresh}:{item:UserQuestion;url:strin
   const options=item.options.map(o=>({value:o.id,label:o.period?
     o.label+" · "+o.period.decision_from+" – "+o.period.decision_to+" · "+o.experiment_id:o.label}));
   const ready=item.mode==="free_text"?value.text.trim().length>0:value.option_ids.length>0;
+  if(item.mode==="approval")return <Card><CardHeader><CardTitle>操作确认</CardTitle></CardHeader>
+    <CardContent className="grid gap-3"><p>{item.question}</p>{item.target && <p>{item.target}</p>}
+      {item.answer || item.closed?<p role="status">{item.answer?(item.answer.option_ids[0]==="allow"?"已允许本次操作":"已拒绝本次操作"):"此请求已结束"}</p>:
+        <div className="flex gap-2">{item.options.map(option=><Button key={option.id} variant={option.id==="allow"?"default":"outline"}
+          disabled={locked} onClick={()=>submit.mutate({option_ids:[option.id],text:""})}>{option.label}</Button>)}</div>}
+      {submit.isError && <p role="alert">{t("answerFailed")}</p>}</CardContent></Card>;
   return <Card><CardHeader><CardTitle>{item.question}</CardTitle></CardHeader><CardContent className="grid gap-3">
     {item.mode==="single_select" && <RadioGroup aria-label={item.question} disabled={locked}
       value={value.option_ids[0] ?? ""} onValueChange={id=>setDraft({...value,option_ids:[String(id)]})}>

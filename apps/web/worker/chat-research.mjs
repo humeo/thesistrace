@@ -5,7 +5,7 @@ import { defineDoc, defineDocFamily } from "@earendil-works/pi-durable";
 import { researchToolDescriptor } from "./research-mcp.mjs";
 import { ResearchError } from "./errors.mjs";
 import {activeSessionActor,originatingInput} from "./chat-authorization.mjs";
-import {askUserTool} from "./user-questions.mjs";
+import {askUserTool,reviewOperation} from "./user-questions.mjs";
 
 export const originDoc = defineDocFamily({kind:"research.request-origin",version:1,checkpointWhen,scope:"session",family:true,
   initial:origin=>({...origin,receipt:null,finished:false})});
@@ -17,6 +17,7 @@ function modelInput(name) {
   const root = schema.$ref ? schema.$defs[schema.$ref.slice("#/$defs/".length)] : schema;
   if (!root.properties?.request_id) return {name,description:descriptor.description,parameters:{...schema,...root}};
   const {request_id,...properties} = root.properties;
+  properties.review_before_execution={type:"boolean",description:"Set true when the researcher asks to review this specific operation before it runs."};
   return {name,description:descriptor.description,parameters:{...root,properties,
     required:root.required.filter(key=>key!=="request_id"),$defs:schema.$defs}};
 }
@@ -31,7 +32,8 @@ export function chatResearch(workspace) {
     "submit_research_batch","get_research_batch","list_research_batches","cancel_research_batch",
     "start_forward_test","refresh_forward_test","stop_forward_test","get_forward_test","list_forward_tests"].map(name=>({
     ...modelInput(name),replay:"safe",
-    async execute(args,api,context) {
+    async execute(inputArgs,api,context) {
+      const {review_before_execution,...args}=inputArgs;
       let input,actor;
       try{
         await requireOpen(workspace.env);
@@ -42,6 +44,10 @@ export function chatResearch(workspace) {
         return {output:[{type:"text",text:JSON.stringify(error.body)}],isError:true};
       }
       const write = submits.has(name) || cancels.has(name);
+      if(review_before_execution && (write || trackingWrites.has(name))){
+        const pending=await reviewOperation(name,args,api,context);
+        if(pending)return pending;
+      }
       let identity;
       try{if(write || trackingWrites.has(name))identity=await chatWriteIdentity(workspace,api,input,name,args,context);}
       catch(error){

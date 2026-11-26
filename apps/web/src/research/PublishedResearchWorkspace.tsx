@@ -164,8 +164,12 @@ function HistoricalReport({report}:{report:Manifest}) {
       <TabsTrigger value="overview">结果概览</TabsTrigger><TabsTrigger value="settings">研究设置</TabsTrigger><TabsTrigger value="data">数据明细</TabsTrigger>
     </TabsList>
     <TabsContent value="overview"><HistoricalOverview report={report}/></TabsContent>
-    <TabsContent value="settings">{record?<HistoricalSettings data={record} report={report}/>:
-      experiment.isError?<Failed error={experiment.error} retry={()=>void experiment.refetch()}/>:<p role="status">正在读取研究设置…</p>}</TabsContent>
+    <TabsContent value="settings"><div className="console-report-stack">
+      {record?<HistoricalSettings data={record} report={report}/>:experiment.isError?
+        <Failed error={experiment.error} retry={()=>void experiment.refetch()}/>:<p role="status">正在读取研究设置…</p>}
+      <ReportFields title="报告信息" fields={[["报告版本",report.result_ref],["数据版本",report.data_ref],
+        ["方案版本",report.plan_ref],["发布时间",formatTimestamp(report.published_at)+" UTC"]]}/>
+    </div></TabsContent>
     <TabsContent value="data"><section className="console-report-stack">{table ? <>
       <div className="flex gap-2">{tables.map(t=><Button variant={t.name===table.name?"secondary":"ghost"} size="sm" key={t.name}
         onClick={()=>setSelected(t.name)}>{tableLabels[t.name]}</Button>)}</div>

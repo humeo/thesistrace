@@ -234,13 +234,13 @@ export async function checkFactorBacktestDesktop(t,session,reference,other,deriv
   const factorAction=/Backtest this factor|用这个因子回测/;
   await page.goto(origin+"/research?"+new URLSearchParams({report:reference}));
   await page.getByRole("button",{name:factorAction}).click();
-  await expect(page).toHaveURL(/\/workspace\?.*chat=/);
-  await expect(page.getByText(/Factor selected for backtest|已选回测因子/)).toBeVisible();
+  await expect(page).toHaveURL(/\/workspace\?chat=/);
+  await expect(page.getByRole("link",{name:/回测来源 ·/})).toBeVisible();
   const original=origin+"/workspace?"+new URLSearchParams(thread);
   await page.goto(original);
   const actions=page.getByRole("button",{name:factorAction});
   await expect(actions).toHaveCount(2);
-  const sources=page.getByText(/Factor selected for backtest|已选回测因子/);
+  const sources=page.getByRole("link",{name:/回测来源 ·/});
   let before=await sources.count();
   for(const [index,ref] of [[0,reference],[1,other],[0,reference]]){
     await actions.nth(index).click();
@@ -250,8 +250,9 @@ export async function checkFactorBacktestDesktop(t,session,reference,other,deriv
   await expect(page).toHaveURL(original);
   await page.screenshot({path:".local/issue-09/factor-backtest.png"});
   await page.goto(origin+"/research?"+new URLSearchParams({experiment:derived}));
+  await page.getByRole("tab",{name:"研究设置"}).click();
   await expect(page.getByText("1000000.00 CNY")).toBeVisible();
-  await page.getByRole("link",{name:reference,exact:true}).click();
+  await page.getByRole("link",{name:"来源实验报告",exact:true}).click();
   await expect(page).toHaveURL(origin+"/research?"+new URLSearchParams({report:reference}));
 }
 
@@ -365,5 +366,16 @@ export async function checkOperatorDataDesktop(t,operator) {
   await published.getByText("financial · succeeded",{exact:true}).click();
   await expect(published.getByText("pending_reports",{exact:true})).toBeVisible();
   if(process.env.THESISTRACE_DATA_EVIDENCE) await page.screenshot({path:process.env.THESISTRACE_DATA_EVIDENCE.replace("published-field","operator-update")});
+  await page.context().close();
+}
+
+export async function answerOperationDesktop(t,session,id,choice){
+  const {origin,device}=await desktop(t);
+  const page=await device(session);
+  await page.goto(origin+"/workspace?"+new URLSearchParams({chat:id}));
+  await expect(page.getByRole("img",{name:"待确认"})).toBeVisible();
+  await page.reload();
+  await page.getByRole("button",{name:choice==="allow"?"允许本次":"拒绝",exact:true}).click();
+  await expect(page.getByText(choice==="allow"?"已允许本次操作":"已拒绝本次操作",{exact:true})).toBeVisible();
   await page.context().close();
 }

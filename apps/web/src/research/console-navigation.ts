@@ -4,7 +4,7 @@ import { request } from "./workspace-request";
 export const projectsUrl = "/api/workspace/projects";
 export const standalone = "standalone";
 export type ProjectLink = { id: string; title: string };
-export type ChatLink = { id: string; title: string | null; project: string; updated_at: number; status: "unread" | "running" | "question" | "failed" | "idle" };
+export type ChatLink = { id: string; title: string | null; project: string; updated_at: number; status: "unread" | "running" | "question" | "approval" | "failed" | "idle" };
 export type ProjectRecord = ProjectLink & {
   instructions: string;
   conversations: Omit<ChatLink, "project">[];
@@ -28,5 +28,5 @@ export function useProjects() {
 }
 
 export function useConversations() {
-  return useQuery<{items: ChatLink[]}>({ queryKey: ["conversations"], refetchInterval: q => q.state.data?.items.some(c => c.status === "running" || c.status === "question") ? 5000 : false, queryFn: ({ signal }) => request<{items: ChatLink[]}>("/api/workspace/conversations", signal) });
+  return useQuery<{items: ChatLink[]}>({ queryKey: ["conversations"], refetchInterval: q => q.state.data?.items.some(c => c.status === "running" || c.status === "question" || c.status === "approval") ? 5000 : false, queryFn: ({ signal }) => request<{items: ChatLink[]}>("/api/workspace/conversations", signal) });
 }

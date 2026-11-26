@@ -127,8 +127,8 @@ test("a chosen factor report prepares a Pi conversation and independently recomp
   assert.deepEqual(derived.derived_from,origin);
   assert.equal(derived.signals.selection,prep.signal_ref);
   async function nav(record){
-    const daily=await api("/api/results/"+record.result_ref+"/tables/portfolio_daily_account?select=net_asset_value");
-    return daily.rows.at(-1).values.net_asset_value;
+    const manifest=await api("/api/results/"+record.result_ref);
+    return manifest.closing_valuation.net_asset_value;
   }
   assert.equal(await nav(derived),"1000722.70");
   const short=structuredClone(args);short.run.period.decision_to=market.manifest.research_sessions[21];
