@@ -17,7 +17,7 @@ test.beforeEach(async ({ page }) => {
   let chats: ChatLink[] = [{ id: "c1", project: "standalone", title: "动量研究", status: "running", updated_at: Date.UTC(2026, 10, 25) }];
   const history: History = { id: "c1", last_entry: 1, messages: [{ id: 1, kind: "user", text: "解释动量" }],
     before: null, running: true, partial: "**研究中**", activities: [], queued: [], awaiting_completion: false, failure: null, can_continue: false };
-  await page.routeWebSocket("**/conversations/c1/live", () => {});
+  await page.routeWebSocket("**/conversations/*/live", () => {});
   await page.route(origin + "/**", async route => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
@@ -30,6 +30,8 @@ test.beforeEach(async ({ page }) => {
     }
     if (path === chatPath + "/read") return route.fulfill({ json: { read: true } });
     if (path === chatPath) return route.fulfill({ json: history });
+    if (path.endsWith("/conversations/pending")) return route.fulfill({ json: { ...history, id: "pending",
+      running: false, partial: "", messages: [], queued: [{ id: 2, kind: "user", text: "开始评估", mode: "followUp" }] } });
     if (path === chatPath + "/messages") {
       const { text, delivery } = req.postDataJSON();
       history.queued.push({ id: 2, kind: "user", text, mode: delivery });
@@ -83,4 +85,12 @@ test("运行中选择 Follow Up，停止后撤回的文字回到输入框", asyn
   await expect(editor).toHaveValue("只比较成本");
   await expect(page.locator(".console-queued")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "发送", exact: true })).toBeEnabled();
+});
+
+test("刷新后显示服务端已受理而尚未开始的会话", async ({page}) => {
+  await page.goto(origin + "/workspace?chat=pending");
+  await expect(page.getByRole("status").filter({hasText:"已受理，等待执行"})).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("status").filter({hasText:"已受理，等待执行"})).toBeVisible();
+  await expect(page.locator(".console-queued")).toContainText("开始评估");
 });

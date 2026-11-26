@@ -135,6 +135,8 @@ function Thread({project,chat,initialRef}:{project:string;chat:string;initialRef
         }}>查看更早消息</Button>}
         {older.isError && <p role="alert">未能读取更早消息。</p>}
         {messages.map((item,index)=><TranscriptEntry key={item.id} item={item} url={url} expanded={index>=lastTurn} refresh={refresh}/>)}
+        {state && !state.running && !state.failure && (state.queued.length > 0 || state.awaiting_completion) &&
+          <p className="text-muted-foreground" role="status">{state.queued.length ? "已受理，等待执行" : "研究已受理，正在等待结果。"}</p>}
         {state?.running && <div role="status">{state.partial ?
           <Suspense fallback={<p>{state.partial}</p>}><Markdown text={state.partial}/></Suspense> :
           (state.activities.length ? null : <span className="text-muted-foreground">正在思考…</span>)}</div>}
