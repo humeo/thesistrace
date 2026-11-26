@@ -236,6 +236,7 @@ class ResultEvidence:
         self._factor_chunks = 0
         self._checkpoint_count = 0
         self._closing_nav = None
+        self._closing_cash = None
         self._closing_peak = None
         self._closing_drawdown = Decimal(0)
 
@@ -363,7 +364,7 @@ class ResultEvidence:
     def observe_closes(self, source, sessions):
         if self.scope.input.research_plan is None:
             return
-        rows = pq.read_table(source, columns=["session", "net_nav"]).to_pylist()
+        rows = pq.read_table(source, columns=["session", "net_nav", "net_cash"]).to_pylist()
         if tuple(str(row["session"]) for row in rows) != tuple(sessions):
             raise ResearchResultError("Strategy valuation sessions differ from the plan")
         self.observe_close_rows(rows)
@@ -373,6 +374,7 @@ class ResultEvidence:
             self._closing_peak = Decimal(self.scope.input.strategy["initial_cash_cny"])
         for row in rows:
             self._closing_nav = Decimal(row["net_nav"]).quantize(Decimal("0.01"))
+            self._closing_cash = Decimal(row["net_cash"]).quantize(Decimal("0.01"))
             self._closing_peak = max(self._closing_peak, self._closing_nav)
             self._closing_drawdown = max(
                 self._closing_drawdown,
@@ -437,7 +439,7 @@ class ResultEvidence:
         return portfolio_report(
             self.scope.input.research_plan, final_values, self.scope.sessions,
             self._strategy.buys_on, self.scope.input.execution_terms,
-            self._closing_nav, self._closing_drawdown,
+            self._closing_nav, self._closing_drawdown, self._closing_cash,
         )
 
     def bind_strategy_partitions(
@@ -627,6 +629,7 @@ class ResultEvidence:
             if (frozen := self.scope.input.research_plan) is not None:
                 payloads["research_report"] = factor_report(
                     frozen, payloads["factor_period_statistics"].value,
+                    report_counts=self._factor.report_counts(),
                 )
         else:
             payloads.update(self._strategy.finish())

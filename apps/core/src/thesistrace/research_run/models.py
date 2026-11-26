@@ -529,8 +529,10 @@ class ImmutableRunInput(BaseModel):
 
     @property
     def collect_factor_samples(self) -> bool:
-        return (self.research_kind == "factor_evaluation" and self.research_plan is not None
-                and self.research_plan.run["evidence_level"] == "detailed")
+        return self.research_plan is not None and any(
+            table["table"] == "factor_samples"
+            for table in self.research_plan.evidence_policy["tables"]
+        )
 
     @property
     def factor_labels(self) -> FactorLabels:

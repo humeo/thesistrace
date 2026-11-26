@@ -89,7 +89,7 @@ export async function capturePage(env,index,offset){
       const prior=await env.RECOVERY.get(key);
       const original=prior?await prior.json():proof.digest?await saveOnce(env.RECOVERY,key,proof):proof;
       const current=new Map(evidence.results.map(e=>[e.evidence_ref,e]));
-      facts.push({...original,evidence:original.evidence.map(e=>e.table_name==="execution_events" && current.has(e.evidence_ref)
+      facts.push({...original,evidence:original.evidence.map(e=>row.owner_kind==="forward_test" && e.table_name==="execution_events" && current.has(e.evidence_ref)
         ?{...e,expires_at:current.get(e.evidence_ref).expires_at}:e)});
     }
   }

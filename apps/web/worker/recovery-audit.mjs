@@ -20,6 +20,10 @@ export async function auditReport(env,{index,digest,evidence}){
   const {manifest,files,table_files,account_file,checkpoint}=envelope;
   if(manifest?.result_ref!==ref || manifest.owner?.kind!==row.owner_kind ||
     (manifest.owner.experiment_id??manifest.owner.forward_test_id)!==row.owner_id || !Array.isArray(manifest.tables))return false;
+  if(row.owner_kind==="experiment"){
+    evidence=evidence.map(entry=>entry.table_name==="execution_events" && entry.availability==="available"
+      ?{...entry,expires_at:new Date(Date.parse(row.published_at)+7*86400000).toISOString()}:entry);
+  }
   const entries=await db.prepare("SELECT evidence_ref,table_name,availability,expires_at,object_key FROM report_evidence WHERE result_ref=? ORDER BY evidence_ref").bind(ref).all();
   if(entries.results.length!==evidence.length)return false;
   for(let i=0;i<evidence.length;i++){

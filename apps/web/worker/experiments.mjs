@@ -14,11 +14,11 @@ import {portfolioInputs,validateStrategyPrograms} from "./portfolio.mjs";
 export {requireScopes};
 function invalid(message, path) { throw new ResearchError("INVALID_PLAN", message, path); }
 
-function factorEvidence(task, level) {
-  const names = ["factor_summary", "factor_daily_stats", "factor_missing_counts"];
-  if (task.metrics.includes("quintile_returns")) names.push("factor_quantile_returns");
-  if (level === "detailed") names.push("factor_samples");
-  return { level, tables: names.map(table => ({ table, retention_days: table === "factor_samples" ? 7 : null, renewable: false })) };
+function factorEvidence(task) {
+  const names = ["factor_summary", "factor_coverage"];
+  if (task.metrics.includes("mean_daily_rank_ic")) names.push("factor_daily_stats");
+  if (task.metrics.includes("quintile_returns")) names.push("factor_quantile_summary");
+  return { level: "standard", tables: names.map(table => ({ table, retention_days: null, renewable: false })) };
 }
 
 async function resolveOrigin(db, owner, origin, useScope) {
@@ -119,7 +119,7 @@ async function compileHistorical(env,owner,input,run,useScope) {
       manifest=>validateFactor(task,run,manifest,subject.definition)));
     task.signal={signal_ref:subject.signal_ref};
     resolved={subject};
-    evidence=factorEvidence(task,run.evidence_level);
+    evidence=factorEvidence(task);
   }else{
     ({version,assessment,resolved,evidence,account,resolved_rules}=await portfolioInputs(env,owner,plan,run,resolve,useScope));
   }

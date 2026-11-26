@@ -84,6 +84,8 @@ test("a mounted data generation produces a published 5-session Rank IC without r
   assert.equal(rows.rows[0].values.value,published.metrics[0].value);
   const daily = await (await rest("/api/results/" + ref + "/tables/factor_daily_stats")).json();
   assert.equal(daily.rows.length,7);
+  assert.deepEqual(daily.columns.map(column=>column.name),["session","horizon_sessions","rank_ic"]);
+  assert.ok(daily.rows.every(row=>!Object.hasOwn(row,"evidence_ref")));
   assert.equal(daily.rows[0].values.rank_ic,published.metrics[0].value);
   assert.deepEqual(daily.rows.slice(1).map(r=>r.values.rank_ic),Array(6).fill(null));
   assert.deepEqual(await call("get_experiment",{id:receipt.experiment_id}),published);
@@ -95,55 +97,44 @@ test("a mounted data generation produces a published 5-session Rank IC without r
   delete multi.expected_compile_hash;
   multi.request_id="multi-horizon";
   multi.plan.task.label.holding_sessions=[1,5,20];
+  multi.plan.task.metrics.push("quintile_returns");
   multi.run.evidence_level="detailed";
   const accepted=await call("run_experiment",multi);
   await poll();
   const evaluated=await call("get_experiment",{id:accepted.experiment_id});
   assert.equal(evaluated.state,"succeeded");
   const summary=await call("read_result",{result_ref:evaluated.result_ref,table:"factor_summary",
-    select:["metric_id","horizon_sessions","value","valid_sessions","reason"]});
+    select:["metric_id","horizon_sessions","value","valid_sessions","reason"],where:{metric_id:"mean_daily_rank_ic"}});
   assert.deepEqual(summary.rows.map(r=>r.values.horizon_sessions),[1,5,20]);
   const [one,five,twenty]=summary.rows.map(r=>r.values);
   assert.ok(one.valid_sessions>five.valid_sessions);
   assert.equal(five.value,published.metrics[0].value);
   assert.equal(twenty.valid_sessions,0);
   assert.equal(twenty.reason,"no_valid_sessions");
+  const coverage=await call("read_result",{result_ref:evaluated.result_ref,table:"factor_coverage"});
+  assert.deepEqual(coverage.rows.map(r=>r.values),[
+    {horizon_sessions:1,eligible:210,scored:210,labeled:150,paired:150},
+    {horizon_sessions:5,eligible:210,scored:210,labeled:30,paired:30},
+    {horizon_sessions:20,eligible:210,scored:210,labeled:0,paired:0},
+  ]);
+  const groups=await call("read_result",{result_ref:evaluated.result_ref,table:"factor_quantile_summary"});
+  assert.equal(groups.rows.length,15);
+  assert.deepEqual(groups.columns.map(c=>c.name),["horizon_sessions","quantile","mean_return","valid_sessions"]);
+  assert.deepEqual(groups.rows.map(r=>r.values.valid_sessions),[...Array(5).fill(5),...Array(5).fill(1),...Array(5).fill(0)]);
+  assert.ok(groups.rows.slice(10).every(r=>r.values.mean_return===null));
   const ranked=await call("list_experiments",{metric:{key:{id:"mean_daily_rank_ic",version:"1",horizon_sessions:5}}});
   assert.deepEqual(ranked.items.map(r=>r.experiment_id),[receipt.experiment_id,accepted.experiment_id].sort());
   for(const record of ranked.items)assert.equal(record.metrics[0].value,five.value);
-  const originalEvidence=await call("read_evidence",{evidence_ref:"factor_samples."+ref});
-  assert.deepEqual([originalEvidence.availability,originalEvidence.rows,originalEvidence.next_cursor],["not_recorded",[],null]);
-  const manifestDetails=await call("read_result",{result_ref:evaluated.result_ref});
-  const evidence=manifestDetails.tables.find(t=>t.name==="factor_samples");
-  assert.equal(Date.parse(evidence.expires_at)-Date.parse(manifestDetails.published_at),7*86400000);
-  const version=await env.DB.prepare("SELECT manifest_key FROM published_results WHERE result_ref=?").bind(evaluated.result_ref).first();
-  const privateReport=await (await env.REPORTS.get(version.manifest_key)).json();
-  assert.ok(Date.parse(privateReport.manifest.published_at)<Date.parse(manifestDetails.published_at),"upload precedes successful publication");
-  assert.ok(Date.parse(privateReport.manifest.tables.find(t=>t.name==="factor_samples").expires_at)<Date.parse(evidence.expires_at));
-  assert.ok(privateReport.files.factor_samples.row_index);
-  const dataKey=privateReport.table_files.factor_samples;
-  const reads=[];
-  const bucket=env.REPORTS;
-  env.REPORTS={...bucket,async get(key,options){
-    const result=await bucket.get(key,options);
-    reads.push({key,range:options?.range,bytes:options?.range?.length??result?.size});
-    return result;
-  }};
-  const sampleQuery={evidence_ref:evidence.evidence_ref,limit:1,select:["session","asset","score"],where:{session:input.run.period.decision_to}};
-  const sample=await call("read_evidence",sampleQuery);
-  assert.equal(sample.availability,"available");
-  assert.ok(sample.next_cursor);
-  assert.equal(sample.rows[0].values.session,input.run.period.decision_to);
-  assert.ok(reads.some(r=>r.key===dataKey && r.range));
-  const readBytes=reads.filter(r=>r.key===dataKey).reduce((sum,r)=>sum+r.bytes,0);
-  assert.ok(readBytes<privateReport.files.factor_samples.bytes/2);
-  const {asset}=sample.rows[0].values;
-  const where={session:input.run.period.decision_to,asset,horizon_sessions:5};
-  const match=await call("read_evidence",{...sampleQuery,where});
-  const lens=new URLSearchParams({where:JSON.stringify(where),limit:"1"});
-  for(const field of sampleQuery.select)lens.append("select",field);
-  assert.deepEqual(await (await rest("/api/evidence/"+evidence.evidence_ref+"?"+lens)).json(),match);
-  assert.equal(match.rows[0].values.asset,asset);
-  console.log("Offline R2 sample range",JSON.stringify({table_bytes:privateReport.files.factor_samples.bytes,range_bytes:readBytes,
-    reads:reads.filter(r=>r.range).map(r=>r.range)}));
+  for(const result of [report,await call("read_result",{result_ref:evaluated.result_ref})]){
+    assert.ok(result.tables.every(t=>!["factor_quantile_returns","factor_samples","factor_missing_counts"].includes(t.name)));
+    const manifestKey=await env.DB.prepare("SELECT manifest_key FROM published_results WHERE result_ref=?")
+      .bind(result.result_ref).first("manifest_key");
+    const envelope=await (await env.REPORTS.get(manifestKey)).json();
+    assert.ok(Object.keys(envelope.files).every(name=>!["factor_samples","factor_missing_counts"].includes(name)));
+    assert.equal(await env.DB.prepare("SELECT count(*) AS n FROM report_evidence WHERE result_ref=?")
+      .bind(result.result_ref).first("n"),0);
+    const removed=await rest("/api/evidence/"+encodeURIComponent("factor_samples."+result.result_ref));
+    assert.equal(removed.status,404);
+  }
+  assert.deepEqual(accepted.evidence_policy.level,"standard");
 });

@@ -70,12 +70,13 @@ test("independent D1 and report-object rollbacks preserve deletion, registration
     initial_state:registration.initial_state,period:{decision_from:"2025-09-01",decision_to:"2025-09-02"}}});
   await poll();
   const portfolioRef=(await api(rest,"/api/experiments/"+portfolio.experiment_id)).result_ref;
-  const trades=await env.DB.prepare("SELECT evidence_ref FROM report_evidence WHERE result_ref=? AND table_name='execution_events'").bind(portfolioRef).first("evidence_ref");
+  const trades=await env.DB.prepare("SELECT evidence_ref FROM report_evidence WHERE result_ref=? AND table_name='execution_events'").bind(trackingReport).first("evidence_ref");
   // Give the first checkpoint a shorter, still valid retention interval. A subsequent read renews this ledger.
   await env.DB.prepare("UPDATE report_evidence SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+2 days') WHERE evidence_ref=?").bind(trades).run();
   const pending=await api(rest,"/api/experiments",{...market.input,request_id:"old-queued"});
-  const evidence=await env.DB.prepare("SELECT * FROM report_evidence WHERE result_ref=? AND table_name='factor_samples'").bind(healthy.result_ref).first();
+  const evidence=await env.DB.prepare("SELECT * FROM report_evidence WHERE result_ref=? AND table_name='execution_events'").bind(portfolioRef).first();
   const deadline=Date.parse(evidence.expires_at),bytes=await (await env.REPORTS.get(evidence.object_key)).arrayBuffer();
+  const realNow=Date.now();
   t.mock.timers.enable({apis:["Date"],now:deadline-60000});rest=await restFor(subject);
   const reader=await clientFor(subject,"research:read"),revoked=await clientFor(subject,"research:read");
   const args={evidence_ref:evidence.evidence_ref,limit:1};
@@ -83,6 +84,12 @@ test("independent D1 and report-object rollbacks preserve deletion, registration
   assert.ok(first.next_cursor);
   const folder=await api(rest,"/api/research-folders",{name:"remove-on-restore",request_id:"make-folder"});
   const image=await backupD1(env.DB);
+  t.mock.timers.setTime(realNow);rest=await restFor(subject);
+  const readDeadline=()=>env.DB.prepare("SELECT expires_at FROM report_evidence WHERE evidence_ref=?").bind(trades).first("expires_at");
+  const oldDeadline=await readDeadline();
+  assert.equal((await api(rest,"/api/evidence/"+trades)).availability,"available");
+  const renewed=await readDeadline();assert.ok(Date.parse(renewed)>Date.parse(oldDeadline));
+  t.mock.timers.setTime(deadline-60000);rest=await restFor(subject);
   const remove=(path,id)=>rest(path,{method:"DELETE",headers:{"Idempotency-Key":id}});
   assert.equal((await remove("/api/research-folders/"+folder.folder_id,"remove-folder")).status,204);
   await api(rest,trackPath+"/stop",{request_id:"stop"});
@@ -107,10 +114,7 @@ test("independent D1 and report-object rollbacks preserve deletion, registration
   await assert.rejects(revoked.callTool({name:"read_evidence",arguments:{...args,cursor:first.next_cursor}}));
   assert.ok((await tool(reader,"read_evidence",{...args,cursor:first.next_cursor})).rows.length);
   t.mock.timers.reset();rest=await restFor(subject);
-  const readDeadline=()=>env.DB.prepare("SELECT expires_at FROM report_evidence WHERE evidence_ref=?").bind(trades).first("expires_at");
-  const oldDeadline=await readDeadline();
-  assert.equal((await api(rest,"/api/evidence/"+trades)).availability,"available");
-  const renewed=await readDeadline();assert.ok(Date.parse(renewed)>Date.parse(oldDeadline));
+  assert.equal(await readDeadline(),renewed);
   t.mock.timers.enable({apis:["Date"],now:deadline+1000});rest=await restFor(subject);
   await env.REPORTS.delete(evidence.object_key); // Private object lifecycle has already removed the expired rows.
   const broken=await env.DB.prepare("SELECT manifest_key FROM published_results WHERE result_ref=?").bind(damaged.result_ref).first("manifest_key");

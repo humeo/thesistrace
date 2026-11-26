@@ -6,9 +6,8 @@ from core_runtime import create_initialized_test_app, drop_product_schemas, isol
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from research_agent_mcp_runtime import (
-    assert_worker_succeeded,
     publish_current_data,
-    run_research_worker_once,
+    publish_next_core_research_run,
 )
 from test_core_research_agent_mcp_runs import _mcp_client
 from test_research_plans import momentum
@@ -90,7 +89,7 @@ async def _exercise_experiments(rest, settings, sessions, tmp_path):
         assert (
             submit({**arguments, "name": "changed"}, 409)["error"]["code"] == "IDEMPOTENCY_CONFLICT"
         )
-        assert_worker_succeeded(run_research_worker_once(settings))
+        publish_next_core_research_run(settings)
         published = await call("get_experiment", {"id": id})
         assert published["state"] == "succeeded" and published["result_ref"], published
         ref = published["result_ref"]
@@ -104,9 +103,8 @@ async def _exercise_experiments(rest, settings, sessions, tmp_path):
         )
         assert {t["name"] for t in manifest["tables"]} == {
             "factor_summary",
+            "factor_coverage",
             "factor_daily_stats",
-            "factor_missing_counts",
-            "factor_samples",
         }
         assert manifest["coverage"]["eligible"] == 357 and manifest["coverage"]["paired"] == 51
         assert [metric["key"] for metric in manifest["metrics"]] == [
@@ -115,7 +113,12 @@ async def _exercise_experiments(rest, settings, sessions, tmp_path):
         summary = await call("read_result", {"result_ref": ref, "table": "factor_summary"})
         assert summary["rows"][0]["values"]["valid_sessions"] == 0
         assert summary["rows"][0]["values"]["reason"] == "no_valid_sessions"
-        projection = ["session", "eligible", "scored", "labeled", "paired"]
+        coverage = await call("read_result", {"result_ref": ref, "table": "factor_coverage"})
+        assert coverage["rows"] == [
+            {"values": {"horizon_sessions": 5, "eligible": 357, "scored": 357,
+                        "labeled": 51, "paired": 51}}
+        ]
+        projection = ["session", "rank_ic"]
         daily_args = {
             "result_ref": ref,
             "table": "factor_daily_stats",
@@ -125,14 +128,9 @@ async def _exercise_experiments(rest, settings, sessions, tmp_path):
         page1 = await call("read_result", daily_args)
         assert page1["rows"] == [
             {
-                "evidence_ref": next(t["evidence_ref"] for t in manifest["tables"]
-                                     if t["name"] == "factor_samples"),
                 "values": {
                     "session": sessions[20],
-                    "eligible": 51,
-                    "scored": 51,
-                    "labeled": 51,
-                    "paired": 51,
+                    "rank_ic": None,
                 }
             }
         ]
@@ -146,16 +144,7 @@ async def _exercise_experiments(rest, settings, sessions, tmp_path):
         )
         assert page2.status_code == 200, page2.text
         assert page2.json()["rows"][0]["values"]["session"] == sessions[21]
-        assert page2.json()["rows"][0]["values"]["paired"] == 0
-        reasons = await call(
-            "read_result",
-            {
-                "result_ref": ref,
-                "table": "factor_missing_counts",
-                "where": {"session": sessions[21], "stage": "label"},
-            },
-        )
-        assert reasons["rows"][0]["values"]["count"] == 51
+        assert page2.json()["rows"][0]["values"]["rank_ic"] is None
         miss = rest.get(
             f"/api/results/{ref}/tables/factor_daily_stats", params={"select": "unknown"}
         )
@@ -265,7 +254,7 @@ def test_concurrent_submission_and_worker_loss_before_result_commit(tmp_path):
                     ).rowcount
                     == 1
                 )
-            assert_worker_succeeded(run_research_worker_once(settings))
+            publish_next_core_research_run(settings)
             after = rest.get(f"/api/experiments/{experiment_id}").json()
             assert after["state"] == "succeeded"
             published = rest.get(f"/api/results/{after['result_ref']}")

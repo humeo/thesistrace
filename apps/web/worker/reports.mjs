@@ -37,7 +37,8 @@ export async function bootstrap(env, subject) {
 }
 
 export async function purgeExpiredSamples(env) {
-  const due=await env.DB.prepare(`SELECT evidence_ref,object_key FROM report_evidence WHERE table_name IN ('factor_samples','execution_events')
+  const due=await env.DB.prepare(`SELECT evidence_ref,object_key FROM report_evidence
+    WHERE table_name IN ('factor_samples','execution_events')
     AND expires_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now') AND purged_at IS NULL ORDER BY expires_at LIMIT 20`).all();
   for(const row of due.results){
     await env.REPORTS.delete([row.object_key,row.object_key+".index.jsonl"]);
@@ -81,7 +82,7 @@ export async function readResult(env, actor, query) {
       const declared=declaredEvidence.find(t=>t.name===entry.table_name && t.evidence_ref===entry.evidence_ref);
       if(!declared || entry.object_key!==(table_files[entry.table_name]??null))throw new ResearchError("TEMPORARILY_UNAVAILABLE","Evidence identity does not match its report");
       declared.expires_at=entry.expires_at;
-      declared.availability=entry.expires_at && Date.now()>=Date.parse(entry.expires_at)?"expired":entry.availability;
+      declared.availability=entry.purged_at || (entry.expires_at && Date.now()>=Date.parse(entry.expires_at))?"expired":entry.availability;
     }
   }
   if(!evidence && !query.table)return manifest;
@@ -122,10 +123,20 @@ export async function readResult(env, actor, query) {
     }
     return paging.render(pairs,limit,record.result_ref,render);
   }
-  const pairs=await matchingRows(env.REPORTS,{key:table_files[table.name],file:files?.[table.name],ref:record.result_ref,table:table.name},
-    selection,paging.position?.after,limit);
+  const fixedExecution=evidence && table.name==="execution_events" && record.owner_kind==="experiment";
+  let pairs;
+  try{
+    pairs=await matchingRows(env.REPORTS,{key:table_files[table.name],file:files?.[table.name],ref:record.result_ref,table:table.name},
+      selection,paging.position?.after,limit);
+  }catch(error){
+    if(!fixedExecution || Date.now()<Date.parse(table.expires_at))throw error;
+  }
+  if(fixedExecution && (!pairs || Date.now()>=Date.parse(table.expires_at))){
+    table.availability="expired";
+    return render([],null);
+  }
   const page=await paging.render(pairs,limit,record.result_ref,render);
-  if(evidence && table.name==="execution_events" && table.expires_at){
+  if(evidence && table.name==="execution_events" && record.owner_kind==="forward_test" && table.expires_at){
     const renewed=await env.DB.prepare(`UPDATE report_evidence SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+7 days')
       WHERE evidence_ref=? AND availability='available' AND purged_at IS NULL AND expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')`).bind(table.evidence_ref).run();
     if(!renewed.meta.changes){table.availability="expired";return render([],null);}

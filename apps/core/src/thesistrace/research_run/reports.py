@@ -358,6 +358,7 @@ class ResearchResults:
                         key: report[key]
                         for key in (
                             "last_valued_at",
+                            "closing_valuation",
                             "return_baseline",
                             "benchmark_baseline",
                             "valuation_basis",
@@ -420,10 +421,12 @@ class ResearchResults:
                 )
             if name == "portfolio_daily_account" and record["owner"]["kind"] == "forward_test":
                 return forward_daily(after)
-            if name in {"portfolio_daily_account", "terminal_holdings"}:
+            if name in {"portfolio_daily_account", "portfolio_return_curve", "terminal_holdings"}:
                 return _portfolio_rows(self._publication, ref, report, name, after, filters)
             if name in {"factor_summary", "portfolio_summary"}:
                 return sorted(report["summary"], key=lambda item: [item[k] for k in primary_key])
+            if name in {"factor_coverage", "factor_quantile_summary"}:
+                return report["period_rows"][name]
             else:
 
                 def days(horizon):
@@ -476,7 +479,9 @@ class ResearchResults:
                 if (after is None or key > after) and _matches(row, filters, timestamp_fields):
                     projected = DataRow(values={k: row[k] for k in selection})
                     if (
-                        name in {"factor_daily_stats", "portfolio_daily_account"}
+                        (name == "portfolio_daily_account" or (
+                            name == "factor_daily_stats" and "paired" in columns
+                        ))
                         and sample_ref is not None
                     ):
                         projected.evidence_ref = row.get("source_evidence", sample_ref)
@@ -635,7 +640,11 @@ class ResearchResults:
             return page(samples, {**metadata, "availability": "available"})
 
         _, value = self._retention.read_detail(
-            ref, read_detail, renew=renew_detail and name == "execution_events"
+            ref, read_detail, renew=(
+                renew_detail
+                and name == "execution_events"
+                and record["owner"]["kind"] == "forward_test"
+            )
         )
         return value if value is not None else empty("expired")
 
@@ -672,9 +681,11 @@ def _portfolio_rows(publication, ref, report, name, after, filters):
     if after:
         low = max(low, after[0])
     if low <= high:
-        yield from portfolio_daily_rows(
-            portfolio_observations(publication, ref, low, high), report, low, high
-        )
+        observations = portfolio_observations(publication, ref, low, high)
+        if name == "portfolio_return_curve":
+            yield from portfolio_return_rows(observations, report, low, high)
+        else:
+            yield from portfolio_daily_rows(observations, report, low, high)
 
 
 def terminal_holdings_rows(positions, report):
@@ -697,6 +708,25 @@ def terminal_holdings_rows(positions, report):
             and report["valuation_basis"] == "session_close"
             and snapshot_at == report["last_valued_at"]
             else None,
+        }
+
+
+def portfolio_return_rows(observations, report, low, high):
+    initial = Decimal(report["return_baseline"]["net_asset_value"])
+    basis = (report["benchmark_baseline"] or {}).get("level")
+    for row in observations:
+        session = row["session"]
+        if session > high:
+            break
+        if session < low:
+            continue
+        level = report["benchmark_levels"].get(session)
+        nav = Decimal(row["net_nav"]).quantize(Decimal("0.01"))
+        yield {
+            "session": session,
+            "strategy_return": float(nav / initial - 1),
+            "benchmark_return": float(Decimal(level) / Decimal(str(basis)) - 1)
+            if level is not None and basis is not None else None,
         }
 
 

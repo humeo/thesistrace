@@ -221,6 +221,6 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
     if(handover)await handover(manifest);
     await checkOpeningTime(env,manifest,plan.task.strategy,run.period);
   });
-  return {version,assessment,resolved,resolved_rules,account:source,evidence:{level:"standard",tables:["portfolio_summary","portfolio_daily_account","terminal_holdings","execution_events"]
-    .map(table=>({table,retention_days:table==="execution_events"?7:null,renewable:table==="execution_events"}))}};
+  return {version,assessment,resolved,resolved_rules,account:source,evidence:{level:"standard",tables:["portfolio_summary","portfolio_return_curve","terminal_holdings","execution_events"]
+    .map(table=>({table,retention_days:table==="execution_events"?7:null,renewable:false}))}};
 }

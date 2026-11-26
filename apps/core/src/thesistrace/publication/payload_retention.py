@@ -1,4 +1,4 @@
-"""Seven-day idle retention for explicitly designated diagnostic payloads.
+"""Seven-day retention for explicitly designated diagnostic payloads.
 
 Expiry releases live object references, retaining verified tombstones in the
 immutable manifest inventory. Reporting payloads and snapshot identities survive.
@@ -19,6 +19,8 @@ from thesistrace.publication.service import (
 
 T = TypeVar("T")
 
+_FIXED_DEADLINE = "published_at + interval '168 hours'"
+
 
 class PayloadRetention:
     def __init__(self, database, publication: Publication):
@@ -26,9 +28,11 @@ class PayloadRetention:
         self._publication = publication
 
     def describe(self, reference: PublishedRef):
+        deadline = _FIXED_DEADLINE if reference.kind == "research.result" else "expires_at"
         with self._database.transaction() as tx:
             return tx.execute(
-                "SELECT expires_at, CASE WHEN expired_at IS NOT NULL OR expires_at <= "
+                f"SELECT {deadline} AS expires_at, "
+                f"CASE WHEN expired_at IS NOT NULL OR {deadline} <= "
                 "clock_timestamp() THEN 'expired' ELSE 'available' END AS status "
                 "FROM publication.payload_retention WHERE manifest_sha256=%s",
                 (reference.manifest_sha256,),
@@ -42,12 +46,18 @@ class PayloadRetention:
         payload_name: str | None = None,
         renew: bool = True,
     ) -> tuple[dict | None, T | None]:
+        fixed = reference.kind == "research.result"
+        renew = renew and not fixed
+        deadline = _FIXED_DEADLINE if fixed else "expires_at"
         with self._database.transaction() as tx:
             # Hold this row through bounded I/O; expiry and manifest release wait.
             row = tx.execute(
-                "SELECT * FROM publication.payload_retention WHERE manifest_sha256 = %s FOR UPDATE",
+                f"SELECT *, {deadline} AS deadline FROM publication.payload_retention "
+                "WHERE manifest_sha256 = %s FOR UPDATE",
                 (reference.manifest_sha256,),
             ).fetchone()
+            if row is not None:
+                row["expires_at"] = row.pop("deadline")
             with self._publication.verified_read_scope(tx, reference):
                 if (
                     row is not None
@@ -74,6 +84,10 @@ class PayloadRetention:
                     if row is None:
                         raise
                     return {**row, "status": "expired"}, None
+                if row is not None and fixed and tx.execute(
+                    "SELECT clock_timestamp() >= %s AS expired", (row["expires_at"],)
+                ).fetchone()["expired"]:
+                    return {**row, "status": "expired"}, None
                 if row is not None and renew:
                     row = tx.execute(
                         "UPDATE publication.payload_retention SET last_read_at = t.now, "
@@ -86,10 +100,14 @@ class PayloadRetention:
 
     def expire_one_in_transaction(self, tx) -> bool:
         lock_publication_mutation(tx)
+        deadline = (
+            f"CASE WHEN m.kind='research.result' THEN {_FIXED_DEADLINE} ELSE p.expires_at END"
+        )
         row = tx.execute(
-            "SELECT * FROM publication.payload_retention "
-            "WHERE expired_at IS NULL AND expires_at <= clock_timestamp() "
-            "ORDER BY expires_at, manifest_sha256 LIMIT 1 FOR UPDATE SKIP LOCKED"
+            "SELECT p.* FROM publication.payload_retention p "
+            "JOIN publication.manifests m ON m.sha256=p.manifest_sha256 "
+            f"WHERE p.expired_at IS NULL AND {deadline} <= clock_timestamp() "
+            f"ORDER BY {deadline}, p.manifest_sha256 LIMIT 1 FOR UPDATE OF p SKIP LOCKED"
         ).fetchone()
         if row is None:
             return False

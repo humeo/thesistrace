@@ -131,6 +131,9 @@ class FactorEvidencePublication:
         self._descriptors: list[dict[str, object]] = []
         self._payloads: dict[str, StagedPayload | ParquetRowsPayload] = {}
 
+    def report_counts(self) -> dict[int, dict]:
+        return self._accumulator.report_counts()
+
     def add(
         self, payload: StagedPayload | ParquetRowsPayload, rows: list[dict[str, object]]
     ) -> None:

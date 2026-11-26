@@ -20,12 +20,25 @@ class FactorPeriodAccumulator:
         self._states: dict[tuple[int, str, str], dict[str, object]] = {}
         self._coverage: dict[tuple[int, str, str], dict[str, object]] = {}
         self._last_session: dict[int, str] = {}
+        self._report_counts: dict[int, dict] = {}
 
     def add(self, rows: list[dict[str, object]]) -> None:
         observations = validate_factor_observations(rows)
         previous = dict(self._last_session)
         for row in observations:
             horizon, session = row["horizon"], row["session"]
+            counts = self._report_counts.setdefault(
+                horizon, {"labeled": 0, "group_valid_sessions": dict.fromkeys(range(1, 6), 0)}
+            )
+            counts["labeled"] += (
+                row["alpha_candidate_count"]
+                - sum(row["label_exclusions"].values())
+                - sum(row["unscored_label_exclusions"].values())
+            )
+            for group in counts["group_valid_sessions"]:
+                counts["group_valid_sessions"][group] += int(
+                    row["quantile_returns"][f"q{group}"] is not None
+                )
             date.fromisoformat(session)
             if session <= previous.get(horizon, ""):
                 raise ValueError("Factor period observations must be unique and ordered")
@@ -74,6 +87,9 @@ class FactorPeriodAccumulator:
                     for reason, count in row[name].items():
                         coverage[name][reason] = coverage[name].get(reason, 0) + count
         self._last_session = previous
+
+    def report_counts(self) -> dict[int, dict]:
+        return deepcopy(self._report_counts)
 
     def full_summary(self, *, alpha_checksums: dict[int, str]) -> dict[str, object]:
         horizons = {}

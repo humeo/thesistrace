@@ -26,6 +26,7 @@ from thesistrace.research_run.reporting import continue_portfolio_report
 from thesistrace.research_run.reports import (
     execution_event_rows,
     portfolio_daily_rows,
+    portfolio_return_rows,
     terminal_holdings_rows,
 )
 from thesistrace.research_run.service import (
@@ -247,12 +248,14 @@ def stage_portfolio(claim, dataset, frozen, final, daily, report, events, write,
     )
     values = {
         "portfolio_summary": report["summary"],
-        "portfolio_daily_account": portfolio_daily_rows(
-            daily, report, daily[0]["session"], report["last_valued_at"][:10]
-        ),
         "terminal_holdings": terminal_holdings_rows(positions, report),
         "execution_events": event_rows(events, report),
     }
+    daily_window = (daily[0]["session"], report["last_valued_at"][:10])
+    if checkpoint:
+        values["portfolio_daily_account"] = portfolio_daily_rows(daily, report, *daily_window)
+    else:
+        values["portfolio_return_curve"] = portfolio_return_rows(daily, report, *daily_window)
     published_at = datetime.now(UTC).isoformat()
     if checkpoint:
         values["input_versions"] = [
@@ -295,6 +298,7 @@ def stage_portfolio(claim, dataset, frozen, final, daily, report, events, write,
         ),
         "published_at": published_at,
         "account_snapshot": account,
+        **({"closing_valuation": report["closing_valuation"]} if not checkpoint else {}),
         **{
             k: report[k]
             for k in (

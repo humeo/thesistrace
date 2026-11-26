@@ -191,7 +191,7 @@ class ForwardTests:
                 "initial_state": command.initial_state,
                 "calculation_initial_state": command.initial_state,
                 "data_source_ref": command.data_source_ref,
-                "evidence_policy": evidence_policy(plan["task"], {}),
+                "evidence_policy": evidence_policy(plan["task"], tracking=True),
                 "dependencies": [v.model_dump(mode="json") for v in preview.dependencies],
                 "warmup_sessions": preview.warmup_sessions,
                 "field_lookbacks": compilation.field_lookbacks,

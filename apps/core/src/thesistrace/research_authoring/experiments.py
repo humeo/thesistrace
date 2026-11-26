@@ -125,29 +125,27 @@ class ExperimentDetail(BaseModel):
     resolved_signals: dict | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
-def evidence_policy(task: dict, run: dict) -> dict:
+def evidence_policy(task: dict, *, tracking: bool = False) -> dict:
     if task["kind"] == "factor_evaluation":
-        level = run["evidence_level"]
-        tables = ["factor_summary", "factor_daily_stats", "factor_missing_counts"]
+        tables = ["factor_summary", "factor_coverage"]
+        if "mean_daily_rank_ic" in task["metrics"]:
+            tables.append("factor_daily_stats")
         if "quintile_returns" in task["metrics"]:
-            tables.append("factor_quantile_returns")
-        if level == "detailed":
-            tables.append("factor_samples")
+            tables.append("factor_quantile_summary")
     else:
-        level = "standard"
         tables = [
             "portfolio_summary",
-            "portfolio_daily_account",
+            "portfolio_daily_account" if tracking else "portfolio_return_curve",
             "terminal_holdings",
             "execution_events",
         ]
     return {
-        "level": level,
+        "level": "standard",
         "tables": [
             {
                 "table": table,
-                "retention_days": 7 if table in {"factor_samples", "execution_events"} else None,
-                "renewable": table == "execution_events",
+                "retention_days": 7 if table == "execution_events" else None,
+                "renewable": tracking and table == "execution_events",
             }
             for table in tables
         ],
@@ -397,7 +395,7 @@ class ResearchExperiments:
             resolved_rules=compilation.resolved_rules or {},
             compile_hash=preview.compile_hash,
             derived_from=command.derived_from,
-            evidence_policy=evidence_policy(task, run),
+            evidence_policy=evidence_policy(task),
         )
         common = dict(
             request_id=command.request_id,

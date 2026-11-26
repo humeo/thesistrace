@@ -19,9 +19,9 @@ def runtime(core_settings):
         yield runtime
 
 
-def record(runtime):
+def record(runtime, *, kind="research.result"):
     prepared = runtime.publication.prepare(
-        kind="research.result",
+        kind=kind,
         provenance={"test": uuid4().hex},
         payloads={
             "strategy_orders": JsonPayload({"orders": [uuid4().hex]}),
@@ -95,7 +95,7 @@ def test_retained_reads_verify_inventory_once_and_keep_reference_and_transaction
 
 
 def test_only_successful_detail_reads_renew_and_expiry_reclaims_only_diagnostics(runtime):
-    ref = record(runtime)
+    ref = record(runtime, kind="daily-track.checkpoint")
     retention = PayloadRetention(runtime.database, runtime.publication)
     before = metadata(runtime, ref)
     assert (
@@ -151,6 +151,28 @@ def test_only_successful_detail_reads_renew_and_expiry_reclaims_only_diagnostics
     assert metadata(runtime, ref) is None
 
 
+def test_historical_evidence_uses_publication_deadline_after_legacy_renewal(runtime):
+    ref = record(runtime)
+    retention = PayloadRetention(runtime.database, runtime.publication)
+    before = retention.describe(ref)
+    assert retention.read_detail(ref, lambda _: "available")[1] == "available"
+    assert retention.describe(ref) == before
+    assert metadata(runtime, ref)["last_read_at"] is None
+    with runtime.database.transaction() as tx:
+        tx.execute(
+            "UPDATE publication.payload_retention SET published_at=now()-interval '8 days', "
+            "expires_at=now()+interval '6 days' WHERE manifest_sha256=%s",
+            (ref.manifest_sha256,),
+        )
+    assert retention.describe(ref)["status"] == "expired"
+    info, value = retention.read_detail(ref, lambda _: pytest.fail("expired evidence was read"))
+    assert info["status"] == "expired" and value is None
+    with runtime.database.transaction() as tx:
+        assert retention.expire_one_in_transaction(tx)
+    assert metadata(runtime, ref)["expired_at"] is not None
+    assert runtime.publication.read_selected(ref, frozenset({"strategy_summary"}))
+
+
 def test_expiry_preserves_shared_bytes_and_serializes_with_detail_reads(runtime):
     ref = record(runtime)
     content = runtime.publication.read(ref).payloads["strategy_orders"].content
@@ -167,7 +189,8 @@ def test_expiry_preserves_shared_bytes_and_serializes_with_detail_reads(runtime)
     started, finish = Event(), Event()
     with runtime.database.transaction() as tx:
         tx.execute(
-            "UPDATE publication.payload_retention SET expires_at = "
+            "UPDATE publication.payload_retention SET "
+            "published_at=clock_timestamp()-interval '168 hours'+interval '1 second', expires_at="
             "clock_timestamp() + interval '1 second' WHERE manifest_sha256 = %s",
             (ref.manifest_sha256,),
         )
@@ -202,7 +225,8 @@ def test_expiry_preserves_shared_bytes_and_serializes_with_detail_reads(runtime)
                 assert not retention.expire_one_in_transaction(tx)
         finally:
             finish.set()
-        assert future.result(timeout=10)[1].payloads["strategy_orders"].content == content
+        status, value = future.result(timeout=10)
+        assert status["status"] == "expired" and value is None
     expire(runtime, ref)
     with runtime.database.transaction() as tx:
         assert retention.expire_one_in_transaction(tx)

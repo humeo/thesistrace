@@ -79,7 +79,7 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 
 研究者本人可查自己的报告。委托查询本研究者的资源但缺少来源授权时返回 403。对其他研究者的、已删除的或未知的引用返回 404。权限检查先于游标、证据可用性和续期。把 `account_ref` 用作新实验起点，还须有 `research:execute` 和该账户来源的读取权。
 
-`ResultManifest` 固定 `result_ref, owner, kind, plan_ref, published_at, data_ref, coverage, metrics[], tables[], account_snapshot`。`owner` 按 `kind` 携带 `experiment_id` 或 `forward_test_id`。历史的 `data_ref` 是本次固定的快照，前瞻的 `data_ref` 是这一结果版本最后处理的快照，逐日来源通过 `input_versions` 表读取。策略清单还须返回下表的实际估值口径、账户快照、最后估值时间、账户收益基准及指数基点。因子清单给 `account_snapshot=null` 并省略 `valuation_basis, last_valued_at, return_baseline, benchmark_baseline`。清单的 `metrics[].key` 只含 `id,version`，每个所选并发布的算法都出现一次，包括没有有效观测的指标。`MetricDefinition={key:{id,version},unit,method,minimum_pairs,result_table}`。`minimum_pairs` 为非负整数或 `null`。`result_table` 指向实际数值表，取 `factor_summary`、`factor_quantile_returns` 或 `portfolio_summary`。原版只列当时实际刊登的算法。
+`ResultManifest` 固定 `result_ref, owner, kind, plan_ref, published_at, data_ref, coverage, metrics[], tables[], account_snapshot`。`owner` 按 `kind` 携带 `experiment_id` 或 `forward_test_id`。历史的 `data_ref` 是本次固定的快照，前瞻的 `data_ref` 是这一结果版本最后处理的快照，逐日来源通过 `input_versions` 表读取。策略清单还须返回下表的实际估值口径、账户快照、最后估值时间、账户收益基准及指数基点。因子清单给 `account_snapshot=null` 并省略 `valuation_basis, last_valued_at, return_baseline, benchmark_baseline`。清单的 `metrics[].key` 只含 `id,version`，每个所选并发布的算法都出现一次，包括没有有效观测的指标。`MetricDefinition={key:{id,version},unit,method,minimum_pairs,result_table}`。`minimum_pairs` 为非负整数或 `null`。`result_table` 指向实际数值表，新报告使用 `factor_summary`、`factor_quantile_summary` 或 `portfolio_summary`。已归档报告列出当时实际刊登的算法和结果表。
 
 | 策略清单字段 | 类型 | 读取含义 |
 |---|---|---|
@@ -90,24 +90,26 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 | `benchmark_baseline` | `BenchmarkBaseline` 或 `null`。对象为 `{id:"csi300-price-index-close",as_of:Instant或null,level:正数或null,reason:Symbol或null}` | 现金回测及新登记的跟踪取首个已完成报告日收盘。接手账户取首日前一交易日收盘。已知基点时 `reason=null`。基点时刻已知但缺点位时保留 `as_of`、给 `level=null,reason="benchmark_close_unavailable"`。尚无已完成的报告日收盘时，现金账户给 `as_of=null,level=null,reason="no_completed_close"` |
 | `MoneyAmount` | 固定两位小数的十进制字符串 | 已结算人民币金额，允许零，如 `"0.00"`。新投入的现金本金使用正数类型 `CashAmount` |
 
-`coverage` 描述整份报告，筛选日期、证券或翻页都不改变它。因子报告的 `eligible` 按日期和证券计数。单周期给 `paired`，多周期给 `null`。全局 `valid_sessions` 只在单指标、单周期时等于那条全期指标行的有效日数。多指标或多周期一律为 `null`。所有所选指标都在 `factor_summary` 按 `metric_id, metric_version, horizon_sessions, period_from, period_to` 给出自己的 `valid_sessions`。每日配对数看 `factor_daily_stats`。策略的三项覆盖计数均为 `null`。
+`coverage` 描述整份报告，筛选日期、证券或翻页都不改变它。因子报告的 `eligible` 按日期和证券计数。单周期给 `paired`，多周期给 `null`。全局 `valid_sessions` 只在单指标、单周期时等于那条全期指标行的有效日数。多指标或多周期一律为 `null`。所有所选指标都在 `factor_summary` 按 `metric_id, metric_version, horizon_sessions, period_from, period_to` 给出自己的 `valid_sessions`。按持有周期的区间配对数在 `factor_coverage`。策略的三项覆盖计数均为 `null`。新历史回测的 `closing_valuation` 给出最后一次收盘的净资产、现金和持仓市值。估值时点见 `last_valued_at`。实际结算时点仍见 `account_snapshot.as_of`。
 
-每个 `TableDescriptor` 有 `name, kind, columns, primary_key, default_select, window, availability, evidence_ref, expires_at`。已发布的逐股因子样本从成功完成时起保留 7×24 小时，读报告或明细均不延长。到期后原证据引用（包括继续翻页）返回 `expired` 和空行，报告与聚合指标仍可读。需要查看样本时，可用新 `request_id` 重跑。列为 `{name,type,unit,nullable,filter_ops[]}`，类型覆盖字符串、整数、有限数、十进制字符串、布尔、日期和时间戳。结果行结构为 `{values:{列名:值,…}, evidence_ref?}`。`values` 必须与本页选择的列完全匹配，包括明确选择但值为空的列。默认投影取清单中的 `default_select`。页按稳定主键排序。内置表的列及类型见 `x-table-contracts`。每次读取以本报告清单的 `columns` 和 `default_select` 为准。
+每个 `TableDescriptor` 有 `name, kind, columns, primary_key, default_select, window, availability, evidence_ref, expires_at`。已发布的逐股因子样本从成功完成时起保留 7×24 小时，读报告或明细均不延长。到期后原证据引用（包括继续翻页）返回 `expired` 和空行，报告与聚合指标仍可读。新因子报告只发布指标和区间覆盖，已发布的逐股样本在原期限内仍可读。列为 `{name,type,unit,nullable,filter_ops[]}`，类型覆盖字符串、整数、有限数、十进制字符串、布尔、日期和时间戳。结果行结构为 `{values:{列名:值,…}, evidence_ref?}`。`values` 必须与本页选择的列完全匹配，包括明确选择但值为空的列。默认投影取清单中的 `default_select`。页按稳定主键排序。内置表的列及类型见 `x-table-contracts`。每次读取以本报告清单的 `columns` 和 `default_select` 为准。
 
 | 表 | 一行对应什么 | 常用列 |
 |---|---|---|
 | `factor_summary` | 指标版本、周期和统计区间 | `metric_id, metric_version, horizon_sessions, value, unit, valid_sessions, reason` |
-| `factor_daily_stats` | 信号日与预测周期。覆盖列随因子报告提供，`rank_ic,reason` 仅在选了 Rank IC 时刊登 | `session, eligible, scored, labeled, paired, rank_ic, reason` |
-| `factor_missing_counts` | 对同一信号日，缺分每个主因一行，缺标签每个周期每个主因一行。结果表随报告保留 | `session, stage, horizon_sessions, reason, count`。`stage="score"` 时周期为 `null`，`stage="label"` 时给所选正整数周期。`count` 为证券数，只列正数 |
-| `factor_quantile_returns` | 选了五组收益时刊登，按信号日、周期、分位组各一行 | `quantile, paired, mean_return, reason` |
-| `factor_samples` | 某证券、信号日与周期的配对 | `asset, session, horizon_sessions, score, forward_return, label_status, reason` |
+| `factor_daily_stats` | 新报告在选择 Rank IC 时刊登每日曲线点。无法计算的点为 `null` | `session, horizon_sessions, rank_ic` |
+| `factor_coverage` | 新报告按预测周期汇总整个研究区间，四项数量以股·日计 | `horizon_sessions, eligible, scored, labeled, paired` |
+| `factor_missing_counts` | 旧因子报告的缺失统计 | `session, stage, horizon_sessions, reason, count` |
+| `factor_quantile_summary` | 新报告选择五组收益时刊登，每个预测周期和分组各一行。结果为该组各有效信号日的组内等权收益的算术平均 | `horizon_sessions, quantile, mean_return, valid_sessions` |
+| `factor_samples` | 旧因子报告中某证券、信号日与周期的配对 | `asset, session, horizon_sessions, score, forward_return, label_status, reason` |
 | `portfolio_summary` | 组合指标版本与统计区间 | `metric_id, metric_version, period_from, period_to, value, unit, reason` |
-| `portfolio_daily_account` | 每个已发布估值日的账户。按清单 `valuation_basis` 读取该时点已计入的现金、持仓、费用和收益。新报告取收盘，历史开盘后报告保留原观测 | `currency, cash, positions_value, net_asset_value, fees, daily_return`。可选 `benchmark_close`（指数点）、`benchmark_return`（相对固定基点的累计收益）、`benchmark_reason`（可空） |
+| `portfolio_return_curve` | 新历史回测每个估值日的策略和沪深 300 累计收益。缺失基准时为 `null` | `session, strategy_return, benchmark_return` |
+| `portfolio_daily_account` | 每日追踪或已发布旧报告的逐日账户。按清单 `valuation_basis` 读取该时点已计入的现金、持仓、费用和收益。新报告取收盘，历史开盘后报告保留原观测 | `currency, cash, positions_value, net_asset_value, fees, daily_return`。可选 `benchmark_close`（指数点）、`benchmark_return`（相对固定基点的累计收益）、`benchmark_reason`（可空） |
 | `terminal_holdings` | 本版本实际账户 `as_of` 的每只正持仓。与报告同寿命，已空仓时返回 `rows=[]`、`next_cursor=null` | `asset, shares, sellable_shares, as_of, close_value`。股数为整数，`close_value` 是该持仓已完成的同日收盘市值，盘中状态或原版缺少该日可验证的收盘市值时为 `null`。开盘市值只随历史日账户口径读取 |
-| `execution_events` | 记录关联决策，产生实际委托后可再关联订单。闲置七天到期，只有成功的显式事件读取才续期 | `event_id, decision_id, order_id, session, asset, event_kind, target_shares, filled_shares, reason` |
+| `execution_events` | 记录关联决策，产生实际委托后可再关联订单。历史回测自发布固定七天，查看不续期。每日追踪的成功读取续期 | `event_id, decision_id, order_id, session, asset, event_kind, target_shares, filled_shares, reason` |
 | `input_versions` | 前瞻某交易日、阶段、修订次序的输入 | `session, stage, revision, data_ref, observed_at, recorded_at, observation_kind` |
 
-新评估中，受理回执的 `evidence_policy.tables`、清单的 `metrics[]/tables[]` 和 `factor_summary` 均按 `task.metrics` 确定适用内容。标准报告仍含每日覆盖和缺失原因。只选 `quintile_returns` 时，每日覆盖页默认返回 `session,horizon_sessions,eligible,scored,labeled,paired`，这些也是该页的全部列。显式请求该版本未刊登的列，返回 `INVALID_INPUT`（REST 422）。只选 `mean_daily_rank_ic` 时，清单省略分组表。若当天仅有 12 个有效配对，日表给 `rank_ic=null,reason="sample_insufficient"`。全期无有效日时，汇总返回 `valid_sessions=0, value=null, reason="no_valid_sessions"`。
+新评估中，受理回执的 `evidence_policy.tables`、清单的 `metrics[]/tables[]` 和 `factor_summary` 按 `task.metrics` 确定适用内容。区间覆盖始终发布。只选 `quintile_returns` 时省略每日曲线表。只选 `mean_daily_rank_ic` 时省略五分组汇总表。请求未刊登的表或列返回 `INVALID_INPUT`（REST 422）。全期无有效日时，标量汇总返回 `valid_sessions=0, value=null, reason="no_valid_sessions"`，五分组汇总各组返回 `valid_sessions=0, mean_return=null`。已有报告的表和列以对应清单为准。
 
 对于 `quintile_returns`，`factor_summary` 用 `value=null,reason="grouped_result"` 表示数值分列在五个组。有效日为五组均有可计算收益的日数。各组的 `mean_return` 可为有效的零。标量算法没有有效日时全期行给 `value=null,valid_sessions=0,reason="no_valid_sessions"`。排行榜按所选标量指标的已发布数值排，每次实验仍是独立记录。
 

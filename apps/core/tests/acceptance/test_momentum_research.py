@@ -7,10 +7,9 @@ from core_runtime import create_initialized_test_app, drop_product_schemas, isol
 from fastapi.testclient import TestClient
 from research_agent_mcp_runtime import (
     _weekday_sessions,
-    assert_worker_succeeded,
     canonical_market,
     publish_current_data,
-    run_research_worker_once,
+    publish_next_core_research_run,
 )
 from test_core_research_agent_mcp_runs import _mcp_client
 from test_research_plans import momentum
@@ -95,7 +94,7 @@ async def _compare_runs(rest, settings, sessions, tmp_path):
             )
             assert list(receipt["signals"]) == ["subject"]
             ids.append(receipt["experiment_id"])
-            assert_worker_succeeded(run_research_worker_once(settings))
+            publish_next_core_research_run(settings)
             detail = (
                 rest.get(f"/api/experiments/{ids[-1]}", params={"include_plan": True}).json()
                 if via_mcp
@@ -108,13 +107,12 @@ async def _compare_runs(rest, settings, sessions, tmp_path):
             )
             ref = detail["result_ref"]
             descriptor = rest.get(f"/api/results/{ref}").json()["tables"]
-            samples = next(t for t in descriptor if t["name"] == "factor_samples")
-            assert samples["availability"] == "not_recorded" and samples["expires_at"] is None
-            no_samples = await call("read_evidence", {"evidence_ref": samples["evidence_ref"]})
-            assert no_samples["availability"] == "not_recorded" and no_samples["rows"] == []
-            for name in ("factor_summary", "factor_daily_stats"):
+            assert {t["name"] for t in descriptor} == {
+                "factor_summary", "factor_coverage", "factor_daily_stats"
+            }
+            for name in ("factor_summary", "factor_daily_stats", "factor_coverage"):
                 select = (
-                    {"select": ["session", "scored", "paired", "rank_ic"]}
+                    {"select": ["session", "rank_ic"]}
                     if name == "factor_daily_stats"
                     else {}
                 )
@@ -127,12 +125,13 @@ async def _compare_runs(rest, settings, sessions, tmp_path):
                 if name == "factor_summary":
                     assert rows[0]["valid_sessions"] == 1
                     assert round(rows[0]["value"], 6) == 0.997330
-                else:
+                elif name == "factor_daily_stats":
                     assert [r["session"] for r in rows] == list(sessions[20:27])
-                    assert sum(r["scored"] for r in rows) == 210
-                    assert [r["paired"] for r in rows] == [30, 0, 0, 0, 0, 0, 0]
                     assert round(rows[0]["rank_ic"], 6) == 0.997330
                     assert all(r["rank_ic"] is None for r in rows[1:])
+                else:
+                    assert rows == [{"horizon_sessions": 5, "eligible": 210,
+                                     "scored": 210, "labeled": 30, "paired": 30}]
         assert ids[0] != ids[1]
         with rest.app.state.core_runtime.database.transaction() as tx:
             assert tx.execute("SELECT count(*) AS n FROM research_runs.runs").fetchone()["n"] == 2
@@ -161,29 +160,23 @@ def test_frozen_entry_offset_and_each_selected_horizon_reach_worker(tmp_path):
                 },
             )
             assert admitted.status_code == 202, admitted.text
-            assert_worker_succeeded(run_research_worker_once(settings))
+            publish_next_core_research_run(settings)
             detail = rest.get(f"/api/experiments/{admitted.json()['experiment_id']}").json()
             assert detail["state"] == "succeeded", detail
             table = rest.get(
-                f"/api/results/{detail['result_ref']}/tables/factor_daily_stats",
-                params={"select": ["session", "horizon_sessions", "paired"]},
+                f"/api/results/{detail['result_ref']}/tables/factor_coverage",
+                params={"select": ["horizon_sessions", "paired"]},
             ).json()
-            by_horizon = {
-                h: [
-                    r["values"]["paired"]
-                    for r in table["rows"]
-                    if r["values"]["horizon_sessions"] == h
-                ]
-                for h in (2, 5)
-            }
-            assert by_horizon == {2: [30, 30, 30, 0, 0, 0, 0], 5: [0] * 7}
+            by_horizon = {r["values"]["horizon_sessions"]: r["values"]["paired"]
+                          for r in table["rows"]}
+            assert by_horizon == {2: 90, 5: 0}
             assert {m["key"]["horizon_sessions"] for m in detail["metrics"]} == {2, 5}
     finally:
         drop_product_schemas(settings)
 
 
 @pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
-def test_detailed_samples_follow_the_original_publication_deadline(tmp_path):
+def test_detailed_request_publishes_only_aggregate_factor_results(tmp_path):
     settings = isolated_core_settings(tmp_path / "data")
     settings.data_mount.mkdir(parents=True)
     drop_product_schemas(settings)
@@ -191,83 +184,32 @@ def test_detailed_samples_follow_the_original_publication_deadline(tmp_path):
     try:
         sessions = publish_current_data(settings, market=momentum_market())
         with TestClient(create_initialized_test_app(settings)) as rest:
-            anyio.run(_read_samples, rest, settings, sessions, tmp_path)
+            _assert_no_factor_evidence(rest, settings, sessions)
     finally:
         drop_product_schemas(settings)
 
 
-async def _read_samples(rest, settings, sessions, tmp_path):
-    import json
-    from datetime import datetime, timedelta
-
+def _assert_no_factor_evidence(rest, settings, sessions):
     info = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
     draft = momentum(info["catalog_ref"], info["data_ref"], sessions)
-    draft["plan"]["task"]["label"]["holding_sessions"] = [1, 5, 20]
-    args = {"plan": draft["plan"], "run": draft["context"]["run"]}
-    receipt = rest.post("/api/experiments", json={**args, "request_id": "collect-samples"}).json()
-    assert_worker_succeeded(run_research_worker_once(settings))
+    run = {**draft["context"]["run"], "evidence_level": "detailed"}
+    receipt = rest.post(
+        "/api/experiments", json={"plan": draft["plan"], "run": run, "request_id": "detailed"}
+    ).json()
+    assert receipt["evidence_policy"]["level"] == "standard"
+    publish_next_core_research_run(settings)
     ref = rest.get(f"/api/experiments/{receipt['experiment_id']}").json()["result_ref"]
     manifest = rest.get(f"/api/results/{ref}").json()
-    samples = next(t for t in manifest["tables"] if t["name"] == "factor_samples")
-    evidence = samples["evidence_ref"]
-    path = f"/api/evidence/{evidence}"
-    deadline = datetime.fromisoformat(samples["expires_at"])
-    assert deadline - datetime.fromisoformat(manifest["published_at"]) == timedelta(days=7)
-    where = {"session": sessions[20], "asset": "000012.SZ", "horizon_sessions": 5}
-    cols = ["score", "forward_return", "asset"]
-    page = rest.get(path, params={"where": json.dumps(where), "select": cols}).json()
-    assert page["availability"] == "available" and len(page["rows"]) == 1, page
-    values = page["rows"][0]["values"]
-    assert values["score"] == 1.0 and values["forward_return"] == pytest.approx(0.04)
-    async with _mcp_client(settings, tmp_path / "samples.stderr.log") as mcp:
-        result = await mcp.call_tool(
-            "read_evidence",
-            {"evidence_ref": evidence, "where": where, "select": cols},
-        )
-        assert result.structured_content == page
-        empty = rest.get(path, params={"where": json.dumps({"asset": "absent"})}).json()
-        assert empty["rows"] == [] and empty["availability"] == "available"
-        first = rest.get(path, params={"limit": 1}).json()
-        cursor = first["next_cursor"]
-        assert cursor
-        with rest.app.state.core_runtime.database.transaction() as tx:
-            row = tx.execute(
-                "SELECT expires_at FROM publication.payload_retention WHERE manifest_sha256=%s",
-                (ref,),
-            ).fetchone()
-            assert row["expires_at"] == deadline
-            tx.execute(
-                "UPDATE publication.payload_retention SET "
-                "published_at=published_at-interval '8 days', "
-                "expires_at=expires_at-interval '8 days' WHERE manifest_sha256=%s",
-                (ref,),
-            )
-        expired = await mcp.call_tool(
-            "read_evidence",
-            {"evidence_ref": evidence, "cursor": cursor, "limit": 1},
-        )
-        assert (
-            expired.structured_content
-            == rest.get(path, params={"cursor": cursor, "limit": 1}).json()
-        )
-        invalid_cursor = rest.get(path, params={"cursor": cursor, "select": ["score"]})
-        assert invalid_cursor.status_code == 422
-        assert invalid_cursor.json()["error"]["code"] == "INVALID_INPUT"
-        assert expired.structured_content["availability"] == "expired"
-        assert (
-            expired.structured_content["rows"] == []
-            and not expired.structured_content["next_cursor"]
-        )
-    replay = rest.post("/api/experiments", json={**args, "request_id": "collect-again"}).json()
-    assert replay["experiment_id"] != receipt["experiment_id"]
-    assert_worker_succeeded(run_research_worker_once(settings))
-    ref2 = rest.get(f"/api/experiments/{replay['experiment_id']}").json()["result_ref"]
-    manifest2 = rest.get(f"/api/results/{ref2}").json()
-    later = next(t for t in manifest2["tables"] if t["name"] == "factor_samples")
-    assert later["availability"] == "available" and later["evidence_ref"] != evidence
-    assert datetime.fromisoformat(later["expires_at"]) > deadline
-    daily = rest.get(f"/api/results/{ref}/tables/factor_summary").json()
-    assert [r["values"]["valid_sessions"] for r in daily["rows"]] == [5, 1, 0]
+    assert {table["name"] for table in manifest["tables"]} == {
+        "factor_summary", "factor_coverage", "factor_daily_stats"
+    }
+    assert rest.get(f"/api/evidence/factor_samples.{ref}").status_code == 404
+    assert rest.get(f"/api/results/{ref}/tables/factor_missing_counts").status_code == 422
+    with rest.app.state.core_runtime.database.transaction() as tx:
+        assert tx.execute(
+            "SELECT logical_name FROM publication.manifest_objects "
+            "WHERE manifest_sha256=%s AND logical_name LIKE 'factor_samples%%'", (ref,)
+        ).fetchone() is None
 
 
 @pytest.mark.skipif(not core_environment_is_configured(), reason="requires isolated Core runtime")
@@ -300,19 +242,17 @@ def test_group_returns_and_rank_ic_have_separate_valid_days(tmp_path, count):
                 receipt = rest.post(
                     "/api/experiments", json={**args, "request_id": f"metrics-{len(names)}"}
                 ).json()
-                assert_worker_succeeded(run_research_worker_once(settings))
+                publish_next_core_research_run(settings)
                 ref = rest.get(f"/api/experiments/{receipt['experiment_id']}").json()["result_ref"]
                 tables = f"/api/results/{ref}/tables"
                 manifest = rest.get(f"/api/results/{ref}").json()
                 assert {m["key"]["id"] for m in manifest["metrics"]} == set(names)
-                daily = rest.get(tables + "/factor_daily_stats").json()["rows"][0]["values"]
                 if len(names) == 1:
-                    assert "rank_ic" not in daily
                     invalid = rest.get(tables + "/factor_daily_stats", params={"select": "rank_ic"})
                     assert invalid.status_code == 422
-                    assert invalid.json()["error"]["path"] == "/select/0"
+                    assert invalid.json()["error"]["path"] == "/table"
 
-                    async def reject_unpublished_metric():
+                    async def reject_unpublished_metric(ref=ref):
                         async with _mcp_client(settings, tmp_path / "metric-projection.log") as mcp:
                             result = await mcp.call_tool(
                                 "read_result",
@@ -323,22 +263,24 @@ def test_group_returns_and_rank_ic_have_separate_valid_days(tmp_path, count):
                                 },
                             )
                             assert result.is_error
-                            assert result.structured_content["error"]["path"] == "/select/0"
+                            assert result.structured_content["error"]["path"] == "/table"
 
                     anyio.run(reject_unpublished_metric)
                 else:
+                    daily = rest.get(tables + "/factor_daily_stats").json()["rows"][0]["values"]
                     assert daily["rank_ic"] is None
-                    assert daily["reason"] == (
-                        "sample_insufficient" if count < 30 else "constant_array"
-                    )
-                groups = rest.get(tables + "/factor_quantile_returns").json()["rows"][:5]
+                groups = rest.get(tables + "/factor_quantile_summary").json()["rows"]
+                assert len(groups) == 5
                 if count == 30:
                     assert all(
-                        r["values"]["mean_return"] == 0 and r["values"]["paired"] == 6
+                        r["values"]["mean_return"] == 0 and r["values"]["valid_sessions"] == 1
                         for r in groups
                     )
                 else:
-                    assert all(r["values"]["reason"] == "sample_insufficient" for r in groups)
+                    assert all(
+                        r["values"]["mean_return"] is None and r["values"]["valid_sessions"] == 0
+                        for r in groups
+                    )
                 summaries = rest.get(tables + "/factor_summary").json()["rows"]
                 assert {
                     r["values"]["metric_id"]: r["values"]["valid_sessions"] for r in summaries
@@ -419,7 +361,7 @@ async def _check_forty_assets(rest, settings, days, tmp_path):
                 "expected_compile_hash": preview["compile_hash"],
             },
         )
-        assert_worker_succeeded(run_research_worker_once(settings))
+        publish_next_core_research_run(settings)
         detail = rest.get("/api/experiments/" + receipt["experiment_id"]).json()
         assert detail["state"] == "succeeded", detail
         ref = detail["result_ref"]
@@ -440,30 +382,16 @@ async def _check_forty_assets(rest, settings, days, tmp_path):
         first_two = await table(
             "factor_daily_stats",
             {"session": {"gte": days[20], "lte": days[21]}, "horizon_sessions": 5},
-            ["eligible", "scored", "labeled", "paired", "rank_ic"],
+            ["rank_ic"],
         )
         assert first_two == [
-            {"eligible": 40, "scored": 30, "labeled": 40, "paired": 30, "rank_ic": 1},
-            {"eligible": 40, "scored": 12, "labeled": 0, "paired": 0, "rank_ic": None},
+            {"rank_ic": 1},
+            {"rank_ic": None},
         ]
-        for day, expected in [
-            (20, [("insufficient_history", 6), ("missing_price", 4)]),
-            (21, [("missing_price", 28)]),
-        ]:
-            losses = await table(
-                "factor_missing_counts",
-                {"session": days[day], "stage": "score"},
-                ["reason", "count", "horizon_sessions"],
-            )
-            assert [(r["reason"], r["count"], r["horizon_sessions"]) for r in losses] == [
-                (reason, count, None) for reason, count in expected
-            ]
-        labels = await table(
-            "factor_missing_counts",
-            {"session": days[21], "stage": "label", "horizon_sessions": 5},
-            ["reason", "count"],
-        )
-        assert labels == [{"reason": "unmatured", "count": 40}]
+        assert await table("factor_coverage", {"horizon_sessions": 5},
+                           ["eligible", "scored", "labeled", "paired"]) == [
+            {"eligible": 280, "scored": 242, "labeled": 40, "paired": 30}
+        ]
         metric_key = {**cat["items"][0]["detail"]["metric_key"], "horizon_sessions": 5}
         rank = await call("list_experiments", {"metric": {"key": metric_key}})
         assert rank["items"][0]["metrics"][0]["value"] == 1

@@ -1,4 +1,29 @@
 {
+  "factor_coverage": {
+    "name": "factor_coverage",
+    "kind": "result",
+    "primary_key": ["horizon_sessions"],
+    "default_select": ["horizon_sessions","eligible","scored","labeled","paired"],
+    "columns": [
+      {"name":"horizon_sessions","type":"integer","unit":"session","nullable":false,"filter_ops":["eq","in"]},
+      {"name":"eligible","type":"integer","unit":"instrument_session","nullable":false,"filter_ops":[]},
+      {"name":"scored","type":"integer","unit":"instrument_session","nullable":false,"filter_ops":[]},
+      {"name":"labeled","type":"integer","unit":"instrument_session","nullable":false,"filter_ops":[]},
+      {"name":"paired","type":"integer","unit":"instrument_session","nullable":false,"filter_ops":[]}
+    ]
+  },
+  "factor_quantile_summary": {
+    "name": "factor_quantile_summary",
+    "kind": "result",
+    "primary_key": ["horizon_sessions","quantile"],
+    "default_select": ["horizon_sessions","quantile","mean_return","valid_sessions"],
+    "columns": [
+      {"name":"horizon_sessions","type":"integer","unit":"session","nullable":false,"filter_ops":["eq","in"]},
+      {"name":"quantile","type":"integer","unit":null,"nullable":false,"filter_ops":["eq","in"]},
+      {"name":"mean_return","type":"number","unit":"ratio","nullable":true,"filter_ops":[]},
+      {"name":"valid_sessions","type":"integer","unit":"session","nullable":false,"filter_ops":[]}
+    ]
+  },
   "factor_summary": {
     "name": "factor_summary",
     "kind": "result",
@@ -87,6 +112,17 @@
       {"name": "value", "type": "number", "unit": null, "nullable": true, "filter_ops": []},
       {"name": "unit", "type": "string", "unit": null, "nullable": false, "filter_ops": []},
       {"name": "reason", "type": "string", "unit": null, "nullable": true, "filter_ops": ["eq", "in"]}
+    ]
+  },
+  "portfolio_return_curve": {
+    "name": "portfolio_return_curve",
+    "kind": "result",
+    "primary_key": ["session"],
+    "default_select": ["session", "strategy_return", "benchmark_return"],
+    "columns": [
+      {"name":"session","type":"date","unit":null,"nullable":false,"filter_ops":["eq","range","in"]},
+      {"name":"strategy_return","type":"number","unit":"ratio","nullable":false,"filter_ops":[]},
+      {"name":"benchmark_return","type":"number","unit":"ratio","nullable":true,"filter_ops":[]}
     ]
   },
   "portfolio_daily_account": {

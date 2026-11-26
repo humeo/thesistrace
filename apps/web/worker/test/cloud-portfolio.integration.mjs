@@ -4,6 +4,7 @@ import {workspaceClient} from "./workspace-client.mjs";
 import {publishRunFixture} from "./admission-fixture.mjs";
 import {prepareComputeMarket} from "./compute-market.mjs";
 import {nodeBridge} from "./cloud-node-bridge.mjs";
+import {purgeExpiredSamples} from "../reports.mjs";
 
 function cashBacktest(catalog,data,first,last){
   return {request_id:"cash-policy",plan:{language_version:1,catalog_ref:catalog,task:{kind:"strategy_backtest",
@@ -79,21 +80,39 @@ test("cash settlement and consecutive strategy handover on the real research nod
   assert.equal(a.benchmark_baseline.level,100);
   assert.equal(a.benchmark_baseline.as_of,days[20]+"T15:00:00+08:00");
   const table=(result_ref,table,select)=>call("read_result",{result_ref,table,select});
-  const equity=await table(a.result_ref,"portfolio_daily_account",["session","cash","net_asset_value","benchmark_return"]);
-  assert.deepEqual(equity.rows.at(-1).values,{session:days[21],cash:"3999.70",net_asset_value:"4999.70",benchmark_return:0.01});
+  assert.deepEqual(a.closing_valuation,{cash:"3999.70",net_asset_value:"4999.70",positions_value:"1000.00"});
+  assert.ok(a.tables.every(t=>t.name!=="portfolio_daily_account"));
+  const equity=await table(a.result_ref,"portfolio_return_curve",["session","strategy_return","benchmark_return"]);
+  assert.deepEqual(equity.rows.at(-1).values,{session:days[21],strategy_return:-0.00006,benchmark_return:0.01});
   const holdings=await table(a.result_ref,"terminal_holdings",["asset","shares","sellable_shares"]);
   assert.deepEqual(holdings.rows[0].values,{asset:"000001.SZ",shares:100,sellable_shares:0});
   const evidence=a.tables.find(t=>t.name==="execution_events").evidence_ref;
+  const deadline=()=>env.DB.prepare("SELECT expires_at FROM report_evidence WHERE evidence_ref=?").bind(evidence).first("expires_at");
+  const originalDeadline=await deadline();
+  assert.equal(Date.parse(originalDeadline)-Date.parse(a.published_at),7*86400000);
   const events=await call("read_evidence",{evidence_ref:evidence,select:["event_kind","filled_shares"]});
   assert.deepEqual(events.rows.map(r=>r.values.event_kind).sort(),["filled","pending_at_cutoff"]);
+  assert.equal(await deadline(),originalDeadline);
+  const tableKey=await env.DB.prepare("SELECT object_key FROM report_evidence WHERE evidence_ref=?").bind(evidence).first("object_key");
+  await env.DB.prepare("UPDATE published_results SET published_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-8 days') WHERE result_ref=?")
+    .bind(a.result_ref).run();
+  await env.DB.prepare("UPDATE report_evidence SET expires_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 day') WHERE evidence_ref=?")
+    .bind(evidence).run();
+  assert.ok(await env.REPORTS.head(tableKey));
+  const expired=await call("read_evidence",{evidence_ref:evidence});
+  assert.deepEqual([expired.availability,expired.rows,expired.next_cursor],["expired",[],null]);
+  await purgeExpiredSamples(env);
+  assert.equal(await env.REPORTS.head(tableKey),null);
+  assert.deepEqual(await table(a.result_ref,"portfolio_return_curve",["session","strategy_return","benchmark_return"]),equity);
   const partial=structuredClone(args);
   partial.request_id="settled-open";
   partial.run.period={decision_from:days[20],decision_to:days[20],observe_through:days[21]+"T10:30:00+08:00"};
   const intraday=await finish(await call("run_experiment",partial));
   assert.equal(intraday.last_valued_at,days[20]+"T15:00:00+08:00");
   assert.equal(intraday.account_snapshot.cash,"3999.70");
-  assert.deepEqual((await table(intraday.result_ref,"portfolio_daily_account",["session","net_asset_value"])).rows.map(r=>r.values),
-    [{session:days[20],net_asset_value:"5000.00"}]);
+  assert.deepEqual(intraday.closing_valuation,{cash:"5000.00",net_asset_value:"5000.00",positions_value:"0.00"});
+  assert.deepEqual((await table(intraday.result_ref,"portfolio_return_curve",["session","strategy_return"])).rows.map(r=>r.values),
+    [{session:days[20],strategy_return:0}]);
   const unobserved=structuredClone(partial);
   unobserved.request_id="no-first-trade";
   unobserved.plan.task.strategy.policy.asset="000002.SZ";

@@ -3,9 +3,8 @@ import pytest
 from core_runtime import create_initialized_test_app, drop_product_schemas, isolated_core_settings
 from fastapi.testclient import TestClient
 from research_agent_mcp_runtime import (
-    assert_worker_succeeded,
     publish_current_data,
-    run_research_worker_once,
+    publish_next_core_research_run,
 )
 from test_core_research_agent_mcp_runs import _mcp_client
 from test_momentum_research import momentum_market
@@ -98,20 +97,19 @@ async def _missing_account(rest, settings, sessions, tmp_path):
         assert rejection["code"] == "INVALID_PLAN"
         error = (await mcp.call_tool("run_experiment", invalid)).structured_content["error"]
         assert {k: error[k] for k in rejection} == rejection
-    assert_worker_succeeded(run_research_worker_once(settings))
+    publish_next_core_research_run(settings)
     detail = rest.get("/api/experiments/" + receipt["experiment_id"]).json()
     ref = detail["result_ref"]
-    baseline = rest.get("/api/results/" + ref).json()["benchmark_baseline"]
-    assert baseline["level"] is None and baseline["reason"] == "benchmark_close_unavailable"
-    daily = rest.get(
-        f"/api/results/{ref}/tables/portfolio_daily_account",
-        params={"select": ["cash", "net_asset_value", "benchmark_close", "benchmark_return"]},
-    ).json()["rows"]
-    assert daily[-1]["values"] == {
-        "cash": "3999.70",
-        "net_asset_value": "4999.70",
-        "benchmark_close": 103.02,
-        "benchmark_return": None,
+    manifest = rest.get("/api/results/" + ref).json()
+    assert manifest["benchmark_baseline"]["level"] is None
+    assert manifest["benchmark_baseline"]["reason"] == "benchmark_close_unavailable"
+    assert manifest["closing_valuation"] == {
+        "cash": "3999.70", "net_asset_value": "4999.70", "positions_value": "1000.00",
+    }
+    assert rest.get(f"/api/results/{ref}/tables/portfolio_daily_account").status_code == 422
+    curve = rest.get(f"/api/results/{ref}/tables/portfolio_return_curve").json()["rows"]
+    assert curve[-1]["values"] == {
+        "session": sessions[21], "strategy_return": -0.00006, "benchmark_return": None,
     }
     with rest.app.state.core_runtime.database.transaction() as tx:
         assert tx.execute("SELECT count(*) AS n FROM research_runs.runs").fetchone()["n"] == 1
@@ -154,7 +152,7 @@ async def _check_settlement(rest, settings, sessions, tmp_path):
                 receipt = (await mcp.call_tool("run_experiment", args)).structured_content
             else:
                 receipt = rest.post("/api/experiments", json=args).json()
-            assert_worker_succeeded(run_research_worker_once(settings))
+            publish_next_core_research_run(settings)
             detail = rest.get("/api/experiments/" + receipt["experiment_id"]).json()
             assert detail["state"] == "succeeded", detail
             ref = detail["result_ref"]
@@ -166,18 +164,13 @@ async def _check_settlement(rest, settings, sessions, tmp_path):
             assert manifest["return_baseline"] == {"as_of": None, "net_asset_value": "5000.00"}
             assert manifest["benchmark_baseline"]["level"] == 102
             tables = "/api/results/" + ref + "/tables/"
-            observed = rest.get(
-                tables + "portfolio_daily_account",
-                params={"select": ["benchmark_close", "benchmark_return"]},
-            ).json()["rows"]
-            assert [row["values"]["benchmark_return"] for row in observed] == [0, 0.01]
-            select = ["cash", "net_asset_value", "fees"]
-            day = rest.get(tables + "portfolio_daily_account", params={"select": select}).json()
-            assert day["rows"][-1]["values"] == {
-                "cash": cash,
-                "net_asset_value": nav,
-                "fees": "0.30" if shares else "0.00",
-            }
+            day = rest.get(tables + "portfolio_return_curve").json()
+            assert [row["values"]["benchmark_return"] for row in day["rows"]] == [0, 0.01]
+            assert day["rows"][-1]["values"]["strategy_return"] == pytest.approx(
+                float(nav) / 5000 - 1
+            )
+            assert manifest["closing_valuation"]["cash"] == cash
+            assert manifest["closing_valuation"]["net_asset_value"] == nav
             holdings = rest.get(tables + "terminal_holdings").json()["rows"]
             assert [item["values"]["shares"] for item in holdings] == ([shares] if shares else [])
             evidence = next(t for t in manifest["tables"] if t["name"] == "execution_events")
@@ -191,10 +184,10 @@ async def _check_settlement(rest, settings, sessions, tmp_path):
                     "WHERE manifest_sha256=%s",
                     (ref,),
                 ).fetchone()
-                assert saved["last_read_at"] > saved["published_at"]
+                assert saved["last_read_at"] is None
                 from datetime import timedelta
 
-                assert saved["expires_at"] == saved["last_read_at"] + timedelta(days=7)
+                assert saved["expires_at"] == saved["published_at"] + timedelta(days=7)
             assert rest.get(tables + "portfolio_summary").status_code == 200
             with rest.app.state.core_runtime.database.transaction() as tx:
                 assert (
@@ -207,7 +200,6 @@ async def _check_settlement(rest, settings, sessions, tmp_path):
                 )
                 tx.execute(
                     "UPDATE publication.payload_retention SET "
-                    "last_read_at=last_read_at-interval '8 days', "
                     "published_at=published_at-interval '8 days', "
                     "expires_at=expires_at-interval '8 days' "
                     "WHERE manifest_sha256=%s",
@@ -216,7 +208,7 @@ async def _check_settlement(rest, settings, sessions, tmp_path):
             expired = rest.get("/api/evidence/" + evidence["evidence_ref"]).json()
             assert expired["availability"] == "expired" and expired["rows"] == []
             assert (
-                rest.get(tables + "portfolio_daily_account", params={"select": select}).json()
+                rest.get(tables + "portfolio_return_curve").json()
                 == day
             )
             assert rest.get(tables + "terminal_holdings").json()["rows"] == holdings
@@ -261,7 +253,7 @@ async def _check_cutoff(rest, settings, sessions, tmp_path):
                 args["run"]["period"]["observe_through"] = f"{sessions[21]}T{cutoff}:00+08:00"
             accepted = rest.post("/api/experiments", json=args)
             assert accepted.status_code == 202, accepted.text
-            assert_worker_succeeded(run_research_worker_once(settings))
+            publish_next_core_research_run(settings)
             detail = rest.get("/api/experiments/" + accepted.json()["experiment_id"]).json()
             assert detail["state"] == "succeeded", detail
             ref = detail["result_ref"]
@@ -269,7 +261,7 @@ async def _check_cutoff(rest, settings, sessions, tmp_path):
             assert manifest["last_valued_at"][:10] == last_close
             assert manifest["account_snapshot"]["cash"] == cash
             path = f"/api/results/{ref}/tables/"
-            day = rest.get(path + "portfolio_daily_account", params={"select": ["session"]}).json()
+            day = rest.get(path + "portfolio_return_curve", params={"select": ["session"]}).json()
             assert day["rows"][-1]["values"]["session"] == last_close
             event = next(t for t in manifest["tables"] if t["name"] == "execution_events")
             page = rest.get("/api/evidence/" + event["evidence_ref"]).json()
@@ -294,7 +286,7 @@ async def _check_cutoff(rest, settings, sessions, tmp_path):
                 assert descriptor["partitions"][-1]["last_session"] == sessions[20]
                 assert event["window"]["to"] == sessions[21]
                 assert next(t for t in manifest["tables"] if t["name"] ==
-                            "portfolio_daily_account")["window"]["to"] == sessions[20]
+                            "portfolio_return_curve")["window"]["to"] == sessions[20]
                 sums = rest.get(path + "portfolio_summary",
                     params={"select": ["metric_id", "period_to", "value"]}).json()["rows"]
                 by_metric = {r["values"]["metric_id"]: r["values"] for r in sums}

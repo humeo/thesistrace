@@ -60,7 +60,9 @@ def continue_portfolio_report(report, previous, first_session, last_session, ter
             table["window"]["from"] = first_session
 
 
-def factor_report(frozen: FrozenResearchPlan, periods: list[dict]) -> JsonPayload:
+def factor_report(
+    frozen: FrozenResearchPlan, periods: list[dict], *, report_counts: dict[int, dict] | None = None
+) -> JsonPayload:
     task = frozen.definition["task"]
     horizons = task["label"]["holding_sessions"]
     selection = task["metrics"]
@@ -70,19 +72,24 @@ def factor_report(frozen: FrozenResearchPlan, periods: list[dict]) -> JsonPayloa
     }
     full = {p["horizon"]: p for p in periods if p["granularity"] == "all"}
     coverage = full[horizons[0]]["coverage"]
+    # Retained workspace migration also uses this builder to reconstruct archived manifests.
+    period_summary = report_counts is not None
+    group_table = "factor_quantile_summary" if period_summary else "factor_quantile_returns"
+    group_method = (
+        "Daily equal-weight group forward returns, averaged across each group's valid signal dates."
+        if period_summary else "Daily equal-weight forward returns by average rank in five groups."
+    )
     algorithms = {
         "mean_daily_rank_ic": (
             "Daily Spearman rank correlation, averaged across valid sessions.",
             "factor_summary",
         ),
-        "quintile_returns": (
-            "Daily equal-weight forward returns by average rank in five groups.",
-            "factor_quantile_returns",
-        ),
+        "quintile_returns": (group_method, group_table),
     }
+    versions = {"mean_daily_rank_ic": "1", "quintile_returns": "2" if period_summary else "1"}
     metrics = [
         {
-            "key": {"id": name, "version": "1"},
+            "key": {"id": name, "version": versions[name]},
             "unit": "ratio",
             "minimum_pairs": 30,
             "method": algorithms[name][0],
@@ -100,7 +107,7 @@ def factor_report(frozen: FrozenResearchPlan, periods: list[dict]) -> JsonPayloa
             rows.append(
                 {
                     "metric_id": name,
-                    "metric_version": "1",
+                    "metric_version": versions[name],
                     "horizon_sessions": horizon,
                     "period_from": window["from"],
                     "period_to": window["to"],
@@ -113,23 +120,32 @@ def factor_report(frozen: FrozenResearchPlan, periods: list[dict]) -> JsonPayloa
                 }
             )
     tables = []
-    for name in (
-        "factor_summary",
-        "factor_daily_stats",
-        "factor_missing_counts",
-        "factor_quantile_returns",
-        "factor_samples",
-    ):
-        if name == "factor_quantile_returns" and "quintile_returns" not in selection:
+    if period_summary:
+        names = [item["table"] for item in frozen.evidence_policy["tables"]]
+    else:
+        names = [
+            "factor_summary", "factor_daily_stats", "factor_missing_counts", group_table,
+            "factor_samples",
+        ]
+    for name in names:
+        if name == group_table and "quintile_returns" not in selection:
             continue
         descriptor = deepcopy(report_tables()[name])
-        if name == "factor_daily_stats" and "mean_daily_rank_ic" not in selection:
-            descriptor["columns"] = [
-                column
-                for column in descriptor["columns"]
-                if column["name"] not in ("rank_ic", "reason")
-            ]
-            descriptor["default_select"] = [column["name"] for column in descriptor["columns"]]
+        if name == "factor_daily_stats":
+            if period_summary and "mean_daily_rank_ic" not in selection:
+                continue
+            if period_summary:
+                selected_columns = ["session", "horizon_sessions", "rank_ic"]
+            elif "mean_daily_rank_ic" not in selection:
+                selected_columns = ["session", "horizon_sessions", "eligible", "scored",
+                                    "labeled", "paired"]
+            else:
+                selected_columns = None
+            if selected_columns is not None:
+                descriptor["columns"] = [
+                    column for column in descriptor["columns"] if column["name"] in selected_columns
+                ]
+                descriptor["default_select"] = selected_columns
         tables.append(
             {
                 **descriptor,
@@ -139,11 +155,34 @@ def factor_report(frozen: FrozenResearchPlan, periods: list[dict]) -> JsonPayloa
                 "expires_at": None,
             }
         )
+    period_rows = {}
+    if report_counts is not None:
+        period_rows["factor_coverage"] = [
+            {
+                "horizon_sessions": horizon,
+                "eligible": full[horizon]["coverage"]["alpha_candidate_count"],
+                "scored": full[horizon]["coverage"]["alpha_sample_count"],
+                "labeled": report_counts[horizon]["labeled"],
+                "paired": full[horizon]["coverage"]["sample_count"],
+            }
+            for horizon in horizons
+        ]
+        if "quintile_returns" in selection:
+            period_rows[group_table] = [
+                {
+                    "horizon_sessions": horizon,
+                    "quantile": group,
+                    "mean_return": full[horizon]["summary"]["quantile_returns"][f"q{group}"],
+                    "valid_sessions": report_counts[horizon]["group_valid_sessions"][group],
+                }
+                for horizon in horizons for group in range(1, 6)
+            ]
     return JsonPayload(
         {
             "metrics": metrics,
             "tables": tables,
             "summary": rows,
+            **({"period_rows": period_rows} if period_rows else {}),
             "coverage": {
                 "window": window,
                 "eligible": coverage["alpha_candidate_count"],
@@ -155,7 +194,7 @@ def factor_report(frozen: FrozenResearchPlan, periods: list[dict]) -> JsonPayloa
 
 
 def portfolio_report(
-    frozen, final_values, sessions, buys_on, config, closing_nav, drawdown
+    frozen, final_values, sessions, buys_on, config, closing_nav, drawdown, closing_cash
 ):
     benchmark_levels = config.get("benchmark_levels", {})
     partial = config.get("settled_at")
@@ -174,6 +213,7 @@ def portfolio_report(
     table_windows = {
         "terminal_holdings": {"from": at[:10], "to": at[:10]},
         "portfolio_daily_account": valuation_window,
+        "portfolio_return_curve": valuation_window,
     }
     initial = Decimal(summary["initial_cash_cny"])
     baseline_at = config.get("starting_portfolio", {}).get("as_of")
@@ -213,6 +253,16 @@ def portfolio_report(
             "CSI 300 closing index return from the fixed benchmark baseline.",
         ),
     }
+    tables = frozen.evidence_policy["tables"]
+    closing_valuation = (
+        {
+            "net_asset_value": f"{closing_nav:.2f}",
+            "cash": f"{closing_cash:.2f}",
+            "positions_value": f"{closing_nav - closing_cash:.2f}",
+        }
+        if any(item["table"] == "portfolio_return_curve" for item in tables)
+        else None
+    )
     return JsonPayload(
         {
             "tables": [
@@ -223,7 +273,7 @@ def portfolio_report(
                     "expires_at": None,
                     "evidence_ref": None,
                 }
-                for item in frozen.evidence_policy["tables"]
+                for item in tables
             ],
             "metrics": [
                 {
@@ -263,6 +313,7 @@ def portfolio_report(
                 "cash": format(Decimal(terminal["net_cash"]), ".2f"),
             },
             "last_valued_at": last_valued,
+            **({"closing_valuation": closing_valuation} if closing_valuation is not None else {}),
             "valuation_basis": "session_close",
             "return_baseline": {"as_of": baseline_at, "net_asset_value": format(initial, ".2f")},
             "benchmark_baseline": {

@@ -163,6 +163,23 @@ def historical_plan(value, data_ref):
     digest = sha256(
         canonical_json_bytes({"plan": plan, "context": context, "resolved_signals": resolved})
     ).hexdigest()
+    # Archived manifests reference the original daily-account and factor evidence formats.
+    policy = evidence_policy(task, tracking=True)
+    if task["kind"] == "factor_evaluation":
+        names = ["factor_summary", "factor_daily_stats", "factor_missing_counts"]
+        if "quintile_returns" in task["metrics"]:
+            names.append("factor_quantile_returns")
+        level = run["evidence_level"]
+        if level == "detailed":
+            names.append("factor_samples")
+        policy = {
+            "level": level,
+            "tables": [
+                {"table": name, "retention_days": 7 if name == "factor_samples" else None,
+                 "renewable": False}
+                for name in names
+            ],
+        }
     return FrozenResearchPlan(
         plan_ref=definition_ref("plan", plan),
         definition=plan,
@@ -171,7 +188,7 @@ def historical_plan(value, data_ref):
         resolved_rules=rules,
         compile_hash=digest,
         derived_from=source,
-        evidence_policy=evidence_policy(task, run),
+        evidence_policy=policy,
     )
 
 

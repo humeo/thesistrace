@@ -4993,6 +4993,29 @@
     }
   },
   "x-table-contracts": {
+    "factor_coverage": {
+      "kind": "result",
+      "primary_key": ["horizon_sessions"],
+      "default_select": ["horizon_sessions","eligible","scored","labeled","paired"],
+      "columns": [
+        {"name":"horizon_sessions","type":"integer","unit":"session","nullable":false,"filter_ops":["eq","in"]},
+        {"name":"eligible","type":"integer","unit":"instrument_session","nullable":false,"filter_ops":[]},
+        {"name":"scored","type":"integer","unit":"instrument_session","nullable":false,"filter_ops":[]},
+        {"name":"labeled","type":"integer","unit":"instrument_session","nullable":false,"filter_ops":[]},
+        {"name":"paired","type":"integer","unit":"instrument_session","nullable":false,"filter_ops":[]}
+      ]
+    },
+    "factor_quantile_summary": {
+      "kind": "result",
+      "primary_key": ["horizon_sessions","quantile"],
+      "default_select": ["horizon_sessions","quantile","mean_return","valid_sessions"],
+      "columns": [
+        {"name":"horizon_sessions","type":"integer","unit":"session","nullable":false,"filter_ops":["eq","in"]},
+        {"name":"quantile","type":"integer","unit":null,"nullable":false,"filter_ops":["eq","in"]},
+        {"name":"mean_return","type":"number","unit":"ratio","nullable":true,"filter_ops":[]},
+        {"name":"valid_sessions","type":"integer","unit":"session","nullable":false,"filter_ops":[]}
+      ]
+    },
     "factor_summary": {
       "kind": "result",
       "primary_key": ["metric_id", "metric_version", "horizon_sessions", "period_from", "period_to"],
@@ -5184,6 +5207,16 @@
         {"name": "reason", "type": "string", "unit": null, "nullable": true, "filter_ops": ["eq", "in"]}
       ],
       "description": "区间净收益与最大回撤使用本版的收益基准及 valuation_basis 对应的已发布净值观测。"
+    },
+    "portfolio_return_curve": {
+      "kind": "result",
+      "primary_key": ["session"],
+      "default_select": ["session", "strategy_return", "benchmark_return"],
+      "columns": [
+        {"name":"session","type":"date","unit":null,"nullable":false,"filter_ops":["eq","range","in"]},
+        {"name":"strategy_return","type":"number","unit":"ratio","nullable":false,"filter_ops":[]},
+        {"name":"benchmark_return","type":"number","unit":"ratio","nullable":true,"filter_ops":[]}
+      ]
     },
     "portfolio_daily_account": {
       "kind": "result",
@@ -12663,7 +12696,7 @@
     "EvidenceLevel": {
       "type": "string",
       "enum": ["standard", "detailed"],
-      "description": "因子运行的采集选择。策略在受理收据的生效策略中一律报告 standard。"
+      "description": "新报告的生效采集级别为 standard。detailed 记录旧请求的选项。"
     },
     "Availability": {"type": "string", "enum": ["available", "not_recorded", "expired"]},
     "ValueType": {"type": "string", "enum": ["string", "integer", "number", "decimal", "boolean", "date", "timestamp"]},
@@ -12748,7 +12781,7 @@
               },
               {
                 "if": {"properties": {"table": {"const": "execution_events"}}},
-                "then": {"properties": {"retention_days": {"const": 7}, "renewable": {"const": true}}}
+                "then": {"properties": {"retention_days": {"const": 7}}}
               },
               {
                 "if": {"properties": {"table": {"const": "factor_missing_counts"}}, "required": ["table"]},
@@ -12768,7 +12801,7 @@
           "then": {"properties": {"level": {"const": "standard"}}}
         }
       ],
-      "description": "受理时给出所选任务实际采集或发布的表的保留规则。新因子评估只有选择 quintile_returns 才包含分组表，逐股样本按 evidence_level 采集。"
+      "description": "受理时给出所选任务实际采集或发布的表的保留规则。新因子评估按所选指标刊登曲线和分组表。历史回测的执行事件自发布起固定保留七天。"
     },
     "Origin": {
       "oneOf": [
@@ -13049,7 +13082,7 @@
       "properties": {
         "data_ref": {"$ref": "#/$defs/Id"},
         "period": {"$ref": "#/$defs/Period"},
-        "evidence_level": {"$ref": "#/$defs/EvidenceLevel", "description": "仅因子输入。省略为 standard，detailed 采集七天逐股样本。策略使用固定报告。"},
+        "evidence_level": {"$ref": "#/$defs/EvidenceLevel", "description": "仅因子输入。省略为 standard。新因子报告使用固定表，detailed 不再采集逐股样本。"},
         "initial_state": {"$ref": "#/$defs/InitialState"}
       },
       "additionalProperties": false,
@@ -14349,7 +14382,7 @@
         "method": {"type": "string", "minLength": 1, "maxLength": 2048},
         "minimum_pairs": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
         "result_table": {
-          "enum": ["factor_summary", "factor_quantile_returns", "portfolio_summary"],
+          "enum": ["factor_summary", "factor_quantile_returns", "factor_quantile_summary", "portfolio_summary"],
           "description": "本版该算法数值的权威结果表。分组指标的实际值在各组行。"
         }
       },
@@ -14391,7 +14424,7 @@
           "items": {"$ref": "#/$defs/TableDescriptor"},
           "minItems": 1,
           "maxItems": 128,
-          "description": "按此结果版本实际刊登的表及列读取。新因子报告只在选择 quintile_returns 时刊登分组表。仅选五组收益时，factor_daily_stats 声明覆盖列。选了 Rank IC 才声明 rank_ic 和对应 reason。"
+          "description": "按结果清单声明的表和列读取。新因子报告按持有周期在 factor_coverage 提供区间覆盖。选择 Rank IC 时刊登每日曲线，选择 quintile_returns 时刊登 factor_quantile_summary。"
         },
         "account_snapshot": {
           "anyOf": [
@@ -14409,6 +14442,17 @@
             },
             {"type": "null"}
           ]
+        },
+        "closing_valuation": {
+          "type": "object",
+          "properties": {
+            "net_asset_value": {"$ref": "#/$defs/MoneyAmount"},
+            "cash": {"$ref": "#/$defs/MoneyAmount"},
+            "positions_value": {"$ref": "#/$defs/MoneyAmount"}
+          },
+          "required": ["net_asset_value", "cash", "positions_value"],
+          "additionalProperties": false,
+          "description": "新历史回测最后一个收盘估值的净资产、现金及持仓市值，时点见 last_valued_at。币种为人民币。"
         },
         "last_valued_at": {
           "anyOf": [{"$ref": "#/$defs/Instant"}, {"type": "null"}],
@@ -14446,6 +14490,16 @@
         "account_snapshot"
       ],
       "allOf": [
+        {
+          "if": {
+            "properties": {"tables": {"contains": {"properties": {"name": {"const": "portfolio_return_curve"}}}}}
+          },
+          "then": {
+            "required": ["closing_valuation"],
+            "properties": {"owner": {"properties": {"kind": {"const": "experiment"}}}}
+          },
+          "else": {"not": {"required": ["closing_valuation"]}}
+        },
         {
           "if": {
             "properties": {"owner": {"properties": {"kind": {"const": "forward_test"}}, "required": ["kind"]}},
@@ -14523,7 +14577,7 @@
           "then": {
             "properties": {
               "metrics": {
-                "items": {"properties": {"result_table": {"enum": ["factor_summary", "factor_quantile_returns"]}}}
+                "items": {"properties": {"result_table": {"enum": ["factor_summary", "factor_quantile_returns", "factor_quantile_summary"]}}}
               }
             }
           }
@@ -14559,6 +14613,26 @@
             "properties": {
               "tables": {
                 "contains": {"properties": {"name": {"const": "factor_quantile_returns"}}, "required": ["name"]}
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "metrics": {
+                "contains": {
+                  "properties": {"result_table": {"const": "factor_quantile_summary"}},
+                  "required": ["result_table"]
+                }
+              }
+            },
+            "required": ["metrics"]
+          },
+          "then": {
+            "properties": {
+              "tables": {
+                "contains": {"properties": {"name": {"const": "factor_quantile_summary"}}, "required": ["name"]}
               }
             }
           }

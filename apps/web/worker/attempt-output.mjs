@@ -14,17 +14,15 @@ export async function verifyOutput(bucket,row,ownerKind,id,ref,prefix){
       manifest.owner?.kind !== ownerKind || manifest.owner[ownerKind==="experiment"?"experiment_id":"forward_test_id"] !== id || manifest.plan_ref !== row.plan_ref ||
       manifest.data_ref !== row.data_ref || manifest.kind !== row.kind || !validateResponse("read_result",manifest)) throw missingFile("The report manifest does not match the experiment");
   const needed=new Set(JSON.parse(row.required_tables).map(t=>t.table));
-  const available=new Set();
   const declared=new Set();
   for(const table of manifest.tables){
     const name=table.name;
-    const expected=needed.has(name)?"available":name==="factor_samples" && row.kind==="factor_evaluation"?"not_recorded":null;
-    if(!expected || table.availability!==expected || declared.has(name) || reportTableContracts[name]?.kind!==table.kind)throw missingFile("A declared table conflicts with the frozen evidence policy");
+    if(!needed.has(name) || table.availability!=="available" || declared.has(name) ||
+      reportTableContracts[name]?.kind!==table.kind)throw missingFile("A declared table conflicts with the frozen evidence policy");
     declared.add(name);
-    if(expected==="available")available.add(name);
   }
-  if((row.kind==="factor_evaluation" && !declared.has("factor_samples")) || [...needed].some(name=>!available.has(name)) ||
-    [table_files,files].some(map=>Array.isArray(map) || Object.keys(map).length!==available.size || Object.keys(map).some(name=>!available.has(name))))
+  if(declared.size!==needed.size ||
+    [table_files,files].some(map=>Array.isArray(map) || Object.keys(map).length!==declared.size || Object.keys(map).some(name=>!declared.has(name))))
     throw missingFile("The report does not index exactly the required tables");
   let account=null;
   if(row.kind==="strategy_backtest"){

@@ -74,7 +74,7 @@ test("only the current compute lease publishes one readable version and one Pi c
   const old=await race[winner].json();
   assert.equal(old.experiment_id,id);
   assert.equal((await machine(replacement,action(old,"renew"))).status,409);
-  const staleRef=await stageMomentumAttempt(env.REPORTS,old,{omit:["factor_missing_counts"]});
+  const staleRef=await stageMomentumAttempt(env.REPORTS,old,{omit:["factor_coverage"]});
   assert.equal((await machine(active,action(old,"publish"))).status,503);
   await checkState(id,"running",null);await hidden(staleRef);
   assert.deepEqual(await counts(id),{versions:0,evidence:0,events:0});
@@ -115,7 +115,7 @@ test("only the current compute lease publishes one readable version and one Pi c
   assert.deepEqual(await api("/api/results/"+publishedRef+"/tables/factor_summary"),report);
   assert.equal((await call("cancel_experiment",{id,request_id:"after-publication"})).state,"succeeded");
   await oneCompletion(id,"succeeded");
-  assert.deepEqual(await counts(id),{versions:1,evidence:1,events:1});
+  assert.deepEqual(await counts(id),{versions:1,evidence:0,events:1});
 
   const cancelId=await submit();
   const claim=await (await machine(active,"claim")).json();
@@ -143,7 +143,7 @@ test("only the current compute lease publishes one readable version and one Pi c
   const interrupted=await submit();
   const prior=await (await machine(active,"claim")).json();
   assert.equal(prior.experiment_id,interrupted);
-  const defer={name:"factor_missing_counts"};
+  const defer={name:"factor_coverage"};
   const lostRef=await stageMomentumAttempt(bucket,prior,{rankIC:0.2,defer});
   assert.equal((await machine(active,action(prior,"publish"))).status,503);
   await hidden(lostRef);await checkState(interrupted,"running",null);
@@ -168,9 +168,9 @@ test("only the current compute lease publishes one readable version and one Pi c
   const rows=await call("read_result",{result_ref:finalRef,table:"factor_summary"});
   assert.equal(rows.rows[0].values.value,0.4);
   await oneCompletion(interrupted,"succeeded");
-  assert.deepEqual(await counts(interrupted),{versions:1,evidence:1,events:1});
+  assert.deepEqual(await counts(interrupted),{versions:1,evidence:0,events:1});
 
-  for(const [request_id,options] of [["missing-sample-descriptor",{omit:["factor_samples"]}],["stale-table",{previousTable:"factor_daily_stats"}]]){
+  for(const [request_id,options] of [["missing-coverage-descriptor",{omit:["factor_coverage"]}],["stale-table",{previousTable:"factor_daily_stats"}]]){
     const receipt=await api("/api/experiments",{...args,request_id});
     const job=await (await machine(active,"claim")).json();
     assert.equal(job.experiment_id,receipt.experiment_id);

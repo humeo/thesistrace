@@ -257,3 +257,42 @@ test("receipt migration preserves published inventories and queued requests and 
   assert.deepEqual(await query("SELECT * FROM dataset_inventories ORDER BY data_ref"),inventories);
   assert.deepEqual(await query("SELECT status FROM dataset_refreshes WHERE idempotency_key='queued'"),[{status:"accepted"}]);
 });
+
+test("historical report deadline upgrade leaves daily tracking alone and requires drained experiments",async t=>{
+  const {dir,migrations,invoke,apply,query,install}=await migrationHarness(t);
+  const target="0017_historical_report_retention.sql";
+  for(const name of (await readdir(source)).filter(name=>name.endsWith(".sql") && name<target).sort()){
+    await install(name);
+  }
+  await apply();
+  await query("INSERT INTO researchers(id,workos_subject) VALUES ('owner','retention-user')");
+  await query("INSERT INTO research_folders(researcher_id,id,name,kind) VALUES ('owner','folder_default','Default','default')");
+  await query("INSERT INTO data_versions VALUES ('data','catalog','fixture/data.json','2025-09-01')");
+  await query(`INSERT INTO experiments (experiment_id,researcher_id,request_id,request_hash,data_ref,folder_id,
+    kind,name,plan_ref,frozen_json,total_sessions,quota_day,created_at)
+    VALUES ('pending','owner','request','hash','data','folder_default','factor_evaluation',
+    'Pending','plan','{}',1,'2025-09-01','2025-09-01T00:00:00.000Z')`);
+  await query(`INSERT INTO published_results VALUES
+    ('backtest','owner','experiment','old','Backtest','2025-09-01T00:00:00.000Z','fixture/backtest.json'),
+    ('tracking','owner','forward_test','track','Track','2025-09-01T00:00:00.000Z','fixture/tracking.json')`);
+  await query(`INSERT INTO report_evidence(evidence_ref,result_ref,table_name,availability,expires_at,object_key)
+    VALUES ('historical-events','backtest','execution_events','available','2025-09-12T00:00:00.000Z','events/backtest.json'),
+           ('tracking-events','tracking','execution_events','available','2025-09-13T00:00:00.000Z','events/tracking.json')`);
+  await invoke("export","DB","--output","before-historical-report.sql");
+  assert.match(await readFile(path.join(dir,"before-historical-report.sql"),"utf8"),/2025-09-12/);
+  await install(target);
+  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("no_pending_experiments"));
+  const evidence=()=>query("SELECT evidence_ref,expires_at,object_key FROM report_evidence ORDER BY evidence_ref");
+  const original=await evidence();
+  assert.equal(original[0].expires_at,"2025-09-12T00:00:00.000Z");
+  await query("UPDATE experiments SET state='cancelled' WHERE experiment_id='pending'");
+  const script=await readFile(new URL(target,source),"utf8");
+  await writeFile(path.join(migrations,target),script+"\nDROP TABLE deliberately_missing;\n");
+  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("deliberately_missing"));
+  assert.deepEqual(await evidence(),original);
+  await install(target);
+  await apply();
+  await apply();
+  assert.deepEqual(await evidence(),[{...original[0],expires_at:"2025-09-08T00:00:00.000Z"},original[1]]);
+  assert.equal((await query("SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1"))[0].name,target);
+});

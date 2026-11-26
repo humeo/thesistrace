@@ -215,6 +215,13 @@ def publish_current_data(
     return sessions
 
 
+def publish_next_core_research_run(settings: CoreSettings) -> None:
+    from thesistrace.entrypoints.runtime import open_core_runtime
+
+    with open_core_runtime(settings) as runtime:
+        assert runtime.research_runs.process_next()
+
+
 def run_research_worker_once(
     settings: CoreSettings, *, role: str = "research"
 ) -> subprocess.CompletedProcess[str]:

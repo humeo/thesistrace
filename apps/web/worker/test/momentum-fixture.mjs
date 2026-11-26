@@ -34,7 +34,11 @@ export async function stageMomentumAttempt(bucket,claim,{rankIC,omit=[],defer,pr
   const owner={kind:"experiment",experiment_id:claim.experiment_id};
   const required=new Set(claim.frozen.evidence_policy.tables.map(t=>t.table));
   const example=schema["x-tools"].read_result["x-examples"].map(e=>e.result).find(r=>r.view==="manifest" && r.result_ref==="R1");
-  const tables=structuredClone(example.tables.filter(t=>(required.has(t.name) || t.name==="factor_samples") && !omit.includes(t.name)));
+  const tables=[...required].filter(name=>!omit.includes(name)).map(name=>{
+    const {kind,columns,primary_key,default_select}=schema["x-table-contracts"][name];
+    return {name,kind,columns,primary_key,default_select,
+      window:example.coverage.window,availability:"available",evidence_ref:null,expires_at:null};
+  });
   const manifest={...report.manifest,tables,owner,result_ref:ref,plan_ref:claim.frozen.plan_ref,data_ref:claim.frozen.run.data_ref};
   if(rankIC!==undefined){
     report.summary.rows[0].values.value=rankIC;
@@ -43,10 +47,6 @@ export async function stageMomentumAttempt(bucket,claim,{rankIC,omit=[],defer,pr
   const files={},table_files={};
   const write=(key,body)=>bucket.put(key,JSON.stringify(body),{onlyIf:{etagDoesNotMatch:"*"}});
   for(const table of tables){
-    if(table.kind==="evidence"){
-      table.evidence_ref=table.name+"."+ref;
-      if(!required.has(table.name)){table.availability="not_recorded";table.expires_at=null;continue;}
-    }
     const page=table.name==="factor_summary"?report.summary:table.name==="factor_daily_stats"?report.daily:
       {...report.daily,table:table.name,columns:table.columns,rows:[]};
     Object.assign(page,{result_ref:page.table===previousTable?"result_previous_attempt":ref,owner});

@@ -1,7 +1,7 @@
 """Run a Gateway-frozen factor on the pinned generation using the research kernel."""
 
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from thesistrace.alpha_language import alpha_language
 from thesistrace.alpha_language.requirements import expression_requirements
@@ -48,7 +48,6 @@ def calculate_factor(
     if last < first or first < requirements.effective_lookback:
         raise ValueError("Task exceeds the available calculation period")
     generation = dataset["generation_sha256"]
-    samples = [] if definition.run["evidence_level"] == "detailed" else None
     labels = definition.factor_labels
     check()
     data = store.read_columnar_slice(
@@ -88,17 +87,18 @@ def calculate_factor(
         ),
         continuation=empty_alpha_factor_continuation(horizons=labels.holding_sessions),
         final_chunk=True,
-        collect_samples=samples.extend if samples is not None else None,
         cancellation_check=check,
     )
     days = outcome.factor_daily_observations_snapshot()
     periods = FactorPeriodAccumulator()
     periods.add(days)
-    return factor_report(definition, periods.finish()).value, days, samples
+    return factor_report(
+        definition, periods.finish(), report_counts=periods.report_counts()
+    ).value, days
 
 
 def stage_factor(claim: dict, result: tuple, published_at: datetime, write: Callable) -> str:
-    report, days, samples = result
+    report, days = result
     frozen = claim["frozen"]
     ref = "result_" + claim["lease_id"]
     prefix = claim["publish_prefix"]
@@ -107,15 +107,10 @@ def stage_factor(claim: dict, result: tuple, published_at: datetime, write: Call
     keys = {}
     for table in descriptors:
         name = table["name"]
-        if table["kind"] == "evidence":
-            table["evidence_ref"] = name + "." + ref
-            if samples is None:
-                table["availability"] = "not_recorded"
-                continue
-            table["expires_at"] = (published_at + timedelta(days=7)).isoformat()
-            values = samples
-        elif name == "factor_summary":
+        if name == "factor_summary":
             values = report["summary"]
+        elif name in {"factor_coverage", "factor_quantile_summary"}:
+            values = report["period_rows"][name]
         else:
             values = factor_day_rows(days, name)
         keys[name] = prefix + name + ".json"
