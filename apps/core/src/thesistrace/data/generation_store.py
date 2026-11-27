@@ -165,7 +165,7 @@ class GenerationFileRef:
     sha256: str
 
 
-_PublicationManifest = tuple[Literal["generation", "financial_candidate"], str]
+_PublicationManifest = tuple[Literal["generation", "financial_source", "financial_candidate"], str]
 
 
 class MountedGenerationStore:
@@ -1507,73 +1507,65 @@ class MountedGenerationStore:
                     intervals.append([index, index])
         return ranges
 
-    def position_scale_changes(self, previous, current, session, instruments):
-        """Compare holdings on their last mutually verified mark at settlement."""
-        if not instruments or previous == current:
-            return {}
-        roots = [self._read_family_generation_root(ref) for ref in (previous, current)]
+    def position_basis(self, generation, session, instruments):
+        """Capture only the adjustment marks actually needed to carry these holdings."""
+        root = self._read_family_generation_root(generation)
         family = "equity.adjustment_factor"
-        if _family_reference(roots[0], family) == _family_reference(roots[1], family):
+        marks = {}
+        family_digest = _family_reference(root, family)["manifest_sha256"]
+        basis = {"factor_family": family_digest, "marks": marks}
+        if not instruments:
+            return basis
+        calendar = root["research_sessions"]
+        if session not in calendar:
+            raise SettlementBasisUnavailable(f"Missing settlement session {session}")
+        factors = self._family_table_reference(root, family, "adjustment_factors")
+        states = self._family_table_reference(root, "equity.trading_state", "trading_states")
+        remaining = set(instruments)
+        index = calendar.index(session)
+        while remaining:
+            day = calendar[index]
+            for row in self._open_table_sessions(
+                *factors, selected_sessions={day}, instrument_ids=frozenset(remaining),
+                columns={"instrument_id", "session_date", "source_adjustment_factor"},
+            ):
+                marks[row["instrument_id"]] = {
+                    "session": day, "factor": str(row["source_adjustment_factor"]),
+                }
+            remaining.difference_update(marks)
+            if not remaining or not _has_previous_exchange_session(calendar, index):
+                break
+            remaining = {
+                row["instrument_id"] for row in self._open_table_sessions(
+                    *states, selected_sessions={day}, instrument_ids=frozenset(remaining),
+                    columns={"instrument_id", "session", "state"},
+                ) if row["state"] == "full_session_suspension"
+            }
+            index -= 1
+        return basis
+
+    def position_scale_changes_from_basis(self, source, current, session, instruments):
+        if not instruments:
+            return {}
+        target = self.position_basis(current, session, instruments)
+        if source["factor_family"] == target["factor_family"]:
             return {}
         changes = {}
-        remaining = set(instruments)
-        calendars = [root["research_sessions"] for root in roots]
-        if any(session not in calendar for calendar in calendars):
-            raise SettlementBasisUnavailable(f"Missing settlement session {session}")
-        indices = [calendar.index(session) for calendar in calendars]
-        factors = [
-            self._family_table_reference(root, family, "adjustment_factors") for root in roots
-        ]
-        states = [
-            self._family_table_reference(root, "equity.trading_state", "trading_states")
-            for root in roots
-        ]
-        while remaining:
-            day = calendars[0][indices[0]]
-            scales = []
-            for spec, ref in factors:
-                rows = self._open_table_sessions(
-                    spec,
-                    ref,
-                    selected_sessions={day},
-                    instrument_ids=frozenset(remaining),
-                    columns={"instrument_id", "session_date", "source_adjustment_factor"},
-                )
-                scales.append({r["instrument_id"]: r["source_adjustment_factor"] for r in rows})
-            if scales[0].keys() != scales[1].keys():
-                asset = min(scales[0].keys() ^ scales[1].keys())
+        for asset in sorted(instruments):
+            old, new = source["marks"].get(asset), target["marks"].get(asset)
+            if not old or not new or old["session"] != new["session"]:
                 raise SettlementBasisUnavailable(
-                    f"Missing settlement price basis for {asset} on {day}"
+                    f"Missing common settlement price basis for {asset}"
                 )
-            for asset, old in scales[0].items():
-                new = scales[1][asset]
-                if old != new:
-                    changes[asset] = (old, new)
-            remaining.difference_update(scales[0])
-            if not remaining:
-                break
-            for spec, ref in states:
-                rows = self._open_table_sessions(
-                    spec,
-                    ref,
-                    selected_sessions={day},
-                    instrument_ids=frozenset(remaining),
-                    columns={"instrument_id", "session", "state"},
-                )
-                suspended = {
-                    r["instrument_id"] for r in rows if r["state"] == "full_session_suspension"
-                }
-                if missing := remaining - suspended:
-                    raise SettlementBasisUnavailable(
-                        f"Unverified suspension for {min(missing)} on {day}"
-                    )
-            if not all(
-                _has_previous_exchange_session(days, i)
-                for days, i in zip(calendars, indices, strict=True)
-            ):
-                raise SettlementBasisUnavailable(f"No common prior settlement for {min(remaining)}")
-            indices = [index - 1 for index in indices]
+            if old["factor"] != new["factor"]:
+                changes[asset] = (Decimal(old["factor"]), Decimal(new["factor"]))
         return changes
+
+    def position_scale_changes(self, previous, current, session, instruments):
+        if not instruments or previous == current:
+            return {}
+        source = self.position_basis(previous, session, instruments)
+        return self.position_scale_changes_from_basis(source, current, session, instruments)
 
     def read_market_slice(
         self,
@@ -2457,10 +2449,17 @@ class MountedGenerationStore:
         daily_evidence = []
         if "daily_basic" in normalized:
             daily_evidence = list(self.daily_basic_source_evidence(predecessor_manifest_sha256))
-            daily_evidence.extend(self._collected_daily_basic_evidence(source_name, source_lineage))
-            daily_evidence = list({
-                str(item["sha256"]): item for item in daily_evidence
-            }.values())
+            collected = self._collected_daily_basic_evidence(source_name, source_lineage)
+            if collected:
+                # A correction replaces earlier receipts covering only reobserved days.
+                # An older collection containing other historical days is still needed.
+                def days(entry):
+                    path = self._root / MARKET_SOURCE_RECEIPT_DIRECTORY / entry["path"]
+                    return set(json.loads(self._files.read(path, entry["sha256"]))["sessions"])
+
+                covered = days(collected[0])
+                daily_evidence = [old for old in daily_evidence if not days(old) <= covered]
+                daily_evidence.extend(collected)
 
         refreshed_family_references = {
             family_spec.family_id: self._materialize_market_family(
@@ -2563,10 +2562,12 @@ class MountedGenerationStore:
         references: set[GenerationFileRef] = set()
         while pending:
             kind, digest = pending.pop()
-            if kind == "generation":
-                self._collect_generation_files(digest, references, pending)
-            else:
+            if kind == "financial_candidate":
                 self._collect_financial_files(digest, references, pending)
+            else:
+                self._collect_generation_files(
+                    digest, references, pending, financial_source=kind == "financial_source",
+                )
         return frozenset(references)
 
     def _collect_generation_files(
@@ -2574,6 +2575,8 @@ class MountedGenerationStore:
         manifest_sha256: str,
         references: set[GenerationFileRef],
         pending: list[_PublicationManifest],
+        *,
+        financial_source: bool,
     ) -> None:
         generation = GenerationFileRef("manifest", manifest_sha256)
         if generation in references:
@@ -2584,6 +2587,9 @@ class MountedGenerationStore:
         assert isinstance(families, list)
         for family in families:
             assert isinstance(family, Mapping)
+            # Financial evidence uses the source calendar and instrument lifecycles.
+            if financial_source and family["family_id"] != "market.instrument_identity":
+                continue
             family_sha256 = str(family["manifest_sha256"])
             reference = GenerationFileRef("manifest", family_sha256)
             if reference in references:
@@ -2792,7 +2798,7 @@ class MountedGenerationStore:
         manifest = self._read_manifest(manifest_sha256)
         source_generation = manifest.get("source_generation_manifest_sha256")
         if isinstance(source_generation, str):
-            pending.append(("generation", source_generation))
+            pending.append(("financial_source", source_generation))
         source_collection = manifest.get("source_collection")
         if isinstance(source_collection, Mapping):
             prior_candidate = source_collection.get("prior_candidate_manifest_sha256")

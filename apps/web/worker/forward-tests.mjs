@@ -1,13 +1,11 @@
 import {requireVerifiedState} from "./recovery-visibility.mjs";
 import {restoredReceipt,witnessDeletion} from "./recovery-records.mjs";
-import {trackingBasisGap} from "./portfolio.mjs";
 import {validateInput,validateOwnerCommand} from "./contract.mjs";
 import {contentHash} from "./experiment-intent.mjs";
 import {requireScopes} from "./experiments.mjs";
 import {bootstrap} from "./reports.mjs";
 import {ResearchError} from "./errors.mjs";
-import {catalogVersion} from "./data-versions.mjs";
-import {firstSession,forwardInputs,readyInterval,trackingCalendar} from "./forward-inputs.mjs";
+import {currentInterval,firstSession,forwardInputs,trackingCalendar} from "./forward-inputs.mjs";
 import {listSnapshot} from "./research-lists.mjs";
 import {collectionPage} from "./collection-page.mjs";
 import quota from "../../auth/src/quota-policy.config.json" with { type:"json" };
@@ -130,27 +128,20 @@ export async function refreshForward(env,actor,raw){
     const summary=(outcome,target=null,reason=null)=>({state:reason?"blocked":"active",outcome,target,reason,decision_through:row.decision_through});
     if(existing && existing.state!=="blocked")return {body:summary("already_queued",JSON.parse(existing.target_json)),writes,...roster};
     const frozen=JSON.parse(row.frozen_json);
-    const {row:version,manifest}=await catalogVersion(env,existing?JSON.parse(existing.target_json).data_ref:undefined,frozen.plan.catalog_ref);
     const now=new Date(),stamp=now.toISOString();
-    let {target,reason,through}=existing?{target:JSON.parse(existing.target_json),reason:JSON.parse(existing.after_target_gap),through:row.data_through}:
-      readyInterval(row,frozen,manifest,await trackingCalendar(env,manifest,version),now);
-    if(!existing && target && row.result_ref){
-      const gap=await trackingBasisGap(env,row,manifest);
-      if(gap){target=null;reason=gap;}
-    }
+    const {target,reason,through}=await currentInterval(env,row,frozen,now,existing && JSON.parse(existing.target_json));
     const state=target || !reason?"active":"blocked";
     const next=target?{state:"queued",target,updated_at:stamp}:previous;
     if(target){
-      if(existing)writes.push(db.prepare("UPDATE forward_advances SET state='queued',lease_id=NULL,lease_expires=NULL WHERE id=? AND "+changedBy)
-        .bind(existing.id,nonce));
-      else {
-        const run={data_ref:target.data_ref,initial_state:frozen.calculation_initial_state,period:{decision_from:target.from_session,decision_to:target.through_session,
-          observe_through:target.through_session+"T15:00:00+08:00"}};
-        writes.push(db.prepare(`INSERT INTO forward_advances(id,track_id,created_at,state,target_json,frozen_json,predecessor_ref,after_target_gap)
-          SELECT ?,?,?,'queued',?,?,?,? WHERE `+changedBy).bind(crypto.randomUUID(),row.id,stamp,JSON.stringify(target),
-          JSON.stringify({...frozen,run,first_session:row.first_session}),row.result_ref,JSON.stringify(reason),nonce));
-      }
-    }
+      const run={data_ref:target.data_ref,initial_state:frozen.calculation_initial_state,period:{decision_from:target.from_session,
+        decision_to:target.through_session,observe_through:target.through_session+"T15:00:00+08:00"}};
+      const attempt=JSON.stringify({...frozen,run,first_session:row.first_session});
+      if(existing)writes.push(db.prepare("UPDATE forward_advances SET state='queued',lease_id=NULL,lease_expires=NULL,target_json=?,frozen_json=?,after_target_gap=? WHERE id=? AND "+changedBy)
+        .bind(JSON.stringify(target),attempt,JSON.stringify(reason),existing.id,nonce));
+      else writes.push(db.prepare(`INSERT INTO forward_advances(id,track_id,created_at,state,target_json,frozen_json,predecessor_ref,after_target_gap)
+        SELECT ?,?,?,'queued',?,?,?,? WHERE `+changedBy).bind(crypto.randomUUID(),row.id,stamp,JSON.stringify(target),
+        attempt,row.result_ref,JSON.stringify(reason),nonce));
+    }else if(existing)writes.push(db.prepare("UPDATE forward_advances SET state='cancelled' WHERE id=? AND "+changedBy).bind(existing.id,nonce));
     writes.push(db.prepare("UPDATE forward_tests SET state=?,last_advance=?,blocked_reason=?,data_through=? WHERE id=? AND "+changedBy)
       .bind(state,next?JSON.stringify(next):null,!target && reason?JSON.stringify(reason):null,through,row.id,nonce));
     return {body:summary(target?"queued":reason?"waiting_for_data":"up_to_date",target,target?null:reason),writes,...roster};

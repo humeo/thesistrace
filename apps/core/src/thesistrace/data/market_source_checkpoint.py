@@ -15,7 +15,9 @@ from thesistrace.publication.serialization import canonical_json_bytes
 class MarketSourceCheckpoint:
     def __init__(self, root: Path, *, request: dict[str, str]) -> None:
         self._request = request
-        self._directory = root / "price" / hashlib.sha256(canonical_json_bytes(request)).hexdigest()
+        collection = hashlib.sha256(request["collection_key"].encode()).hexdigest()
+        request_digest = hashlib.sha256(canonical_json_bytes(request)).hexdigest()
+        self._directory = root / collection / "price" / request_digest
         self._files = AddressedFileStore(root)
 
     def load(self) -> dict[str, list[dict[str, object]]] | None:

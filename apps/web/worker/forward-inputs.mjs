@@ -4,7 +4,7 @@ import {verifiedDatasetJson} from "./dataset-documents.mjs";
 import {ResearchError} from "./errors.mjs";
 import {contentHash} from "./experiment-intent.mjs";
 import {resolvePlan,resolveSignal} from "./experiments.mjs";
-import {portfolioDependencies,resolvePortfolio} from "./portfolio.mjs";
+import {portfolioDependencies,resolvePortfolio,trackingBasisGap} from "./portfolio.mjs";
 
 const evidencePolicy={level:"standard",tables:["portfolio_summary","portfolio_daily_account","terminal_holdings","execution_events","input_versions"]
   .map(table=>({table,retention_days:table==="execution_events"?7:null,renewable:table==="execution_events"}))};
@@ -75,4 +75,33 @@ export function readyInterval(track,frozen,manifest,{days,coverage},now){
     if(i>=start)target.through_session=day;
   }
   return result();
+}
+
+export async function currentInterval(env,track,frozen,now,requested=null) {
+  const {row,manifest}=await catalogVersion(env);
+  if(row.catalog_ref!==frozen.plan.catalog_ref){
+    return {target:null,through:manifest.data_coverage.published_through,
+      reason:{code:"INPUT_NOT_READY",message:"The strategy catalog is unavailable in the current data",
+        retryable:true,missing_input:{session:requested?.from_session??track.decision_through??track.first_session,
+          catalog_id:frozen.plan.catalog_ref}}};
+  }
+  const calendar=await trackingCalendar(env,manifest,row);
+  const result=readyInterval(track,frozen,manifest,calendar,now);
+  if(requested){
+    // A replacement may reprice the admitted dates but cannot extend the advance.
+    if(!result.target || result.target.from_session!==requested.from_session ||
+       result.target.through_session<requested.through_session){
+      result.target=null;
+      result.reason??={code:"INPUT_NOT_READY",message:"The current data does not cover the queued dates",
+        retryable:true,missing_input:{session:requested.through_session,catalog_id:"close"}};
+    }else if(result.target.through_session>requested.through_session){
+      result.target.through_session=requested.through_session;
+      result.reason=null;
+    }
+  }
+  if(result.target && track.result_ref){
+    const gap=await trackingBasisGap(env,track,manifest);
+    if(gap)return {...result,target:null,reason:gap};
+  }
+  return result;
 }

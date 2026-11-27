@@ -474,6 +474,16 @@ class ResearchPlans:
                     account, holdings, source_ref = self._read_account(
                         actor, initial["account_ref"]
                     )
+                    def price_basis(day, assets):
+                        source = self._snapshots.resolve(source_ref)
+                        if source is None:
+                            raise SettlementBasisUnavailable(
+                                "The source account price basis is unavailable"
+                            )
+                        return snapshot.position_scale_changes(
+                            source.generation_manifest_sha256, day, assets
+                        )
+
                     with localcontext(ACCOUNTING_CONTEXT):
                         starting_portfolio = handover_portfolio(
                             account,
@@ -481,7 +491,7 @@ class ResearchPlans:
                             snapshot,
                             run,
                             source_ref,
-                            lambda: self._snapshots.resolve(source_ref),
+                            price_basis,
                         )
                 observation = strategy_observation(snapshot, task["strategy"], run["period"])
         fingerprint = sha256(
@@ -579,7 +589,7 @@ def _maturity(calendar, index):
     return exchange[offset]
 
 
-def handover_portfolio(account, holdings, snapshot, run, source_ref, resolve_source):
+def handover_portfolio(account, holdings, snapshot, run, source_ref, price_basis):
     period = run["period"]
     path = "/context/run/initial_state/account_ref"
     first = date.fromisoformat(period["decision_from"])
@@ -608,13 +618,8 @@ def handover_portfolio(account, holdings, snapshot, run, source_ref, resolve_sou
     prices = snapshot.position_closes(base.isoformat(), assets)
     scale_changes = {}
     if assets and source_ref != run["data_ref"]:
-        source = resolve_source()
-        if source is None:
-            raise PlanProblem("INVALID_PLAN", path, "The source account price basis is unavailable")
         try:
-            scale_changes = snapshot.position_scale_changes(
-                source.generation_manifest_sha256, settled.date().isoformat(), assets
-            )
+            scale_changes = price_basis(settled.date().isoformat(), assets)
         except SettlementBasisUnavailable as error:
             raise PlanProblem("INVALID_PLAN", path, str(error)) from error
     equity = Decimal(account["cash"])

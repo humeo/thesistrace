@@ -36,27 +36,14 @@ const release=z.object({
   admission_sha256:hash,catalog_sha256:hash,forward_coverage_sha256:hash,
 });
 
-export async function queryReleases(env,query) {
-  const response=await datasetRequest(env,"releases/query",{
-    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(query),
-  });
-  const result=z.object({rows:z.array(release).max(query.limit??1)}).safeParse(await response?.json().catch(()=>null));
-  if(!result.success)throw unavailable();
-  return result.data.rows;
-}
-
 export async function resolveRelease(env,dataRef,catalogRef) {
-  const [row]=await queryReleases(env,{mode:"resolve",data_ref:dataRef,catalog_ref:dataRef?undefined:catalogRef});
-  if(row && (dataRef ? row.data_ref!==dataRef : catalogRef && row.catalog_ref!==catalogRef))throw unavailable();
+  const response=await datasetRequest(env,"current");
+  if(!response)throw unavailable();
+  let body;
+  try { body=await response.json(); } catch { throw unavailable(); }
+  const result=release.nullable().safeParse(body);
+  if(!result.success)throw unavailable();
+  const row=result.data;
+  if(!row || (dataRef ? row.data_ref!==dataRef : catalogRef && row.catalog_ref!==catalogRef))return null;
   return row;
-}
-
-export async function selectDatasetCoverage(env,refs,period,fields,coverage) {
-  const response=await datasetRequest(env,"coverage",{
-    method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({refs,decision_from:period.decision_from,decision_to:period.decision_to,fields,coverage}),
-  });
-  const selection=await response?.json().catch(()=>null);
-  if(!Array.isArray(selection?.refs))throw unavailable();
-  return {eligible:new Set(selection.refs),incomplete:selection.incomplete===true};
 }

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import {createHash,randomBytes} from "node:crypto";
+import {unlink} from "node:fs/promises";
+import {join} from "node:path";
 import {test} from "node:test";
 import app from "../index.mjs";
 import {workspaceClient} from "./workspace-client.mjs";
 import {nodeBridge} from "./cloud-node-bridge.mjs";
 import {prepareComputeMarket} from "./compute-market.mjs";
 
-test("a cold replacement publishes the frozen Tuesday account once, including after a lost acknowledgment",async t=>{
+test("a cold replacement publishes the queued Tuesday account on current data once, including after a lost acknowledgment",async t=>{
   const {env,subject,restFor,clientFor}=await workspaceClient(t);
   const market=await prepareComputeMarket(t,env,{benchmark:true,revision:"reprice"});
   const nodeB=randomBytes(32).toString("hex");
@@ -73,16 +75,19 @@ test("a cold replacement publishes the frozen Tuesday account once, including af
   assert.deepEqual(await table(monday,"terminal_holdings",["shares","sellable_shares"]),[{shares:100,sellable_shares:0}]);
   await at(wed);
   await market.publishVersion(market.revised,"2099-01-01");
+  const original=market.manifest.generation_sha256;
+  await unlink(join(market.dataMount,"manifests","sha256",original.slice(0,2),original+".json"));
+  await unlink(join(market.dataMount,"versions",market.manifest.data_ref+".json"));
   await env.DB.prepare("UPDATE forward_advances SET lease_expires=unixepoch()-1 WHERE id=?").bind(oldClaim.advance_id).run();
   loss="after";
   await assert.rejects(replacement,/500/);
   assert.equal(claim.advance_id,oldClaim.advance_id);assert.notEqual(claim.lease_id,oldClaim.lease_id);
-  assert.equal(claim.checkpoint.result_ref,monday);assert.deepEqual(claim.frozen.run,oldClaim.frozen.run);
+  assert.equal(claim.checkpoint.result_ref,monday);assert.deepEqual(claim.frozen.run,{...oldClaim.frozen.run,data_ref:market.revised});
   const accepted=await ref(recovery);
   assert.equal(accepted,"result_"+claim.lease_id);
   const restDetail=await track(recovery),mcpDetail=await tool("get_forward_test",{id:recovery});
   for(const detail of [restDetail,mcpDetail]){assert.equal(detail.decision_through,tue);assert.equal(detail.result_ref,accepted);}
-  assert.equal((await report(accepted)).data_ref,receipt.target.data_ref);
+  assert.equal((await report(accepted)).data_ref,market.revised);
   loss=null;
   assert.equal((await machine(oldPath,market.token)).status,409);
   for(let i=0;i<2;i++)assert.deepEqual(await (await machine(path,nodeB)).json(),{result_ref:accepted});
@@ -104,4 +109,15 @@ test("a cold replacement publishes the frozen Tuesday account once, including af
   assert.deepEqual(await table(wednesday,"terminal_holdings",["asset","shares"]),[]);
   assert.deepEqual((await events(wednesday)).filter(e=>e.event_kind==="filled").map(e=>Math.abs(e.filled_shares)),[200]);
   assert.equal((await report(accepted)).account_snapshot.cash,"2999.40");
+
+  const handover=await rest("/api/experiments",{method:"POST",body:JSON.stringify({
+    request_id:"reuse-settled-monday",plan:input.plan,run:{period:{decision_from:tue,decision_to:tue},
+      initial_state:{kind:"snapshot",account_ref:(await report(monday)).account_snapshot.account_ref}},
+  })});
+  assert.equal(handover.status,202,await handover.clone().text());
+  const {experiment_id}=await handover.json();
+  await replacement();
+  const run=await get("/api/experiments/"+experiment_id);
+  assert.equal(run.state,"succeeded",JSON.stringify(run.error));
+  assert.equal((await get("/api/results/"+run.result_ref)).data_ref,market.revised);
 });

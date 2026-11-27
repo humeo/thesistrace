@@ -476,8 +476,18 @@ def _calculate_chunks(
     forward_continuation: Mapping[str, object] | None = None,
     cancel_requested: Callable[[], bool],
 ) -> Iterator[dict[str, object]]:
+    store = MountedGenerationStore(data_mount)
+    if forward_continuation is not None:
+        state = forward_continuation["state"]["strategy_state"]
+        forward_continuation = {
+            "state": forward_continuation["state"],
+            "position_basis": store.position_basis(
+                forward_continuation["data_generation_id"], state["daily"][-1]["session"],
+                {position["instrument_id"] for position in state["positions"]},
+            ),
+        }
     yield from calculate_generation_chunks(
-        MountedGenerationStore(data_mount), generation_id, immutable_input, resume_from=resume_from,
+        store, generation_id, immutable_input, resume_from=resume_from,
         forward_continuation=forward_continuation, cancel_requested=cancel_requested,
     )
 
@@ -522,8 +532,8 @@ def calculate_generation_chunks(
         prior_day = continuation["strategy_state"]["daily"][-1]["session"]
         if start_index < 1 or calendar[start_index - 1] != prior_day:
             raise ResearchExecutionInputInvalid("Forward decision boundary is not consecutive")
-        scale_changes = store.position_scale_changes(
-            forward_continuation["data_generation_id"],
+        scale_changes = store.position_scale_changes_from_basis(
+            forward_continuation["position_basis"],
             generation_id,
             prior_day,
             {p["instrument_id"] for p in continuation["strategy_state"]["positions"]},

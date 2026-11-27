@@ -139,7 +139,7 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 | `waiting_for_data` | `blocked` | `null` | `INPUT_NOT_READY`，含 `missing_input={session,catalog_id}` |
 | `execution_blocked` | `blocked` | 已受理、尚待完成的原目标区间 | 实际执行或容量原因，含 `code,message,retryable` |
 
-`ForwardFilters` 可指定 `ids, states, data_source_ref`。新登记只接受策略及起始现金。账户从生效交易日空仓起步，跟踪收益以该笔本金为基准。注册前的数据只供策略预热。Core 核对引用类型，引用因子方案 P1 登记时返回 `INVALID_PLAN`，引用策略 P2 时可登记。登记后只在用户显式调用 `refresh_forward_test` 时受理新的推进。新行情到达后，连续读取详情仍应得到同一已发布进度。有可处理的连续交易日时，推进目标为 `target={data_ref:Id,from_session:Date,through_session:Date}`。首末交易日都包括在内。首次从 `first_session` 开始，此后从最近发布日的下一交易日开始。若推进已受理但执行受阻，`reason.code` 按实际情况为 `QUOTA_EXCEEDED`、`TEMPORARILY_UNAVAILABLE` 或 `EXECUTION_FAILED`，此时没有 `missing_input`。用户再次主动刷新使用新键。恢复后基于原快照和原区间重试，新的可用日期留待下一次推进。仍在等待同一响应时重发原键，只重放原收据。`last_advance` 含 `target,state,updated_at`。`registered_at` 为登记时间，`first_session` 为按市场日历查得的、收盘时刻严格晚于 `registered_at` 的首个交易日。交易日收盘前登记取当天，恰好收盘、收盘后或休市日登记取下一交易日。`decision_through` 为实际已完成日。尚未发布时进度及结果引用为 `null`。迁移前已有跟踪的详情如实返回原账户起点及其已发布进度。首次遇到配额选择时，错误携带 `selection={max_active,eligible_ids}`，调用方在新写入意图的 `selected_ids` 中给出有权选择的策略项目。批次、前瞻和文件夹列表在同一游标内保持稳定顺序。
+`ForwardFilters` 可指定 `ids, states, data_source_ref`。新登记只接受策略及起始现金。账户从生效交易日空仓起步，跟踪收益以该笔本金为基准。注册前的数据只供策略预热。Core 核对引用类型，引用因子方案 P1 登记时返回 `INVALID_PLAN`，引用策略 P2 时可登记。登记后只在用户显式调用 `refresh_forward_test` 时受理新的推进。新行情到达后，连续读取详情仍应得到同一已发布进度。有可处理的连续交易日时，推进目标为 `target={data_ref:Id,from_session:Date,through_session:Date}`。首末交易日都包括在内。首次从 `first_session` 开始，此后从最近发布日的下一交易日开始。若推进已受理但执行受阻，`reason.code` 按实际情况为 `QUOTA_EXCEEDED`、`TEMPORARILY_UNAVAILABLE` 或 `EXECUTION_FAILED`，此时没有 `missing_input`。用户再次主动刷新使用新键。恢复后用当前行情重试原区间，新的可用日期留待下一次推进。仍在等待同一响应时重发原键，只重放原收据。`last_advance` 含 `target,state,updated_at`。`registered_at` 为登记时间，`first_session` 为按市场日历查得的、收盘时刻严格晚于 `registered_at` 的首个交易日。交易日收盘前登记取当天，恰好收盘、收盘后或休市日登记取下一交易日。`decision_through` 为实际已完成日。尚未发布时进度及结果引用为 `null`。迁移前已有跟踪的详情如实返回原账户起点及其已发布进度。首次遇到配额选择时，错误携带 `selection={max_active,eligible_ids}`，调用方在新写入意图的 `selected_ids` 中给出有权选择的策略项目。批次、前瞻和文件夹列表在同一游标内保持稳定顺序。
 
 `ForwardDetail.view="detail"`。默认详情只返回轻量字段。显式 `include_plan=true` 时增加 `plan:Plan` 和 `resolved_signals:{[名称]:ResolvedSignal}`，两者一同返回。`plan.task.kind` 固定为 `strategy_backtest`。每个定义与 `signals` 中同名引用及冻结目录一致。直接登记的内联策略同样可展开，直接买入策略的信号映射为空对象。
 
@@ -302,7 +302,7 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 
 | 类型与字段 | JSON 类型或允许值 | 必填条件与含义 |
 |---|---|---|
-| `RunSpec.data_ref?` | `Id` | 显式指定时使用该已发布快照。省略时，排队中的详情省略此字段。每次领取任务时选用符合方案和日期要求的最新已发布快照，执行中及成功后的详情返回该次使用的版本。同键重发返回原实验收据，重新领取则从头计算 |
+| `RunSpec.data_ref?` | `Id` | 显式指定的快照须仍是当前版本，已替换时返回 `DATA_REF_UNAVAILABLE`。省略时，排队中的详情省略此字段。每次领取任务时核对当前快照是否覆盖方案和日期，执行中及成功后的详情返回该次使用的版本。同键重发返回原实验收据，重新领取则从头计算 |
 | `RunSpec.period` | `Period` | 必填。给出打分或决策的首末交易日，以及适用于该任务的行情截止 |
 | `RunSpec.evidence_level?` | `EvidenceLevel`，`"standard"` 或 `"detailed"` | 仅因子评估可传，省略时生效值为 `standard`。`detailed` 额外采集逐证券最终分数与对应标签，成功发布后固定保留 7×24 小时。策略的历史、批次、前瞻预检及登记均使用固定报告，策略输入拒绝此字段 |
 | `RunSpec.initial_state?` | `InitialState` | 策略必填，因子省略。历史和批次子项按解析后的任务类型判定。新策略跟踪只接受现金分支 `CashInitialState` |

@@ -244,6 +244,7 @@ export async function checkFactorBacktestDesktop(t,session,reference,other,deriv
   await page.getByRole("button",{name:factorAction}).click();
   await expect(page).toHaveURL(/\/workspace\?chat=/);
   await expect(page.getByRole("link",{name:/回测来源 ·/})).toBeVisible();
+  await expect(page.getByText("开跑时使用当前行情",{exact:true})).toBeVisible();
   const original=origin+"/workspace?"+new URLSearchParams(thread);
   await page.goto(original);
   const actions=page.getByRole("button",{name:factorAction});

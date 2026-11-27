@@ -2,7 +2,7 @@ import {visibleOwner,requireVerifiedReport} from "./recovery-visibility.mjs";
 import {ResearchError} from "./errors.mjs";
 import {validateStrategyPrograms} from "./strategy-program.mjs";
 export {validateStrategyPrograms} from "./strategy-program.mjs";
-import {readLanguageCatalog,requireFamilyCoverage,researchRelease,selectResearchData,SnapshotCoverageError} from "./data-versions.mjs";
+import {readLanguageCatalog,requireFamilyCoverage,researchRelease,inspectResearchData,SnapshotCoverageError} from "./data-versions.mjs";
 import {signalRequirements} from "./factor-expression.mjs";
 import {resolveFrozenRule} from "./experiments.mjs";
 import {matchesSchema} from "./contract.mjs";
@@ -39,7 +39,7 @@ async function checkOpeningTime(env,manifest,strategy,period){
   const due=decisionDue(schedule,sessions,decision,start,index.first_starts_month);
   if(due && !index.opening_intervals["equity:"+policy.asset]?.some(([first,last])=>first<=end && end<=last))
     throw new SnapshotCoverageError("The dataset does not establish when this asset first traded",
-      "/run/period/observe_through",null,"OPEN_TIME_UNVERIFIABLE");
+      "/run/period/observe_through","OPEN_TIME_UNVERIFIABLE");
 }
 
 async function sourceAccount(env,owner,accountRef,useScope){
@@ -82,7 +82,6 @@ async function checkHandover(env,source,period,continuing=false){
     const marks=JSON.parse(new TextDecoder().decode(bytes));
     return {index,valued:new Set(marks.valued),today:new Set(marks.basis_today),carried:marks.basis_carried_from};
   }
-  let prior;
   return async manifest=>{
     if(continuing && (!held.length || manifest.generation_sha256===original.generation_sha256))return;
     const current=await read(manifest.generation_sha256);
@@ -91,12 +90,12 @@ async function checkHandover(env,source,period,continuing=false){
     for(const asset of held)if(!continuing && !current.valued.has(asset))
       throw new SnapshotCoverageError("Missing baseline close for "+asset,"/run/initial_state/account_ref");
     if(!held.length || manifest.generation_sha256===original.generation_sha256)return;
-    prior??=await read(original.generation_sha256);
-    if(current.index.factor_family===prior.index.factor_family)return;
-    const basis=(marks,asset)=>marks.today.has(asset)?day:marks.carried[asset];
+    const prior=original.position_basis;
+    if(!prior?.marks || !prior.factor_family)throw unavailable();
+    if(current.index.factor_family===prior.factor_family)return;
     for(const asset of held){
-      const target=basis(current,asset);
-      if(!target || target!==basis(prior,asset))
+      const target=current.today.has(asset)?day:current.carried[asset];
+      if(!target || target!==prior.marks[asset]?.session)
         throw new SnapshotCoverageError("Missing common settlement basis for "+asset,"/run/initial_state/account_ref");
     }
   };
@@ -206,20 +205,19 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
 
 export async function selectPortfolioData(env,release,plan,run,resolved,source){
   const handover=source && await checkHandover(env,source,run.period);
-  return selectResearchData(env,release,run,manifest=>{
+  return inspectResearchData(env,release,manifest=>{
     const calendar=manifest.research_sessions;
     const period=run.period,first=calendar.indexOf(period.decision_from),last=calendar.indexOf(period.decision_to);
     const cutoff=period.observe_through.slice(0,10),end=calendar.indexOf(cutoff);
     if(period.decision_to<period.decision_from || period.observe_through<period.decision_to+"T15:00:00+08:00")
       invalid("The cutoff must include all decision closes","/run/period");
     if(first<0 || last<0 || end<0)throw new SnapshotCoverageError("Trading sessions are missing",
-      "/run/period",null,"INVALID_PLAN",{session:period.observe_through.slice(0,10)});
+      "/run/period");
     if(source && source.as_of!==calendar[first-1]+"T15:00:00+08:00")throw new SnapshotCoverageError(
-      "The dataset lacks the previous settled close","/run/data_ref",null,"INVALID_PLAN",
-      {previous_session:source.as_of.slice(0,10)});
+      "The dataset lacks the previous settled close","/run/data_ref");
     const {warmup,families,dependencies}=portfolioDependencies(plan,resolved,manifest);
     if(first<warmup)throw new SnapshotCoverageError("Insufficient warmup sessions",
-      "/run/period/decision_from",null,"INVALID_PLAN",{warmup});
+      "/run/period/decision_from");
     for(const [family,history] of families)requireFamilyCoverage(manifest,family,first,history,cutoff);
     const total=end-first+1;
     return {total,warmup_sessions:warmup,last_label_matures_at:null,dependencies,estimate:{sessions:total+warmup,max_assets:null,evidence_rows:null,evidence_bytes:null}};

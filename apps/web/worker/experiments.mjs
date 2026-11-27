@@ -8,7 +8,7 @@ import { cancelActiveExperiment, admitExperiment, experimentDetail, previousRece
 import { signalRequirements } from "./factor-expression.mjs";
 import { bootstrap } from "./reports.mjs";
 import { notifyExperiment } from "./completion-events.mjs";
-import { catalogVersion,requireFamilyCoverage,researchRelease,selectResearchData, SnapshotCoverageError } from "./data-versions.mjs";
+import { catalogVersion,requireFamilyCoverage,researchRelease,inspectResearchData, SnapshotCoverageError } from "./data-versions.mjs";
 import {portfolioInputs,selectPortfolioData,validateStrategyPrograms} from "./portfolio.mjs";
 
 export {requireScopes};
@@ -91,7 +91,7 @@ function validateFactor(task, run, manifest, definition) {
   if (first < 0 || last < 0) throw new SnapshotCoverageError("Expected trading sessions in this data version","/run/period");
   if (period.observe_through !== period.decision_to + "T15:00:00+08:00") invalid("Factor observation ends at the final decision close", "/run/period/observe_through");
   if (first < lookback) throw new SnapshotCoverageError("Insufficient warmup sessions",
-    "/run/period/decision_from",null,"INVALID_PLAN",{warmup:lookback});
+    "/run/period/decision_from");
   if (definition.neutralization === "industry") families.add("equity.industry_membership");
   if (families.has("equity.industry_membership")) fields.add("industry_membership");
   for (const family of families) {
@@ -109,7 +109,7 @@ function validateFactor(task, run, manifest, definition) {
 
 async function selectHistoricalData(env, release, {plan, run, resolved_signals, source_account}) {
   const {row, value: assessment} = plan.task.kind === "factor_evaluation"
-    ? await selectResearchData(env, release, run, manifest => validateFactor(plan.task, run, manifest, resolved_signals.subject.definition))
+    ? await inspectResearchData(env, release, manifest => validateFactor(plan.task, run, manifest, resolved_signals.subject.definition))
     : await selectPortfolioData(env, release, plan, run, resolved_signals, source_account);
   const selectedRun = {...run, data_ref: row.data_ref};
   const compile_hash = await contentHash({plan, context: {mode: "historical", run: selectedRun}, resolved_signals});
@@ -117,8 +117,8 @@ async function selectHistoricalData(env, release, {plan, run, resolved_signals, 
 }
 
 export async function prepareComputeAttempt(env, frozen) {
+  const release = await researchRelease(env, frozen.run.data_ref, frozen.plan.catalog_ref);
   if (frozen.run.data_ref) return frozen;
-  const release = await researchRelease(env, undefined, frozen.plan.catalog_ref);
   const {run, compile_hash, assessment} = await selectHistoricalData(env, release, frozen);
   return {...frozen, run, compile_hash, total_sessions: assessment.total};
 }

@@ -2,7 +2,7 @@ import {collectionPage} from "./collection-page.mjs";
 import {validateInput} from "./contract.mjs";
 import {catalogVersion,readLanguageCatalog,readPublishedData} from "./data-versions.mjs";
 import {ResearchError} from "./errors.mjs";
-import {queryReleases,resolveRelease} from "./dataset-documents.mjs";
+import {resolveRelease} from "./dataset-documents.mjs";
 import {requireScopes} from "./experiments.mjs";
 
 export const dataSource="cn_a_daily";
@@ -36,16 +36,9 @@ export async function lookupCatalog(env,actor,raw) {
   const {row,manifest}=selection;
   const catalog=await readLanguageCatalog(env,row);
   const after=page.position?.after;
-  const staticEntries=[...catalog.entries,definition("data_source",dataSource,"A股日频数据","Daily research data source.",manifest.data_coverage)];
-  if ((!kinds || kinds.includes("dataset")) && (!after || after[0]<="dataset")) {
-    // Fetch only the versions that can contribute to this page. The upper bound fixes the catalog in time.
-    const versions=await queryReleases(env,{mode:"catalog",through:{published_at:row.published_at,data_ref:row.data_ref},
-      after_ref:after?.[0]==="dataset"?after[1]:"",ids,term:term??"",limit:limit+1});
-    for (const version of versions) {
-      const coverage=ids ? (version.data_ref===manifest.data_ref ? manifest : await readPublishedData(env,version)).data_coverage : null;
-      staticEntries.push(definition("dataset",version.data_ref,version.data_ref,"Published research snapshot.",coverage));
-    }
-  }
+  const staticEntries=[...catalog.entries,
+    definition("data_source",dataSource,"A股日频数据","Daily research data source.",manifest.data_coverage),
+    definition("dataset",row.data_ref,row.data_ref,"Published research snapshot.",manifest.data_coverage)];
   const matches=staticEntries.filter(entry=>(!market || market==="CN_A") && (!after || order(entry,{kind:after[0],id:after[1]})>0)
     && (!ids || ids.includes(entry.id)) && (!kinds || kinds.includes(entry.kind))
     && (!term || [entry.id,entry.name,entry.summary].join(" ").toLowerCase().includes(term))).sort(order);

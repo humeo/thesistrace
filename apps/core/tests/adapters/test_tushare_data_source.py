@@ -649,7 +649,7 @@ def test_tushare_refresh_rejects_an_incomplete_new_session(
         )
 
     assert failure.value.detail_code == detail_code
-    assert not tuple((tmp_path / "daily-basic" / "price").glob("*/*.json"))
+    assert not tuple((tmp_path / "daily-basic").glob("*/price/*/*.json"))
     snapshot = normalizer_snapshot(sessions)
     recovered = TushareDataSource(
         checkpoint_root=tmp_path / "daily-basic", provider=IncompleteProvider(),
@@ -2347,7 +2347,7 @@ def test_daily_basic_source_bootstrap_refresh_and_retry_keep_observed_values(
         source_lineage=refreshed.source_lineage,
     )
     evidence = store.daily_basic_source_evidence(updated.manifest_sha256)
-    assert {item["collection_key"] for item in evidence} == {"bootstrap:daily", "refresh:daily"}
+    assert [item["collection_key"] for item in evidence] == ["refresh:daily"]
     store.validate_generation(updated.manifest_sha256)
     price_lineage, price_only = normalize_tushare_snapshot(
         normalizer_snapshot(["20260803", "20260804", "20260805", "20260806"])
@@ -2367,17 +2367,11 @@ def test_daily_basic_source_bootstrap_refresh_and_retry_keep_observed_values(
     assert raw_files
     # Source history is retained independently of the collected Generation object inventory.
     assert not {path.stem for path in raw_files} & {item.sha256 for item in store.inventory()}
-    bootstrap_checkpoint = DailyBasicCheckpoint(
-        tmp_path / "data" / ".operator" / "market-source-receipts",
-        collection_key="bootstrap:daily",
-    )
-    (
-        tmp_path
-        / "data"
-        / ".operator"
-        / "market-source-receipts"
-        / bootstrap_checkpoint.evidence()[0]["path"]
-    ).unlink()
+    bootstrap_checkpoint = DailyBasicCheckpoint(raw_root, collection_key="bootstrap:daily")
+    (raw_root / bootstrap_checkpoint.evidence()[0]["path"]).unlink()
+    store.validate_generation(updated.manifest_sha256)
+    current_checkpoint = DailyBasicCheckpoint(raw_root, collection_key="refresh:daily")
+    (raw_root / current_checkpoint.evidence()[0]["path"]).unlink()
     from thesistrace.data.generation_store import GenerationStoreError
 
     with pytest.raises(GenerationStoreError, match="source evidence"):
@@ -2456,7 +2450,7 @@ def test_daily_basic_refresh_failure_resumes_only_unfinished_dates(
     assert provider.price_requests == 1
     assert provider.daily_requests == ["20260803", "20260804", "20260805"]
     # Damaged retained bytes must fail closed instead of silently consulting upstream.
-    for path in (tmp_path / "price").glob("*/*.json"):
+    for path in tmp_path.glob("*/price/*/*.json"):
         path.write_text("{}")
     with pytest.raises(DataSourceError) as corrupted:
         TushareDataSource(provider=provider, checkpoint_root=tmp_path).collect(plan)

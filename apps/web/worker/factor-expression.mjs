@@ -68,7 +68,7 @@ export function signalRequirements(source, manifest,path="/plan/task/signal/expr
     if (node.name === "VariableName") {
       const name = text(node).normalize("NFKC");
       if (manifest.catalog_fields && !Object.hasOwn(manifest.catalog_fields,name)) reject("Unknown signal field: "+name);
-      if (!Object.hasOwn(manifest.fields, name)) throw new SnapshotCoverageError("Unavailable signal field: " + name,path,name);
+      if (!Object.hasOwn(manifest.fields, name)) throw new SnapshotCoverageError("Unavailable signal field: " + name,path);
       families.add(manifest.fields[name]);
       fields.add(name);
       return { type: "numeric_series", lookback: 0 };
@@ -118,7 +118,7 @@ export function signalRequirements(source, manifest,path="/plan/task/signal/expr
     });
     if (op.result === "common_series") {
       fields.add("close");
-      if (!Object.hasOwn(manifest.fields, "close")) throw new SnapshotCoverageError("Common input needs adjusted close",path,"close");
+      if (!Object.hasOwn(manifest.fields, "close")) throw new SnapshotCoverageError("Common input needs adjusted close",path);
       if (manifest.common_inputs[name].industry) { industryWarmup = true; families.add("equity.industry_membership"); }
       work += limits.common_work - 1 - args.length;
       return { type: "common_numeric_series", lookback: 1 };

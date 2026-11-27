@@ -1,9 +1,17 @@
+import {z} from "zod/v3";
 import { ResearchError } from "./errors.mjs";
 import { reportTableContracts,validateResponse } from "./contract.mjs";
 import {contentHash} from "./experiment-intent.mjs";
 import {verifyAttemptTable} from "./report-parts.mjs";
 
 export const missingFile = (message="Attempt files are incomplete or inconsistent") => new ResearchError("TEMPORARILY_UNAVAILABLE",message);
+
+const positionBasis=z.object({
+  factor_family:z.string().regex(/^[a-f0-9]{64}$/),
+  marks:z.record(z.object({
+    session:z.string().date(),factor:z.string().regex(/^\d+(\.\d+)?(e[+-]?\d+)?$/i).refine(value=>Number(value)>0 && Number.isFinite(Number(value))),
+  })),
+});
 
 export async function verifyOutput(bucket,row,ownerKind,id,ref,prefix){
   const key = prefix + "manifest.json";
@@ -32,6 +40,7 @@ export async function verifyOutput(bucket,row,ownerKind,id,ref,prefix){
     const snapshot=await stored.json().catch(()=>null);
     account=snapshot;
     if(snapshot?.data_ref!==row.data_ref || !Array.isArray(snapshot.positions) || !snapshot.account ||
+      !positionBasis.safeParse(snapshot.position_basis).success ||
       await contentHash(snapshot.account)!==await contentHash(manifest.account_snapshot))
       throw missingFile("The settled account does not match the published report");
   }else if(account_file || manifest.account_snapshot)throw missingFile("Unexpected account on a factor report");

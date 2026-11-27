@@ -1,6 +1,7 @@
 import Decimal from "decimal.js";
 import {sha256} from "./sha256.mjs";
 import {contentHash} from "./experiment-intent.mjs";
+import {currentInterval} from "./forward-inputs.mjs";
 import {catalogVersion} from "./data-versions.mjs";
 import {ResearchError} from "./errors.mjs";
 import {verifyOutput,missingFile} from "./attempt-output.mjs";
@@ -29,16 +30,33 @@ export async function finishStopping(db,advance,lease,node){
 export async function claimForward(c){
   const db=c.env.DB,node=c.get("node"),lease=crypto.randomUUID();
   await finishStopping(db);
-  const [claim]=await db.batch([
-    db.prepare(`UPDATE forward_advances SET state='running',lease_node=?,lease_id=?,lease_expires=unixepoch()+?
-      WHERE id=(SELECT a.id`+joined+"WHERE "+active+
-      " AND (a.state='queued' OR (a.state='running' AND a.lease_expires<=unixepoch())) ORDER BY a.created_at,a.id LIMIT 1) RETURNING *")
-      .bind(node,lease,leaseSeconds),
-    db.prepare(`UPDATE forward_tests SET revision=revision+1,last_advance=json_set(last_advance,'$.state','running','$.updated_at',`+
-      stamp+") WHERE id=(SELECT track_id FROM forward_advances WHERE lease_id=?)").bind(lease),
-  ]);
-  const row=claim.results[0];
-  if(!row)return c.body(null,204);
+  const available=active+" AND (a.state='queued' OR (a.state='running' AND a.lease_expires<=unixepoch()))";
+  const same="id IN (SELECT a.id"+joined+"WHERE a.id=? AND a.lease_id IS ? AND a.target_json=? AND "+available+")";
+  let row;
+  while(!row){
+    const candidate=await db.prepare("SELECT a.*,f.researcher_id,f.result_ref,f.decision_through,f.first_session"+
+      joined+"WHERE "+available+" ORDER BY a.created_at,a.id LIMIT 1").first();
+    if(!candidate)return c.body(null,204);
+    const frozen=JSON.parse(candidate.frozen_json),requested=JSON.parse(candidate.target_json);
+    const {target,reason}=await currentInterval(c.env,candidate,frozen,new Date(),requested);
+    const args=[candidate.id,candidate.lease_id,candidate.target_json];
+    if(!target){
+      await db.batch([
+        db.prepare("UPDATE forward_advances SET state='cancelled' WHERE "+same).bind(...args),
+        db.prepare("UPDATE forward_tests SET state='blocked',revision=revision+1,blocked_reason=?,last_advance=? WHERE id=? AND changes()=1")
+          .bind(JSON.stringify(reason),progress("blocked",requested),candidate.track_id),
+      ]);
+      continue;
+    }
+    frozen.run.data_ref=target.data_ref;
+    const [claim]=await db.batch([
+      db.prepare("UPDATE forward_advances SET state='running',lease_node=?,lease_id=?,lease_expires=unixepoch()+?,target_json=?,frozen_json=?,after_target_gap=? WHERE "+same+" RETURNING *")
+        .bind(node,lease,leaseSeconds,JSON.stringify(target),JSON.stringify(frozen),JSON.stringify(reason),...args),
+      db.prepare("UPDATE forward_tests SET revision=revision+1,last_advance=? WHERE id=? AND changes()=1")
+        .bind(progress("running",target),candidate.track_id),
+    ]);
+    row=claim.results[0];
+  }
   const checkpoint=row.predecessor_ref && await db.prepare(`SELECT checkpoint_key AS key,checkpoint_etag AS etag,result_ref
     FROM forward_publications WHERE track_id=? AND result_ref=?`).bind(row.track_id,row.predecessor_ref).first();
   if(row.predecessor_ref && !checkpoint)throw missingFile("Preceding account is unavailable");
@@ -73,6 +91,7 @@ async function publish(c){
     !decimal(snapshot.closing_performance?.peak) || !decimal(snapshot.closing_performance?.drawdown) || !decimal(snapshot.closing_nav) ||
     state?.daily?.length!==1 || close.session!==target.through_session || close.net_nav!==snapshot.closing_nav ||
     !decimal(close.net_cash) || new Decimal(close.net_cash).toFixed(2,Decimal.ROUND_HALF_EVEN)!==account.account.cash ||
+    !snapshot.position_basis || await contentHash(snapshot.position_basis)!==await contentHash(account.position_basis) ||
     !Array.isArray(state.positions) || await contentHash(state.positions)!==await contentHash(account.positions) ||
     !state.decision_state || !Object.hasOwn(state,"pending_target") || !snapshot.return_baseline || !snapshot.benchmark_baseline ||
     await contentHash(snapshot.return_baseline)!==await contentHash(manifest.return_baseline) ||

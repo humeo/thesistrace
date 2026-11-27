@@ -1,6 +1,6 @@
 # ThesisTrace 开发期部署
 
-`https://thesistrace.com` 是网页、Chat、本人 REST 与第三方 MCP 的共同入口。Cloudflare Worker 提供网关和网页，每位研究者的 Durable Object 保存对话。D1 保存研究记录、任务及其执行使用的数据版本。Contabo 的本地卷保存行情、财务、行业、指数和已发布版本目录。私有 R2 保存研究报告、证据和跟踪检查点。[部署决策](../docs/adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
+`https://thesistrace.com` 是网页、Chat、本人 REST 与第三方 MCP 的共同入口。Cloudflare Worker 提供网关和网页，每位研究者的 Durable Object 保存对话。D1 保存研究记录、任务及其执行使用的数据版本。Contabo 的本地卷保存当前发布的行情、财务、行业、指数及其索引。私有 R2 保存研究报告、证据和跟踪检查点。[部署决策](../docs/adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
 
 ## Cloudflare 和 WorkOS
 
@@ -77,7 +77,7 @@ pnpm qualification status
 
 ### 首次接入保留的回测输入
 
-本次切换使用按当前仓库初始化的空 D1。若目标 D1 曾经应用旧行情表结构，即使表内记录已经清空，也要为新 Gateway 绑定按当前结构初始化的数据库。原结构中的外键会拒绝只发布在 Contabo 的新版本引用。行情原件和版本文件始终在原有 Docker 卷上。
+本次切换使用按当前仓库初始化的空 D1。若目标 D1 曾经应用旧行情表结构，即使表内记录已经清空，也要为新 Gateway 绑定按当前结构初始化的数据库。原结构中的外键会拒绝只发布在 Contabo 的新版本引用。当前行情及其所需原件保存在原有 Docker 卷上。
 
 切换前停止上一版本的常驻数据节点。记录持有研究历史的环境原先已发布的快照引用。在对应环境的私有配置文件设置 `THESISTRACE_DATA_VOLUME`，核对挂载卷上该版本的清单和基准文件。旧配置移除 `THESISTRACE_DATA_NODE_TOKEN`，Worker 的 secrets 文件移除仅供旧数据管理入口使用的组织凭据。研究节点和网关继续使用原有身份。
 
@@ -109,7 +109,7 @@ node tooling/dev/runtime.mjs production update-data 2026-11-20
 
 资格环境把配置文件换成 `/etc/thesistrace/qualification-compute.env`，执行 `node tooling/dev/runtime.mjs qualification update-data 2026-11-20`。命令直接运行指定镜像内的 `thesistrace-market update --through YYYY-MM-DD`，通过 TuShare 采集和校验，按卷串行写入。服务器使用 Node 和 Docker Compose 执行此命令，读取指定镜像、已有卷及 TuShare token。研究节点和网关停止时也可以运行，干净检出无需安装前端依赖。
 
-标准输出给出 `outcome`、`data_ref` 和 `published_through`。`published` 表示完整版本已写入，`no_change` 表示沿用已有发布。命令失败时退出码非零，诊断见标准错误，已有版本继续可读。修复原因后重新执行同一日期。研究页面的刷新按钮重新读取已发布的目录和字段覆盖范围。
+标准输出给出 `outcome`、`data_ref` 和 `published_through`。`published` 表示完整版本已写入，`no_change` 表示沿用已有发布。采集或校验失败时退出码非零，原行情继续可用。下载期间仍可运行回测。数据齐全后，更新命令等待正在读取行情的计算结束，一次切换到新版，再删除旧清单和新版用不到的文件。若清理中断，重新执行同一条命令即可完成清理。研究页面下次读取时显示当前行情和覆盖范围。历史报告仍按原报告编号读取。
 
 从 D1 0016 升级到 0017 时，暂停提交历史研究任务，等候已受理任务结束，再备份数据库。迁移把历史回测执行事件的截止时间校准为发布后 7 天。存在排队、执行或取消中的历史任务时，迁移会失败并回滚。切换同一版本的网关和研究节点后再恢复提交。
 

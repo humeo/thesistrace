@@ -12,8 +12,8 @@ from thesistrace.data.generation_files import AddressedFileError, AddressedFileS
 from thesistrace.data.source import DataSourceError, RawSourceResponse
 from thesistrace.publication.serialization import canonical_json_bytes
 
-# Raw observations are retained append-only, outside derived Generation garbage collection.
-# Operator and refresh writers hold the mounted-data mutation lock while populating this store.
+# Receipts are immutable within a collection. The publisher removes collection directories
+# once the current market release no longer needs any of their observations.
 MARKET_SOURCE_RECEIPT_DIRECTORY = ".operator/market-source-receipts"
 
 def daily_basic_evidence_path(collection_key: str, digest: str) -> Path:

@@ -36,7 +36,7 @@ function TranscriptEntry({item,url,expanded,refresh}:{item:Entry;url:string;expa
       item.kind==="activity" ? <ToolActivity item={item}/> :
       item.kind==="question" ? <UserQuestionCard item={item} url={url} refresh={refresh}/> :
       item.kind==="factor-backtest" ? <div><Link to={"/research?"+new URLSearchParams({report:item.result_ref})}>回测来源 · {item.experiment_id}</Link>
-        <p>{item.run.period.decision_from} – {item.run.period.decision_to}</p><code>{item.run.data_ref}</code></div> :
+        <p>{item.run.period.decision_from} – {item.run.period.decision_to}</p><span>开跑时使用当前行情</span></div> :
       item.kind==="report" ? <Link to={"/research?"+new URLSearchParams({report:item.result_ref})}>查看报告 · {item.result_ref}</Link> :
       "surface" in item && <Suspense fallback={<p>正在读取研究结果…</p>}><ResearchSurface spec={item.surface} expanded={expanded}/></Suspense>}
     {report && "research_kind" in item && item.research_kind==="factor_evaluation" && <PrepareFactorBacktest resultRef={report} threadUrl={url} onPrepared={refresh}/>}

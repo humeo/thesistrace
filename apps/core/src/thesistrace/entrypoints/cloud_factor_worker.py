@@ -10,6 +10,7 @@ import httpx
 from botocore.exceptions import BotoCoreError, ClientError
 
 from thesistrace.data.generation_store import GenerationStoreError, MountedGenerationStore
+from thesistrace.data.market_catalog import locked_market_directory
 from thesistrace.data.published_dataset import read_published_dataset
 from thesistrace.entrypoints.cloud_node import LeaseLost, active_lease, node_clients
 from thesistrace.publication.serialization import canonical_json_bytes
@@ -41,6 +42,12 @@ def failure_reason(error: Exception) -> str:
 
 
 def run_claim(gateway: httpx.Client, s3, bucket: str, data_mount: Path) -> bool:
+    # Fence selection and every lazy Parquet read through publication of the result.
+    with locked_market_directory(data_mount, shared=True):
+        return _run_claim(gateway, s3, bucket, data_mount)
+
+
+def _run_claim(gateway: httpx.Client, s3, bucket: str, data_mount: Path) -> bool:
     response = gateway.post("/internal/compute/claim")
     response.raise_for_status()
     if response.status_code == 204:

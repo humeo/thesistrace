@@ -1,12 +1,10 @@
 import {ResearchError} from "./errors.mjs";
-import {queryReleases,resolveRelease,selectDatasetCoverage,verifiedDatasetJson} from "./dataset-documents.mjs";
+import {resolveRelease,verifiedDatasetJson} from "./dataset-documents.mjs";
 import {contentHash} from "./experiment-intent.mjs";
 
 export class SnapshotCoverageError extends ResearchError {
-  constructor(message,path,field=null,code="INVALID_PLAN",coverage=null) {
+  constructor(message,path,code="INVALID_PLAN") {
     super("INVALID_PLAN",message,path);
-    this.field=field;
-    this.coverage=coverage;
     if(code!=="INVALID_PLAN")this.body.error.issues=[{code,message,path}];
   }
 }
@@ -18,7 +16,7 @@ export function requireFamilyCoverage(manifest,family,first,history,end) {
      (quality && (!quality.published_through || quality.published_through<end ||
         quality.known_gaps.some(g=>g.from<=end && g.to>=begin)))) {
     throw new SnapshotCoverageError("Required data family does not cover the study period: "+family,
-      "/run/data_ref",null,"INVALID_PLAN",{family,history,end});
+      "/run/data_ref");
   }
 }
 
@@ -57,45 +55,9 @@ export async function researchRelease(env,dataRef,catalogRef) {
   return row;
 }
 
-// Published rows are immutable. Seek backwards only when an input is missing from a newer snapshot.
-export async function selectResearchData(env,row,run,inspect,verify) {
-  const catalogRef=row.catalog_ref;
-  let firstError;
-  const missingFields=new Set();
-  const missingCoverage=new Map();
-  let cursor=row;
-  let candidates=[];
-  for(;;){
-    if(!row)throw new ResearchError("TEMPORARILY_UNAVAILABLE","Published dataset coverage is unavailable");
-    const manifest=await readPublishedData(env,row);
-    try {
-      const value=inspect(manifest);
-      if(verify)await verify(manifest);
-      return {row,manifest,value};
-    }
-    catch(error){
-      if(run.data_ref || !(error instanceof SnapshotCoverageError)) throw error;
-      firstError??=error;
-      const newField=error.field && !missingFields.has(error.field);
-      const predicate=error.coverage && JSON.stringify(error.coverage);
-      const newCoverage=predicate && !missingCoverage.has(predicate);
-      if(newField || newCoverage) {
-        if(newField)missingFields.add(error.field);
-        if(newCoverage)missingCoverage.set(predicate,error.coverage);
-        cursor=row;
-        candidates=[];
-      }
-    }
-    while(!candidates.length){
-      const page=await queryReleases(env,{mode:"history",catalog_ref:catalogRef,
-        before:{published_at:cursor.published_at,data_ref:cursor.data_ref},limit:256});
-      if(!page.length)throw firstError;
-      cursor=page.at(-1);
-      const {eligible,incomplete}=await selectDatasetCoverage(env,page.map(item=>item.data_ref),run.period,
-        [...missingFields],[...missingCoverage.values()]);
-      candidates=page.filter(item=>eligible.has(item.data_ref));
-      if(incomplete)candidates.push(null);
-    }
-    row=candidates.shift();
-  }
+export async function inspectResearchData(env,row,inspect,verify) {
+  const manifest=await readPublishedData(env,row);
+  const value=inspect(manifest);
+  if(verify)await verify(manifest);
+  return {row,manifest,value};
 }

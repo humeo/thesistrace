@@ -169,8 +169,8 @@ _避免混用_: Research Batch Kind, execution progress
 
 **ResearchRun**:
 One accepted research question with a fixed Research Kind, plan, and Research Period.
-Each execution attempt uses the requested Data Generation or, by default, the latest
-eligible generation when the attempt starts. The published Result records the generation used.
+Each execution attempt checks its required inputs against the current Data Generation when it starts.
+An explicit generation must still be current. The published Result records the generation used.
 _避免混用_: Research Folder, Browser Draft, Result Bundle
 
 **Research Batch**:
@@ -729,7 +729,7 @@ The currently accepted Data Generation available to new research.
 _避免混用_: Historical research inputs, a ResearchRun result
 
 **Data Generation**:
-A mutually consistent collection of validated Canonical Data fixed as the input to accepted research.
+A mutually consistent collection of validated Canonical Data for one publication. The current generation includes the historical observations covered by that publication.
 _避免混用_: User-selectable data history, Result Bundle
 
 **Dataset Coverage**:

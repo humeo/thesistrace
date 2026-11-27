@@ -82,9 +82,9 @@ def run_portfolio(claim, store, dataset, read, write, check):
         ):
             raise ValueError("Source settled account differs from its receipt")
 
-        def original_snapshot():
-            return snapshot_from_generation(
-                store, store.open_admission(original["generation_sha256"]), source["data_ref"], None
+        def price_basis(day, assets):
+            return store.position_scale_changes_from_basis(
+                original["position_basis"], generation, day, assets
             )
 
         with localcontext(ACCOUNTING_CONTEXT):
@@ -94,7 +94,7 @@ def run_portfolio(claim, store, dataset, read, write, check):
                 snapshot,
                 run,
                 source["data_ref"],
-                original_snapshot,
+                price_basis,
             )
     program = compile_program_policy(
         strategy["policy"], frozen.resolved_signals, frozen_rules=frozen.resolved_rules
@@ -156,7 +156,7 @@ def run_portfolio(claim, store, dataset, read, write, check):
             forward_continuation=(
                 {
                     "state": previous["continuation"],
-                    "data_generation_id": previous["generation_sha256"],
+                    "position_basis": previous["position_basis"],
                 }
                 if previous
                 else None
@@ -183,10 +183,14 @@ def run_portfolio(claim, store, dataset, read, write, check):
         if not final:
             raise ValueError("Strategy did not produce a closing account")
         report = evidence.portfolio_report(final).value
+        terminal = final["terminal_strategy_state"]
+        position_basis = store.position_basis(
+            generation, report["account_snapshot"]["as_of"][:10],
+            {p["instrument_id"] for p in terminal["positions"]},
+        )
         checkpoint = None
         if track:
             period = run["period"]
-            terminal = final["terminal_strategy_state"]
             if previous:
                 continue_portfolio_report(
                     report, previous, data["first_session"], period["decision_to"], terminal
@@ -197,6 +201,7 @@ def run_portfolio(claim, store, dataset, read, write, check):
                 "result_ref": "result_" + claim["lease_id"],
                 "through_session": period["decision_to"],
                 "generation_sha256": generation,
+                "position_basis": position_basis,
                 "continuation": validated_research_continuation(
                     chunk["continuation"], research_kind="strategy_backtest"
                 ),
@@ -211,7 +216,9 @@ def run_portfolio(claim, store, dataset, read, write, check):
                 **write(key, state),
             }
         events.seek(0)
-        stage_portfolio(claim, dataset, frozen, final, daily, report, events, write, checkpoint)
+        stage_portfolio(
+            claim, dataset, frozen, final, daily, report, events, write, position_basis, checkpoint
+        )
 
 
 def event_rows(events, report):
@@ -231,7 +238,9 @@ def event_rows(events, report):
         yield from sorted(rows, key=lambda row: row["event_id"])
 
 
-def stage_portfolio(claim, dataset, frozen, final, daily, report, events, write, checkpoint=None):
+def stage_portfolio(
+    claim, dataset, frozen, final, daily, report, events, write, position_basis, checkpoint,
+):
     ref = "result_" + claim["lease_id"]
     prefix = claim["publish_prefix"]
     account = {**report["account_snapshot"], "account_ref": "account." + ref}
@@ -242,6 +251,7 @@ def stage_portfolio(claim, dataset, frozen, final, daily, report, events, write,
         {
             "account": account,
             "positions": positions,
+            "position_basis": position_basis,
             "generation_sha256": dataset["generation_sha256"],
             "data_ref": dataset["data_ref"],
         },

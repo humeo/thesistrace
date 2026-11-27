@@ -419,6 +419,7 @@ def test_suspension_cannot_bridge_an_unpublished_exchange_session(tmp_path):
         ).manifest_sha256
 
     old = freeze("missing-wednesday")
+    published_basis = store.position_basis(old, tuesday, {suspended})
     assert store.position_closes(old, thursday, {suspended, quoted}) == {quoted: Decimal("12.5")}
     for row in market["prices"]:
         if row["instrument_id"] == suspended:
@@ -428,6 +429,11 @@ def test_suspension_cannot_bridge_an_unpublished_exchange_session(tmp_path):
     revised = freeze("changed-quote-basis")
     with pytest.raises(SettlementBasisUnavailable):
         store.position_scale_changes(old, revised, thursday, {suspended})
+    (tmp_path / "manifests" / "sha256" / old[:2] / f"{old}.json").unlink()
+    changes = store.position_scale_changes_from_basis(
+        published_basis, revised, tuesday, {suspended}
+    )
+    assert changes == {suspended: (Decimal("1"), Decimal("2"))}
 
 
 def test_generation_preserves_price_with_unavailable_execution_state(

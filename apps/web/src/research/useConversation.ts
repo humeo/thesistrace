@@ -8,7 +8,7 @@ export type Activity = { call_id: string; name: string; status: string; output: 
 type Reference = {experiment_id: string; result_ref: string};
 export type Entry = {id: number; kind: "user" | "assistant"; text: string; failure?: string}
   | ({id: number; kind: "report"; research_kind: string} & Reference)
-  | ({id: number; kind: "factor-backtest"; run: {data_ref: string; period: {decision_from: string; decision_to: string}}} & Reference)
+  | ({id: number; kind: "factor-backtest"; run: {period: {decision_from: string; decision_to: string}}} & Reference)
   | UserQuestion | ({id: number; kind: "activity"} & Activity)
   | {id: number; kind: "experiment" | "batch" | "findings"; surface: Spec; result_ref?: string; research_kind?: string; starts_turn?: boolean};
 export type QueueItem = {id: number; kind: "user"; text: string; mode: string} | Extract<Entry, {surface: Spec}>;

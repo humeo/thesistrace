@@ -51,7 +51,7 @@ test("a chosen factor report prepares a Pi conversation and recomputes portfolio
   assert.equal(prep.kind,"factor-backtest");
   assert.equal(prep.signal_ref,factor.signals.subject);
   assert.deepEqual(prep.derived_from,origin);
-  assert.deepEqual(prep.run,{data_ref:factor.run.data_ref,period:{
+  assert.deepEqual(prep.run,{period:{
     decision_from:factor.run.period.decision_from,decision_to:factor.run.period.decision_to}});
   assert.equal(await count(),initial);
   const outside=await restFor("foreign-user");

@@ -14,7 +14,7 @@ export async function factorBacktestSource(env,actor,result_ref,expected){
     throw new ResearchError("TEMPORARILY_UNAVAILABLE","Source report and frozen signal differ");
   const {decision_from,decision_to}=detail.run.period;
   return {experiment_id,result_ref,name:detail.name,signal_ref:detail.signals.subject,catalog_ref:detail.plan.catalog_ref,
-    run:{data_ref:report.data_ref,period:{decision_from,decision_to}},
+    run:{period:{decision_from,decision_to}},
     derived_from:{kind:"experiment",experiment_id,result_ref}};
 }
 

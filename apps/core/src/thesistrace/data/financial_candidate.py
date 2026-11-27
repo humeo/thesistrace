@@ -622,7 +622,7 @@ class FinancialCandidateStore:
             collection,
             {item.instrument_id: item.ts_code for item in current_lifecycles},
         )
-        prior_sessions = self._validated_market_sessions(
+        prior_sessions = self._prevalidated_market_sessions(
             str(prior_manifest["source_generation_manifest_sha256"]),
             prior.observation_through_session,
         )
@@ -1416,7 +1416,7 @@ class FinancialCandidateStore:
         current_lifecycles = self._market.read_historical_ordinary_a_share_lifecycles(
             generation_manifest_sha256
         )
-        prior_sessions = self._validated_market_sessions(
+        prior_sessions = self._prevalidated_market_sessions(
             str(prior_manifest["source_generation_manifest_sha256"]),
             prior.observation_through_session,
         )
@@ -1653,7 +1653,7 @@ class FinancialCandidateStore:
             generation_manifest_sha256,
             candidate.observation_through_session,
         )
-        prior_sessions = session_reader(
+        prior_sessions = self._prevalidated_market_sessions(
             str(manifest["source_generation_manifest_sha256"]),
             candidate.observation_through_session,
         )
@@ -1776,7 +1776,7 @@ class FinancialCandidateStore:
         )
         if current:
             self._validate_evidence_entries(current, contract=contract)
-        sessions = self._validated_market_sessions(
+        sessions = self._prevalidated_market_sessions(
             str(manifest["source_generation_manifest_sha256"]),
             descriptor.observation_through_session,
         )
@@ -1933,7 +1933,7 @@ class FinancialCandidateStore:
         )
         if endpoint_fields != current_fields:
             raise FinancialCandidateError("FINANCIAL_SOURCE_SCHEMA_DRIFT")
-        sessions = self._validated_market_sessions(
+        sessions = self._prevalidated_market_sessions(
             str(manifest["source_generation_manifest_sha256"]),
             descriptor.observation_through_session,
         )
@@ -2289,7 +2289,7 @@ class FinancialCandidateStore:
             if isinstance(item, Mapping) and item.get("name") == table_name
         )
         descriptor = self._descriptor(manifest_sha256, manifest)
-        sessions = self._validated_market_sessions(
+        sessions = self._prevalidated_market_sessions(
             str(manifest["source_generation_manifest_sha256"]),
             descriptor.observation_through_session,
         )

@@ -30,7 +30,7 @@
 
 | 身份 | 固定的内容 | 谁产生、谁消费 |
 |---|---|---|
-| `catalog_ref`、`data_ref`、`data_source_ref` | 分别为字段与算子定义版本、历史数据快照、会继续发布数据的来源 | 目录返回候选引用。历史实验可指定快照，默认在每次开跑时选择最新可用行情。前瞻登记固定来源，并逐次记录实际使用的快照 |
+| `catalog_ref`、`data_ref`、`data_source_ref` | 分别为字段与算子定义版本、历史数据快照、会继续发布数据的来源 | 目录返回候选引用。历史实验可指定快照，默认每次开跑时读取当前行情，显式引用须仍是当前版本。前瞻登记固定来源，并逐次记录实际使用的快照 |
 | `signal_ref` | 可执行打分定义，包括表达式、方向、股票池规则、时钟、中性化、缺失处理以及字段和算子语义版本 | 受理时冻结。回执以命名映射 `signals` 返回。因子评估为 `{"subject":"S1"}`，排序策略可为 `{"selection":"S1"}`，直接策略为 `{}` |
 | `plan_ref` | 完整任务规则及已绑定的定义版本 | 历史运行可复用因子方案 P1 或策略方案 P2。策略跟踪可复用 P2。检查实验时可取回展开后的方案 |
 | `experiment_id`、`forward_test_id` | 一次历史执行或一项持续观察的身份 | 用于查询生命周期。`derived_from` 可以记录研究来源，执行依赖由方案内的信号、规则等引用确定 |
@@ -388,7 +388,7 @@ Core   Evidence.read(actor, {evidence_ref:"EV2", where:{asset:"A12", session:"20
 
 例如上次已算到周一，行情已到周三，股票池成分只齐到周二。点「刷新」后报告发布周二结果，`decision_through` 为周二，`data_through` 为周三，`blocked_reason.missing_input` 指出周三缺的股票池。数据补齐后再点一次，从周三继续。相同在途目标复用已受理的工作，每次成功发布有自己的 `result_ref`。只查看报告会读到上次发布的版本。
 
-若周二输入齐全、推进已受理，后来计算因容量不足而未发布，后续手动刷新在仍受阻时返回 200 成功收据。`outcome=execution_blocked`，附真实 `reason`、上次成功的 `decision_through` 和 `target={data_ref,from_session,through_session}`。容量恢复后用新键重试原快照与原区间，从已发布检查点重算。期间即使周三行情已到，也先只发布周二一次。等输入的 `waiting_for_data` 留下具体缺口，尚无已受理目标时 `target=null`。
+若周二输入齐全、推进已受理，后来计算因容量不足而未发布，后续手动刷新在仍受阻时返回 200 成功收据。`outcome=execution_blocked`，附真实 `reason`、上次成功的 `decision_through` 和 `target={data_ref,from_session,through_session}`。容量恢复后用新键在当前行情上重试原区间，从已发布检查点重算。期间即使周三行情已到，也先只发布周二一次。等输入的 `waiting_for_data` 留下具体缺口，尚无已受理目标时 `target=null`。
 
 只记得项目 ID 时，调用 `get_forward_test(id, view="publications")`。项目按真实发布时间从新到旧列出历史版本，包含已停止项目在保留期间的报告。同一时刻发布按 `result_ref` 升序，新发布的报告在新一轮分页中出现。旧报告、账户和已发布指标在项目保留期间可读，各版本执行证据仍按自己的期限管理。每项的 `published_at` 是发布时刻，`decision_through` 是该版算到的交易日。拿该项的 `result_ref` 读清单、账户和期末持仓即可。查询旧版本不会触发刷新，也不要求当天单独生成一份报告。直接用内联策略登记的项目可用 `include_plan=true` 查回冻结规则和原始信号定义。
 
@@ -640,7 +640,7 @@ MCP 的 `run_experiment → get_experiment → read_result` 和 REST 的 `POST /
 
 ### 会改变计算结果的接口决定
 
-1. **数据版本与可复现性。** 历史实验默认在每次领取时选择符合方案和区间要求的最新已发布数据。显式指定 `data_ref` 时只使用该快照。每次尝试独立计算，正式报告记录成功尝试的版本，并可按原报告编号读取。[研究执行与存储决策](adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
+1. **回测输入与报告。** 历史实验每次领取时核对当前行情是否覆盖方案和区间。显式指定的 `data_ref` 须仍是当前版本。每次尝试独立计算，正式报告记录实际使用的版本，并可按原报告编号读取。[研究执行与存储决策](adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
 2. **决策终点与观察终点。** 当前使用一组 `start_date/end_date`。执行器按研究期裁剪标签，常用预测周期为 1、5、20 个交易日。因子评估固定在最后打分日收盘截止。直接策略算例在 `T20` 停止新决策，允许已有意图在 `T21` 成交并在收盘估值。编译器、Worker、检查点与评分器须遵守各任务的时间范围。[标签计算](../apps/core/src/thesistrace/research_kernel/factor.py) · [分块与续算](../apps/core/src/thesistrace/research_kernel/research_chunks.py)
 3. **信号、样本与交易口径。** 仓库的 20 日动量写作 `rank(pct_change(close, 20))`。`rank` 的分数范围为 0 至 1，每日至少有 30 个有效配对才报告 Rank IC。`M1/K1` 是本算例明确选择的规则，费用模型需显式指定最低佣金、过户费等设置。目录中的规则只能声明执行器已实现的行为。月初买入模板可编译到已实现的策略决策或新增一个受测的内置规则，现有 Direct Python 及 Framework 的自定义模块继续可表达。[排名算子](../apps/core/src/thesistrace/research_kernel/alpha_builtins.py) · [策略与费用输入](../apps/core/src/thesistrace/research_definition.py)
 4. **成交阶段与日终记账。** 当前引擎在下一开盘模拟成交并记录主净值，另有收盘风险估值。重构可复用收盘持仓估值，待当日全部实际成交和费用入账后记录主绩效观测。`next_close` 需要对应的收盘撮合及该阶段的可交易状态。现有沪深 300 基准快照仅有开盘点位，收盘比较需要对应的指数数据和指标版本。[当前执行与估值](../apps/core/src/thesistrace/research_kernel/strategy.py) · [当前基准快照](../apps/core/src/thesistrace/benchmark/snapshot.py)

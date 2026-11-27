@@ -25,11 +25,13 @@ from thesistrace.data.exchange_calendar import exchange_sessions
 from thesistrace.data.generation_files import AddressedFileStore
 from thesistrace.data.generation_store import MountedGenerationStore
 from thesistrace.data.market_catalog import (
+    CATALOG_FILE,
     commit_release,
     initialize_for_update,
     locked_market_directory,
-    read_versions,
+    read_current,
 )
+from thesistrace.data.market_files import reclaim_market_files
 from thesistrace.data.published_dataset import read_published_dataset
 from thesistrace.entrypoints.market_metadata import mounted_metadata
 from thesistrace.research_authoring.edge_catalog import catalog_document
@@ -88,9 +90,9 @@ def adopt_market(root: Path, data_ref: str) -> dict:
     if not re.fullmatch(r"data_[0-9a-f]{64}", data_ref):
         raise ValueError("Adoption requires a content-addressed data_ref")
     root = root.resolve()
-    with locked_market_directory(root) as directory:
-        versions = read_versions(root)
-        if versions and versions[0]["data_ref"] != data_ref:
+    with locked_market_directory(root / ".operator"), locked_market_directory(root) as directory:
+        current = read_current(root)
+        if current and current["data_ref"] != data_ref:
             raise ValueError("Adoption requires an empty catalog or the current release")
         retained = read_published_dataset(root, data_ref)
         store = MountedGenerationStore(root)
@@ -104,9 +106,11 @@ def adopt_market(root: Path, data_ref: str) -> dict:
         metadata = mounted_metadata(store, generation.manifest_sha256, body, verify_existing=True)
         if metadata["data_ref"] != data_ref:
             raise ValueError("Retained release does not match the current catalog contract")
-        if not versions:
-            commit_release(directory, versions, metadata)
-        outcome = "no_change" if versions else "published"
+        if not current:
+            commit_release(directory, metadata)
+        with _preparing("cleanup"):
+            reclaim_market_files(store, metadata)
+        outcome = "no_change" if current else "published"
         return _receipt(outcome, data_ref, generation.data_through_session)
 
 
@@ -147,7 +151,7 @@ def _prepare_update(store, target, as_of, previous, prior_benchmark, sources, cl
 
 
 def update_market(root: Path, through: date, open_sources) -> dict:
-    """Collect through a fixed cut-off; readers can continue using any committed version."""
+    """Publish only complete inputs and reclaim everything superseded on this mount."""
     def clock():
         return datetime.now(UTC)
 
@@ -161,10 +165,12 @@ def update_market(root: Path, through: date, open_sources) -> dict:
         raise ValueError("Target session is still open for collection")
     root = root.resolve()
     store = MountedGenerationStore(root)
-    with locked_market_directory(root) as directory:
-        initialize_for_update(directory, root)
-        versions = read_versions(root)
-        current = versions[0] if versions else None
+    # Serialize writers during collection. Readers need to drain only for the switch.
+    with locked_market_directory(root / ".operator"):
+        if not (root / CATALOG_FILE).exists():
+            with locked_market_directory(root) as directory:
+                initialize_for_update(directory, root)
+        current = read_current(root, required=True)
         previous = current["generation_sha256"] if current else None
         if previous and store.inspect_root(previous).data_through_session > target.isoformat():
             raise ValueError("Requested session precedes the published release")
@@ -172,25 +178,32 @@ def update_market(root: Path, through: date, open_sources) -> dict:
             decode_snapshot(_benchmark_bytes(root, current["benchmark_sha256"]))
             if current else None
         )
-        with open_sources() as sources:
-            generation, benchmark = _prepare_update(
-                store, target, as_of, previous, prior_benchmark, sources, clock
+        try:
+            with open_sources() as sources:
+                generation, benchmark = _prepare_update(
+                    store, target, as_of, previous, prior_benchmark, sources, clock
+                )
+            digest = generation.manifest_sha256
+            if previous:
+                store.validate_refresh_candidate(digest, predecessor_manifest_sha256=previous)
+            else:
+                store.validate_generation(digest)
+            _validate_complete(store, generation, benchmark)
+            if (
+                current and benchmark.levels == prior_benchmark.levels
+                and current["catalog_ref"] == catalog_document()["catalog_ref"]
+                and store.research_content_sha256(digest) == store.research_content_sha256(previous)
+            ):
+                return _receipt("no_change", current["data_ref"], target.isoformat())
+            body = encode_benchmark_snapshot(
+                benchmark.levels, published_at=datetime.fromisoformat(benchmark.published_at)
             )
-        digest = generation.manifest_sha256
-        if previous:
-            store.validate_refresh_candidate(digest, predecessor_manifest_sha256=previous)
-        else:
-            store.validate_generation(digest)
-        _validate_complete(store, generation, benchmark)
-        if (
-            current and benchmark.levels == prior_benchmark.levels
-            and current["catalog_ref"] == catalog_document()["catalog_ref"]
-            and store.research_content_sha256(digest) == store.research_content_sha256(previous)
-        ):
-            return _receipt("no_change", current["data_ref"], target.isoformat())
-        body = encode_benchmark_snapshot(
-            benchmark.levels, published_at=datetime.fromisoformat(benchmark.published_at)
-        )
-        metadata = mounted_metadata(store, digest, body)
-        commit_release(directory, versions, metadata)
-        return _receipt("published", metadata["data_ref"], target.isoformat())
+            metadata = mounted_metadata(store, digest, body)
+            with locked_market_directory(root) as directory:
+                commit_release(directory, metadata)
+            return _receipt("published", metadata["data_ref"], target.isoformat())
+        finally:
+            # A failed collection, a no-op and a retry after interruption all use the
+            # same authority, including if the atomic replacement already took place.
+            with _preparing("cleanup"):
+                reclaim_market_files(store, read_current(root, required=True))

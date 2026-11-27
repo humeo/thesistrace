@@ -914,7 +914,7 @@
           }
         }
       ],
-      "description": "提交历史因子或策略。默认省略 run.data_ref，每次开跑时使用最新可用行情。派生时预填原快照及两个决策日期，沿用原信号引用。调用方显式提交新策略的账户。Core 按本次末日解析缺省观察截止。"
+      "description": "提交历史因子或策略。默认省略 run.data_ref，每次开跑时核对当前行情。显式指定的版本须仍是当前版本。派生时沿用原信号引用和两个决策日期。调用方显式提交新策略的账户。Core 按本次末日解析缺省观察截止。"
     },
     "get_experiment": {
       "inputSchema": {"type": "object", "$ref": "#/$defs/GetExperimentInput"},
@@ -13080,7 +13080,7 @@
     "RunSpec": {
       "type": "object",
       "properties": {
-        "data_ref": {"$ref": "#/$defs/Id", "description": "显式指定一个已发布快照。省略时，每次执行或重试都选择当时满足研究条件的最新已发布行情。"},
+        "data_ref": {"$ref": "#/$defs/Id", "description": "省略时，每次执行或重试都使用开跑时的当前行情，并核对研究所需的日期和字段。显式指定的版本须仍是当前版本。"},
         "period": {"$ref": "#/$defs/Period"},
         "evidence_level": {"$ref": "#/$defs/EvidenceLevel", "description": "仅因子输入。省略为 standard。新因子报告使用固定表，detailed 不再采集逐股样本。"},
         "initial_state": {"$ref": "#/$defs/InitialState"}
@@ -15096,7 +15096,7 @@
     "ResolvedPeriod": {
       "$ref": "#/$defs/Period",
       "required": ["observe_through"],
-      "description": "Core 规范化后的区间，总含实际观察截止。新回测只预填快照和两个决策日期，默认观察截止随新末日重算。"
+      "description": "Core 规范化后的区间，总含实际观察截止。派生回测预填两个决策日期，默认观察截止随新末日重算。"
     },
     "MoneyAmount": {"type": "string", "pattern": "^-?(0|[1-9][0-9]*)\\.[0-9]{2}$", "description": "人民币账户金额，十进制字符串，保留两位小数。"},
     "ResolvedSignal": {

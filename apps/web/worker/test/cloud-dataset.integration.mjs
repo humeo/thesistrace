@@ -130,7 +130,8 @@ test("offline publication selects data at execution and preserves published repo
   assert.equal(latest.state,"succeeded");
   assert.equal((await read(latest.result_ref)).data_ref,final.data_ref);
   assert.deepEqual(await read(original.result_ref),report);
-  assert.equal((await localJson("versions/"+v1+".json")).data_ref,v1);
+  await assert.rejects(localJson("versions/"+v1+".json"),{code:"ENOENT"});
+  assert.equal((await env.DATASETS.fetch("http://dataset.internal/data/versions/"+v1+".json")).status,404);
   for(const prefix of inputPrefixes)assert.deepEqual((await env.REPORTS.list({prefix})).objects,[]);
   assert.equal((await env.DATASETS.fetch("http://dataset.internal/data/objects/sha256/sample.parquet")).status,404);
 });
