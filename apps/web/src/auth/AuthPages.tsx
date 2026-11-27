@@ -172,9 +172,6 @@ function LoginPage() {
               </Field>
             </>
           )}
-          <Suspense fallback={<p className="text-center text-sm text-muted-foreground">{t("checkingHuman")}</p>}>
-            <SignInChallenge widgetRef={challengeRef} onToken={setChallengeToken} />
-          </Suspense>
           {error !== null ? <Alert variant="destructive"><AlertDescription>{error === "tooManyRequests" && errorCooldown > 0 ? t("rateLimited", {seconds: errorCooldown}) : t(`errors.${error}`)}</AlertDescription></Alert> : null}
           <Button
             className="w-full"
@@ -197,11 +194,12 @@ function LoginPage() {
           >
             {t("back")}
           </Button>
-      ) : (
-        <p className="mt-4 text-center text-xs text-muted-foreground">
-          {t("noPassword")}
-        </p>
-      )}
+      ) : null}
+      <div className="mt-4">
+        <Suspense fallback={<p className="text-center text-sm text-muted-foreground">{t("checkingHuman")}</p>}>
+          <SignInChallenge widgetRef={challengeRef} onToken={setChallengeToken} />
+        </Suspense>
+      </div>
       </section>
       </main>
       <footer className="login-footer">{t("footer")}</footer>
