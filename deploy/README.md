@@ -14,7 +14,7 @@
 | Worker secrets | 在选定环境写入 `WORKOS_API_KEY`、`WORKOS_CONNECT_CLIENT_SECRET`、`WORKOS_COOKIE_PASSWORD`、`THESISTRACE_AGENT_OPENAI_API_KEY` 、`WORKOS_OPERATOR_ORGANIZATION_ID`、`RESEND_API_KEY` 和已验证的发件地址 `RESEND_FROM_EMAIL`。发布时从当前环境的私有 JSON 文件一并提供这些值，保留组织绑定。其中 cookie 密钥也用于签署列表游标，发布新版本时沿用。 |
 | Contabo | 使用仅限研究桶的 R2 Object Read & Write 凭据，R2 endpoint 取自建桶账号。TuShare 密钥只注入数据执行器。[R2 凭据](https://developers.cloudflare.com/r2/api/tokens/) |
 
-资格环境使用 `qualification.thesistrace.com`、名为 `thesistrace-qualification` 的独立 Worker 和 D1，以及私有桶 `thesistrace-qualification-research`、`thesistrace-qualification-recovery`。在 WorkOS 添加该域名的回调和退出地址。取得这些资源后，从已核对的资格 D1 UUID 生成专用配置，每次验收部署都显式选择它。为所选 D1 应用版本化迁移前，备份已有数据。历史研究的备份、按所有者映射、分阶段写入与校验使用 [历史研究迁移说明](retained-research.md)；先在副本演练。用于恢复的 R2 凭据由操作人员单独保管。
+资格环境使用 `qualification.thesistrace.com`、名为 `thesistrace-qualification` 的独立 Worker 和 D1，以及私有桶 `thesistrace-qualification-research`、`thesistrace-qualification-recovery`。在 WorkOS 添加该域名的回调和退出地址。从已核对的内测 D1 UUID 生成专用配置。新环境以空工作区启动，账号首次登录时创建。已有的行情卷及其 D1 版本索引可以原地使用。
 
 ```sh
 pnpm --dir apps/web build
@@ -88,7 +88,7 @@ pnpm qualification run --volume "$RETAINED_BENCHMARK_FILE:/retained-index.json:r
 
 ### 部署验收
 
-在资格环境完成真实授权、双节点争领和接手、跨云耗时、研究发布、通知及恢复验收，记录镜像摘要、Worker 版本和测量样本。确定保留数据范围后冻结原写入，执行经过演练的备份、迁移与核对；若迁移失败，按对应版本恢复并核对源报告。[工作区验收](../docs/design/personal-research-workspace.md#开发期切换与部署验收)
+首次对外开放前，在内测域名完成真实授权、双节点争领和接手、跨云耗时、研究发布、通知及恢复验收，记录镜像摘要、Worker 版本和测量样本。核对正式计算节点读取的行情版本、交易截止日和指数快照。研究者从空工作区开始使用。[工作区验收](../docs/design/personal-research-workspace.md#开发期切换与部署验收)
 
 结束验收计算任务后，在 Contabo 用 `pnpm qualification down` 停止资格节点。为正式环境选择 `/etc/thesistrace/compute.env` 并执行 `pnpm config:init --production`，填写正式网关及存储凭据。用 `node tooling/dev/runtime.mjs production node-identities` 生成正式节点指纹。进入切换窗口后从通过验收的部署分支执行下列命令。需要接入保留数据时，先用 `pnpm prod run` 完成[首次接入保留的回测输入](#首次接入保留的回测输入)，再用 `pnpm prod validate` 和 `pnpm prod up` 启动正式计算节点。
 
@@ -101,4 +101,4 @@ pnpm --dir apps/web exec wrangler d1 execute thesistrace-workspace --env="" --co
 node apps/web/scripts/cloud-release.mjs deploy product /etc/thesistrace/product-worker.json
 ```
 
-在 Cloudflare 核对该域名原有重定向及 DNS 记录，在切换窗口解除冲突。浏览器重新登录，检查四个入口，用 Chat 提交并收到原对话通知，再用同一报告引用经 REST 与授权 MCP 读取。记录 Worker 部署版本、计算镜像、数据迁移收据及实际回跳域名。[Worker 自定义域名](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
+在 Cloudflare 核对该域名原有重定向及 DNS 记录，在切换窗口解除冲突。浏览器重新登录，检查四个入口，用 Chat 提交并收到原对话通知，再用同一报告引用经 REST 与授权 MCP 读取。记录 Worker 部署版本、计算镜像、行情版本及实际回跳域名。[Worker 自定义域名](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
