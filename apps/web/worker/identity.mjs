@@ -1,12 +1,38 @@
+import { createHash } from "node:crypto";
 import { WorkOS } from "@workos-inc/node";
 import { AuthService, ConfigurationProvider, CookieSessionStorage, sessionEncryption } from "@workos/authkit-session";
 import { getCookie } from "hono/cookie";
+import { bodyLimit } from "hono/body-limit";
 import { createRemoteJWKSet, errors, jwtVerify } from "jose";
+import { z } from "zod";
 import { ResearchError } from "./errors.mjs";
 
 class WorkerCookies extends CookieSessionStorage {
   async getCookie(context, name) {
     return getCookie(context, name) ?? null;
+  }
+}
+
+class BrowserAuth extends AuthService {
+  constructor(config, workos) {
+    super(config, new WorkerCookies(config), workos, sessionEncryption);
+    this.workos = workos;
+    this.clientId = config.clientId;
+    this.cookiePassword = config.cookiePassword;
+  }
+
+  async sendEmailCode(email, client) {
+    await this.workos.userManagement.createMagicAuth({ email, ...client });
+  }
+
+  async verifyEmailCode(email, code, client) {
+    const { accessToken, refreshToken, user, impersonator } = await this.workos.userManagement.authenticateWithMagicAuth({
+      clientId: this.clientId, email, code, ...client,
+    });
+    const session = await sessionEncryption.sealData({ accessToken, refreshToken, user, impersonator }, {
+      password: this.cookiePassword, ttl: 0,
+    });
+    return this.saveSession(undefined, session);
   }
 }
 
@@ -24,7 +50,7 @@ export function createBrowserAuth(env) {
   provider.validate();
   const config = provider.getConfig();
   const workos = new WorkOS({ apiKey: config.apiKey, clientId: config.clientId });
-  return new AuthService(config, new WorkerCookies(config), workos, sessionEncryption);
+  return new BrowserAuth(config, workos);
 }
 
 export function applyAuthHeaders(context, headers) {
@@ -35,24 +61,79 @@ export function applyAuthHeaders(context, headers) {
   }
 }
 
+function loginReturnPath(c) {
+  const page = c.req.query("page");
+  const workspace = page === "workspace";
+  const tracking = page === "daily-tracks";
+  const params = new URLSearchParams();
+  for (const key of (tracking ? ["track", "report"] : workspace ? ["project", "chat", "attach"] : ["report", "experiment", "batch"])) {
+    const value = c.req.query(key);
+    if (value && /^[a-zA-Z0-9][a-zA-Z0-9._~-]{0,127}$/.test(value)) params.set(key, value);
+  }
+  if (workspace && params.has("project") && c.req.query("new") === "1") params.set("new", "1");
+  if (workspace && c.req.query("view") === "history") params.set("view", "history");
+  if (page === "operator-data") return "/operator/data";
+  if (page === "data") return "/data";
+  const path = tracking ? "/daily-tracks" : workspace || (!page && !params.size) ? "/workspace" : "/research";
+  return params.size ? path + "?" + params : path;
+}
+
+const emailAddress = z.string().trim().toLowerCase().pipe(z.email().max(254));
+const emailRequest = z.object({ email: emailAddress });
+const emailVerification = emailRequest.extend({ code: z.string().regex(/^[0-9]{6}$/) });
+const loginBody = bodyLimit({ maxSize: 1024 });
+const retrySeconds = 60;
+
+function retryAuthentication(c) {
+  c.header("Retry-After", String(retrySeconds));
+  return c.json({ code: "AUTH_RATE_LIMITED" }, 429);
+}
+
+async function emailAttempt(c, operation, email, ipAddress) {
+  const ip = await c.env.AUTH_IP_LIMIT.limit({ key: `${operation}:${ipAddress ?? "local"}` });
+  if (!ip.success) return false;
+  const key = `${operation}:${createHash("sha256").update(email).digest("hex")}`;
+  const binding = operation === "send" ? c.env.AUTH_EMAIL_SEND_LIMIT : c.env.AUTH_IP_LIMIT;
+  return (await binding.limit({ key })).success;
+}
+
 export function mountLogin(app, service) {
-  app.get("/auth/login", async c => {
-    const page = c.req.query("page");
-    const workspace = page === "workspace";
-    const tracking = page === "daily-tracks";
-    const params = new URLSearchParams();
-    for (const key of (tracking?["track","report"]:workspace ? ["project","chat","attach"] : ["report","experiment","batch"])) {
-      const value = c.req.query(key);
-      if (value && /^[a-zA-Z0-9][a-zA-Z0-9._~-]{0,127}$/.test(value)) params.set(key,value);
-    }
-    if (workspace && params.has("project") && c.req.query("new") === "1") params.set("new","1");
-    if (workspace && c.req.query("view") === "history") params.set("view","history");
-    const returnPathname = page === "operator-data" ? "/operator/data" :
-      page === "data" ? "/data" : (tracking ? "/daily-tracks" : workspace || (!page && !params.size) ? "/workspace" : "/research") +
-      (params.size ? "?" + params : "");
-    const result = await service(c.env).createSignIn(undefined, { returnPathname });
+  app.get("/auth/login", async c => c.env.ASSETS.fetch(new Request(new URL("/", c.req.url))));
+  app.get("/auth/google", async c => {
+    const result = await service(c.env).createAuthorization(undefined, { returnPathname: loginReturnPath(c) });
+    const url = new URL(result.url);
+    // WorkOS supports direct Google authorization on the same endpoint. Keep the SDK's PKCE state and cookie.
+    url.searchParams.set("provider", "GoogleOAuth");
     applyAuthHeaders(c, result.headers);
-    return c.redirect(result.url);
+    return c.redirect(url.href);
+  });
+  app.post("/auth/email/:operation", loginBody, async c => {
+    if (c.req.header("Origin") !== c.env.THESISTRACE_PUBLIC_ORIGIN) return c.body(null, 403);
+    const operation = c.req.param("operation");
+    if (operation !== "send" && operation !== "verify") return c.notFound();
+    const sending = operation === "send";
+    const input = (sending ? emailRequest : emailVerification).safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ code: "AUTH_INPUT_INVALID" }, 400);
+    const { email, code } = input.data;
+    const ipAddress = c.req.header("CF-Connecting-IP");
+    if (!await emailAttempt(c, operation, email, ipAddress)) return retryAuthentication(c);
+    const client = { ipAddress, userAgent: c.req.header("User-Agent") };
+    const auth = service(c.env);
+    try {
+      if (sending) {
+        await auth.sendEmailCode(email, client);
+        return c.body(null, 202);
+      }
+      const { headers } = await auth.verifyEmailCode(email, code, client);
+      applyAuthHeaders(c, headers);
+      return c.json({ returnPath: loginReturnPath(c) });
+    } catch (error) {
+      if (error.status === 429) return retryAuthentication(c);
+      if (sending && (error.status === 404 || error.code === "user_not_found")) return c.body(null, 202);
+      if (!sending && [400, 401, 404, 422].includes(error.status)) return c.json({ code: "AUTH_CODE_INVALID" }, 401);
+      // WorkOS errors can carry addresses or credentials. Expose only a stable application status.
+      return c.json({ code: "AUTH_UNAVAILABLE" }, 503);
+    }
   });
   app.get("/auth/callback", async c => {
     const { code, state } = c.req.query();
@@ -67,7 +148,7 @@ export function mountLogin(app, service) {
       }
     }
     if (state) applyAuthHeaders(c, (await auth.clearPendingVerifier(undefined, { state })).headers);
-    return c.text("登录未完成，请重新登录。", 400);
+    return c.redirect("/auth/login?error=google", 303);
   });
   app.post("/auth/logout", async c => {
     if (c.req.header("Origin") !== c.env.THESISTRACE_PUBLIC_ORIGIN) return c.body(null, 403);

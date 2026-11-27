@@ -29,7 +29,12 @@ if (!clientId) throw Error("Set "+setting+" to the registered public PKCE client
 const clientInformation = { client_id: clientId, token_endpoint_auth_method: "none" };
 const folder = new URL("../", import.meta.url);
 const platform = await getPlatformProxy({ configPath: fileURLToPath(new URL("wrangler.jsonc",folder)), persist:false, remoteBindings:false });
-const env = { ...platform.env, ...parseEnv(await readFile(new URL(".dev.vars",folder),"utf8")), THESISTRACE_PUBLIC_ORIGIN:origin };
+const env = {
+  ...platform.env,
+  ...parseEnv(await readFile(new URL(".dev.vars",folder),"utf8")),
+  THESISTRACE_PUBLIC_ORIGIN:origin,
+  ASSETS: { fetch: request => productAsset(new URL(request.url).pathname) },
+};
 await applyMigrations(env.DB);
 const gateway = (url, init) => app.fetch(new Request(url, init), env);
 const discovered = await (await gateway(origin + "/.well-known/oauth-protected-resource/mcp")).json();
@@ -143,7 +148,23 @@ browserEvidence.get("/api/results/:ref/tables/factor_summary", async c => {
   return response;
 });
 browserEvidence.all("*", c => gateway(c.req.raw));
-const staticTypes = {js:"application/javascript",css:"text/css",html:"text/html",svg:"image/svg+xml",woff2:"font/woff2"};
+const staticTypes = {js:"application/javascript",css:"text/css",html:"text/html",svg:"image/svg+xml",woff2:"font/woff2",png:"image/png",webp:"image/webp"};
+const productPages = new Set(["/", "/workspace", "/research", "/terms", "/privacy", "/refunds", "/pricing"]);
+function isProductAsset(path) {
+  return productPages.has(path) || /^\/(assets|brand|fonts)\/[A-Za-z0-9_.-]+\.(js|css|svg|woff2|png|webp)$/.test(path);
+}
+async function productAsset(path) {
+  if (!isProductAsset(path)) return new Response(null, { status:404 });
+  const file = productPages.has(path) ? "index.html" : path.slice(1);
+  const type = staticTypes[file.split(".").at(-1)];
+  try {
+    const body = await readFile(new URL("dist/"+file,folder));
+    return new Response(body, { headers: { "Content-Type":type } });
+  } catch (error) {
+    if (error.code === "ENOENT") return new Response(null, { status:404 });
+    throw error;
+  }
+}
 const server = createServer(async (req,res) => {
   try {
     if (req.headers.host !== "localhost:8976") {res.writeHead(400).end(); return;}
@@ -166,14 +187,8 @@ const server = createServer(async (req,res) => {
         .end(revoked?"WorkOS 已撤权，旧游标的读取请求返回 401。":"WorkOS 仍报告有效授权。");
       return;
     }
-    if (url.pathname === "/research" || url.pathname === "/" || url.pathname.startsWith("/assets/")) {
-      const path = url.pathname.startsWith("/assets/") ? url.pathname.slice(1) : "index.html";
-      if (!/^(index\.html|assets\/[A-Za-z0-9_.-]+)$/.test(path)) {res.writeHead(404).end();return;}
-      const body = await readFile(new URL("dist/"+path,folder));
-      res.writeHead(200,{"Content-Type":staticTypes[path.split(".").at(-1)]??"application/octet-stream"}).end(body);return;
-    }
     const request = new Request(url,{method:req.method,headers:req.headers,...(!["GET","HEAD"].includes(req.method) && {body:req,duplex:"half"})});
-    const response = await browserEvidence.fetch(request,env);
+    const response = isProductAsset(url.pathname) ? await productAsset(url.pathname) : await browserEvidence.fetch(request,env);
     const headers = Object.fromEntries(response.headers);
     if (response.headers.has("set-cookie")) headers["set-cookie"]=response.headers.getSetCookie();
     res.writeHead(response.status,headers).end(Buffer.from(await response.arrayBuffer()));
@@ -183,5 +198,5 @@ const server = createServer(async (req,res) => {
   }
 });
 await new Promise(resolve => server.listen(8976,"127.0.0.1",resolve));
-console.log("Open http://localhost:8976/start for the PKCE client and /research for hosted login.");
+console.log("Open http://localhost:8976/start for the PKCE client and /research for browser authentication.");
 for (const signal of ["SIGINT","SIGTERM"]) process.once(signal,()=>server.close(async()=>{await platform.dispose();process.exit(0);}));

@@ -10,6 +10,7 @@ upstream Unicode ranges and uses `font-display: swap`.
 | Source Serif 4 | 400–600 | [SIL OFL](sourceserif4-OFL.txt) |
 | Noto Sans SC | 400–700 | [SIL OFL](notosanssc-OFL.txt) |
 | Noto Serif SC | 400–600 | [SIL OFL](notoserifsc-OFL.txt) |
+| Arimo (public pages, Latin subset) | 400–700 | [SIL OFL](arimo-OFL.txt) |
 
 Original CSS: https://fonts.googleapis.com/css2?family=Inter:wght@400..700&family=Noto+Sans+SC:wght@400..700&family=Noto+Serif+SC:wght@400..600&family=Source+Serif+4:wght@400..600&display=swap
 
@@ -21,7 +22,7 @@ Unicode subsets needed by the displayed text, not the entire collection.
 
 ## QAgentis editorial typography
 
-The homepage uses the approved 2026-10-17 Modern Research Journal design at
+The earlier homepage used the 2026-10-17 Modern Research Journal design at
 https://qagentis-research-design.clarencereed.chatgpt.site/.
 `source-serif-4-editorial.woff2` (Source Serif 4, variable 200–900) and
 `noto-serif-sc-headings.woff2` (Noto Serif SC, variable 200–900, headline subset)

@@ -18,6 +18,10 @@
   "r2_buckets": [{ "binding": "REPORTS", "bucket_name": "thesistrace-research" },
     { "binding": "RECOVERY", "bucket_name": "thesistrace-recovery" }],
   "durable_objects": { "bindings": [{ "name": "WORKSPACES", "class_name": "PersonalWorkspace" },{ "name":"RESTORE_COORDINATOR","class_name":"RestoreCoordinator" }] },
+  "ratelimits": [
+    { "name": "AUTH_IP_LIMIT", "namespace_id": "1102701", "simple": { "limit": 10, "period": 60 } },
+    { "name": "AUTH_EMAIL_SEND_LIMIT", "namespace_id": "1102702", "simple": { "limit": 1, "period": 60 } }
+  ],
   "migrations": [{ "tag": "v1-personal-workspace", "new_sqlite_classes": ["PersonalWorkspace"] },{ "tag":"v2-restore","new_sqlite_classes":["RestoreCoordinator"] }],
   "secrets": {
     "required": ["WORKOS_COOKIE_PASSWORD", "WORKOS_API_KEY", "WORKOS_CONNECT_CLIENT_SECRET", "WORKOS_OPERATOR_ORGANIZATION_ID", "THESISTRACE_AGENT_OPENAI_API_KEY", "RESEND_API_KEY", "RESEND_FROM_EMAIL"]
@@ -49,6 +53,10 @@
         { "name": "WORKSPACES", "class_name": "PersonalWorkspace" },
         { "name": "RESTORE_COORDINATOR", "class_name": "RestoreCoordinator" }
       ] },
+      "ratelimits": [
+        { "name": "AUTH_IP_LIMIT", "namespace_id": "1102711", "simple": { "limit": 10, "period": 60 } },
+        { "name": "AUTH_EMAIL_SEND_LIMIT", "namespace_id": "1102712", "simple": { "limit": 1, "period": 60 } }
+      ],
       "vars": {
         "THESISTRACE_PUBLIC_ORIGIN": "http://127.0.0.1:8787",
         "THESISTRACE_CHAT_MODEL": "gpt-6.1-sol",

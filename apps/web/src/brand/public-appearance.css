@@ -1,0 +1,31 @@
+@font-face {
+  font-family: Arimo;
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("/fonts/arimo-latin.woff2") format("woff2");
+}
+
+html:has(.landing-page), .workspace-auth {
+  --qa-canvas: #fff;
+  --qa-sidebar: #f6f6f5;
+  --qa-control: #f9f9f8;
+  --qa-selected: #e6e6e4;
+  --qa-border: #dedfdc;
+  --qa-border-control: #bfc2c5;
+  --qa-text: #202124;
+  --qa-text-normal: #35383d;
+  --qa-text-muted: #575c62;
+  --qa-action: #252628;
+  --qa-action-ink: #fff;
+  --qa-font: Arimo, "Noto Sans SC", Arial, sans-serif;
+}
+
+.public-wordmark {
+  display: block;
+  width: 104px;
+  aspect-ratio: 104 / 28;
+  flex: none;
+  background-color: currentColor;
+  mask: url("/brand/qagentis-public-wordmark.svg") center / contain no-repeat;
+}

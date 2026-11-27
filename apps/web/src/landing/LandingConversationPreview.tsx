@@ -1,24 +1,22 @@
 import { Bubble } from '@ant-design/x';
-import { BrandMark } from '../brand/Brand';
 import { LandingChatProvider } from './LandingChatProvider';
 import { Button } from '../components/ui/button';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { useTranslation } from '../i18n';
 import { factorExamples } from './examples';
 
-export default function LandingConversationPreview({ appearance, onSelectFactor }: { appearance: "light" | "dark"; onSelectFactor: (index: number) => void }) {
+export default function LandingConversationPreview({ onSelectFactor }: { onSelectFactor: (index: number) => void }) {
   const { t: translate } = useTranslation('landing');
   const t = translate('page', { returnObjects: true });
-  return <LandingChatProvider appearance={appearance}>
+  return <LandingChatProvider>
     <Bubble.List autoScroll={false} items={[
-      { key: 'question', role: 'user', placement: 'start', variant: 'filled', styles: { root: { paddingBlock: 0, paddingInlineStart: 36 } }, content: t.question },
-      { key: 'answer', role: 'ai', variant: 'borderless', styles: { root: { paddingInlineEnd: 0 }, body: { width: '100%' }, content: { padding: 0 } }, avatar: <BrandMark tone="jade" size={20} inverse={appearance === "dark"} />, content: <>
+      { key: 'question', role: 'user', placement: 'end', variant: 'filled', styles: { content: { padding: '10px 14px' } }, content: t.question },
+      { key: 'answer', role: 'ai', variant: 'borderless', styles: { body: { width: '100%' }, content: { padding: 0 } }, content: <>
         <p>{t.answer}</p>
-        <Table className="qh-research-table"><TableHeader><TableRow><TableHead>{t.researchName}</TableHead><TableHead>{t.rankOne}</TableHead><TableHead>{t.rankFive}</TableHead></TableRow></TableHeader>
-          <TableBody>{factorExamples.map((item, index) => <TableRow key={item.key}>
-            <TableCell><Button variant="link" size="sm" onClick={() => onSelectFactor(index)}>{t[item.key]}</Button><code>{item.expression}</code></TableCell><TableCell>{item.oneDay}</TableCell><TableCell>{item.fiveDay}</TableCell>
-          </TableRow>)}</TableBody>
-        </Table>
+        <div className="qh-preview-metrics">{factorExamples.map((item, index) =>
+          <Button variant="secondary" key={item.key} onClick={() => onSelectFactor(index)}>
+            <span>{t[item.key]} · {t.rankFive}</span><strong>{item.fiveDay}</strong>
+          </Button>)}
+        </div>
       </> },
     ]} />
   </LandingChatProvider>;

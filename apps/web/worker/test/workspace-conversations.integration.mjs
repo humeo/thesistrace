@@ -2,8 +2,6 @@ import {personalWorkspaceClient} from "./personal-workspace-client.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { Hono } from "hono";
-import { mountLogin } from "../identity.mjs";
 import { loadMomentumReport, publishMomentumFixture } from "./momentum-fixture.mjs";
 
 test("a researcher's projects, independent Pi transcripts and report references survive a new device and object eviction",async t => {
@@ -158,24 +156,4 @@ test("a researcher's projects, independent Pi transcripts and report references 
   await env.DB.prepare("DELETE FROM published_results WHERE result_ref=?").bind(result_ref).run();
   assert.equal((await device("/api/results/" + result_ref)).status,404);
   assert.equal((await device("/api/results/" + newer)).status,200);
-});
-
-test("AuthKit receives the original workspace path for a returning device",async () => {
-  const app = new Hono();
-  let requested;
-  mountLogin(app,()=>({async createSignIn(_context,{returnPathname}) {
-    requested = returnPathname;
-    return {url:"https://tenant.authkit.app/",headers:{}};
-  }}));
-  const response = await app.request("/auth/login?page=workspace&project=P1&chat=C2&attach=R1");
-  assert.equal(response.status,302);
-  assert.equal(requested,"/workspace?project=P1&chat=C2&attach=R1");
-  await app.request("/auth/login?page=workspace&project=P1&new=1");
-  assert.equal(requested,"/workspace?project=P1&new=1");
-  await app.request("/auth/login");
-  assert.equal(requested,"/workspace");
-  await app.request("/auth/login?report=R1");
-  assert.equal(requested,"/research?report=R1");
-  await app.request("/auth/login?page=daily-tracks&track=T1&report=R1");
-  assert.equal(requested,"/daily-tracks?track=T1&report=R1");
 });
