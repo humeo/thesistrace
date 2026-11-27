@@ -19,7 +19,7 @@ const fixtures=path.join(root,"tests/fixtures");
 const inputPrefixes=["data/","data-refresh/"];
 const isDatasetInput=key=>inputPrefixes.some(prefix=>key.startsWith(prefix));
 
-test("offline market publication and adoption preserve frozen research inputs",async t=>{
+test("offline publication selects data at execution and preserves published reports",async t=>{
   const {env,rest,subject,clientFor}=await workspaceClient(t);
   const researchToken=crypto.randomUUID();
   await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256) VALUES(?,?)")
@@ -96,7 +96,12 @@ test("offline market publication and adoption preserve frozen research inputs",a
   assert.equal(report.data_ref,v1);
   const stranded=await submit({...experiment,request_id:"interrupted-research"});
   const claim=await gateway.fetch(new Request("https://product.example/internal/compute/claim",{method:"POST",headers:{Authorization:"Bearer "+researchToken}}),env);
-  assert.equal((await claim.json()).experiment_id,stranded.experiment_id);
+  const firstAttempt=await claim.json();
+  assert.equal(firstAttempt.experiment_id,stranded.experiment_id);
+  assert.equal(firstAttempt.frozen.run.data_ref,v1);
+  const newCommand={...experiment,request_id:"queued-before-publication"};
+  const fresh=await submit(newCommand);
+  assert.equal((await experimentDetail(fresh.experiment_id)).run.data_ref,undefined);
   const brokenPath=path.join(dir,"failed-source.json");
   update.snapshot.industry_classification=[];
   await writeFile(brokenPath,JSON.stringify(update));
@@ -111,8 +116,7 @@ test("offline market publication and adoption preserve frozen research inputs",a
   assert.equal(final.published_through,"2026-08-11");
   assert.notEqual(final.data_ref,v1);
   assert.equal(await head(),final.data_ref);
-  const newCommand={...experiment,request_id:"new-data"};
-  const fresh=await submit(newCommand);
+  assert.equal((await experimentDetail(stranded.experiment_id)).run.data_ref,v1);
   const client=await clientFor(subject,"research:read research:execute");
   const retry=await client.callTool({name:"run_experiment",arguments:newCommand});
   assert.deepEqual(retry.structuredContent,{...fresh,replayed:true});
@@ -120,7 +124,7 @@ test("offline market publication and adoption preserve frozen research inputs",a
   await compute();
   const resumed=await experimentDetail(stranded.experiment_id);
   assert.equal(resumed.state,"succeeded");
-  assert.equal((await read(resumed.result_ref)).data_ref,v1);
+  assert.equal((await read(resumed.result_ref)).data_ref,final.data_ref);
   await compute();
   const latest=await experimentDetail(fresh.experiment_id);
   assert.equal(latest.state,"succeeded");

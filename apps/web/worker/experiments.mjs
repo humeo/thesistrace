@@ -9,7 +9,7 @@ import { signalRequirements } from "./factor-expression.mjs";
 import { bootstrap } from "./reports.mjs";
 import { notifyExperiment } from "./completion-events.mjs";
 import { catalogVersion,requireFamilyCoverage,researchRelease,selectResearchData, SnapshotCoverageError } from "./data-versions.mjs";
-import {portfolioInputs,validateStrategyPrograms} from "./portfolio.mjs";
+import {portfolioInputs,selectPortfolioData,validateStrategyPrograms} from "./portfolio.mjs";
 
 export {requireScopes};
 function invalid(message, path) { throw new ResearchError("INVALID_PLAN", message, path); }
@@ -107,30 +107,44 @@ function validateFactor(task, run, manifest, definition) {
     estimate:{sessions:total+lookback,max_assets:null,evidence_rows:null,evidence_bytes:null}};
 }
 
+async function selectHistoricalData(env, release, {plan, run, resolved_signals, source_account}) {
+  const {row, value: assessment} = plan.task.kind === "factor_evaluation"
+    ? await selectResearchData(env, release, run, manifest => validateFactor(plan.task, run, manifest, resolved_signals.subject.definition))
+    : await selectPortfolioData(env, release, plan, run, resolved_signals, source_account);
+  const selectedRun = {...run, data_ref: row.data_ref};
+  const compile_hash = await contentHash({plan, context: {mode: "historical", run: selectedRun}, resolved_signals});
+  return {run: selectedRun, compile_hash, assessment};
+}
+
+export async function prepareComputeAttempt(env, frozen) {
+  if (frozen.run.data_ref) return frozen;
+  const release = await researchRelease(env, undefined, frozen.plan.catalog_ref);
+  const {run, compile_hash, assessment} = await selectHistoricalData(env, release, frozen);
+  return {...frozen, run, compile_hash, total_sessions: assessment.total};
+}
+
 async function compileHistorical(env,owner,input,run,useScope) {
   const plan = await resolvePlan(env.DB, owner, input, useScope);
   const task = plan.task;
   normalizeResearch(plan,run);
   const resolve=(input,field)=>resolveSignal(env.DB,owner,plan.catalog_ref,input,useScope,field);
-  let version,assessment,resolved,evidence,account,resolved_rules={};
+  let release,resolved,evidence,account,resolved_rules={};
   if(task.kind==="factor_evaluation"){
     const subject=await resolve(task.signal);
-    const release=await researchRelease(env,run.data_ref,plan.catalog_ref);
-    ({row:version,value:assessment}=await selectResearchData(env,release,run,
-      manifest=>validateFactor(task,run,manifest,subject.definition)));
+    release=await researchRelease(env,run.data_ref,plan.catalog_ref);
     task.signal={signal_ref:subject.signal_ref};
     resolved={subject};
     evidence=factorEvidence(task);
   }else{
-    ({version,assessment,resolved,evidence,account,resolved_rules}=await portfolioInputs(env,owner,plan,run,resolve,useScope));
+    ({release,resolved,evidence,account,resolved_rules}=await portfolioInputs(env,owner,plan,run,resolve,useScope));
   }
-  run.data_ref=version.data_ref;
-  const compileHash = await contentHash({ plan, context: { mode: "historical", run }, resolved_signals: resolved });
+  const frozen={plan,run,resolved_signals:resolved,resolved_rules,
+    signals:Object.fromEntries(Object.entries(resolved).map(([name,s])=>[name,s.signal_ref])),
+    plan_ref:"plan_"+await contentHash(plan),...(account && {source_account:account}),evidence_policy:evidence};
+  const {compile_hash,assessment}=await selectHistoricalData(env,release,frozen);
   const {total,...facts}=assessment;
-  return {preview:{valid:true,scope:"complete",issues:[],compile_hash:compileHash,...facts},
-    frozen:{plan,run,resolved_signals:resolved,resolved_rules,signals:Object.fromEntries(Object.entries(resolved).map(([name,s])=>[name,s.signal_ref])),compile_hash:compileHash,
-      plan_ref:"plan_"+await contentHash(plan),
-      ...(account && {source_account:account}),evidence_policy:evidence,total_sessions:total}};
+  return {preview:{valid:true,scope:"complete",issues:[],compile_hash,...facts},
+    frozen:{...frozen,total_sessions:total,...(run.data_ref && {compile_hash})}};
 }
 
 export async function validatePlan(env,actor,raw) {
@@ -187,8 +201,8 @@ export async function prepareExperiment(env,actor,owner,command) {
   const scopes = new Set();
   function useScope(scope) { requireScopes(actor,[scope]); scopes.add(scope); }
   await resolveOrigin(env.DB, owner, command.derived_from, useScope);
-  const {frozen}=await compileHistorical(env,owner,command.plan,command.run,useScope);
-  if (command.expected_compile_hash && command.expected_compile_hash !== frozen.compile_hash) {
+  const {frozen,preview}=await compileHistorical(env,owner,command.plan,command.run,useScope);
+  if (command.expected_compile_hash && command.expected_compile_hash !== preview.compile_hash) {
     throw new ResearchError("COMPILE_HASH_MISMATCH", "Plan differs from preview", "/expected_compile_hash");
   }
   frozen.source_scopes=[...scopes];

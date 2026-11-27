@@ -302,7 +302,7 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 
 | 类型与字段 | JSON 类型或允许值 | 必填条件与含义 |
 |---|---|---|
-| `RunSpec.data_ref?` | `Id` | 指定时使用该已发布快照。省略时选用符合方案和日期要求的最新已发布快照。受理后实验详情始终返回实际版本，同键重试及故障恢复沿用该版本 |
+| `RunSpec.data_ref?` | `Id` | 显式指定时使用该已发布快照。省略时，排队中的详情省略此字段。每次领取任务时选用符合方案和日期要求的最新已发布快照，执行中及成功后的详情返回该次使用的版本。同键重发返回原实验收据，重新领取则从头计算 |
 | `RunSpec.period` | `Period` | 必填。给出打分或决策的首末交易日，以及适用于该任务的行情截止 |
 | `RunSpec.evidence_level?` | `EvidenceLevel`，`"standard"` 或 `"detailed"` | 仅因子评估可传，省略时生效值为 `standard`。`detailed` 额外采集逐证券最终分数与对应标签，成功发布后固定保留 7×24 小时。策略的历史、批次、前瞻预检及登记均使用固定报告，策略输入拒绝此字段 |
 | `RunSpec.initial_state?` | `InitialState` | 策略必填，因子省略。历史和批次子项按解析后的任务类型判定。新策略跟踪只接受现金分支 `CashInitialState` |
@@ -360,7 +360,7 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 
 `language_version` 管方案结构与语法，`catalog_ref` 管已发布的目录语义，`data_ref` 管实际观测数据。改变字段含义、算子、模块签名、参数默认值或 SDK 行为时发布新定义版本。破坏现有方案语法或结构的改动另升 `language_version`。模块发布前按 Draft 2020-12 校验其 `parameters_schema`，所引用的子定义随该版本一起冻结。复用旧 `signal_ref` 时按原目录解释信号，用新方案的目录解析新增规则，Core 核对股票池、时点和单位是否相容。若规定的数据或执行环境已经不可用，明确拒绝重跑，历史结果仍按原 `result_ref` 读取。
 
-完整预检绑定已规范化的方案、用到的定义版本、上下文模式及所选运行条件。Core 在预检、单次和批次受理时执行同一规范化。省略截止与显式给等价收盘取得同一哈希，也可跨端以同键重放。换快照、改日期或显式延长策略观察截止会改变运行指纹。哈希不含预估行数、展示名或请求 ID。`run_experiment` 收到 `expected_compile_hash` 时复核上述内容，发生 `COMPILE_HASH_MISMATCH` 就不创建实验。格式合法的引用还要核对实际类型与归属，例如把可见的 `result_ref` 当作 `signal_ref` 会得到 `REF_KIND_MISMATCH`，不存在或不可见的资源按 `NOT_FOUND` 处理。两个适配器使用同一个受理用例。相同键与相同规范化请求重放原收据，同键换内容返回 `IDEMPOTENCY_CONFLICT`。
+完整预检绑定已规范化的方案、用到的定义版本、上下文模式及所选运行条件。Core 在预检、单次和批次受理时执行同一规范化。省略截止与显式给等价收盘取得同一哈希，也可跨端以同键重放。换快照、改日期或显式延长策略观察截止会改变运行指纹。哈希不含预估行数、展示名或请求 ID。`run_experiment` 收到 `expected_compile_hash` 时在受理前复核上述内容，发生 `COMPILE_HASH_MISMATCH` 就不创建实验。省略 `run.data_ref` 时，每次领取任务会按实际选中的行情重新计算执行指纹。格式合法的引用还要核对实际类型与归属，例如把可见的 `result_ref` 当作 `signal_ref` 会得到 `REF_KIND_MISMATCH`，不存在或不可见的资源按 `NOT_FOUND` 处理。两个适配器使用同一个受理用例。相同键与相同规范化请求重放原收据，同键换内容返回 `IDEMPOTENCY_CONFLICT`。
 
 三条主流程的完整提交与回执都可在 JSON 的 `run_experiment.x-examples` 中找到，另有账户时点超前时的错误响应。因子评估产生 `S1`，直接买入可以使用空信号映射，从因子进入回测则在新策略中显式给 `score={"signal_ref":"S1"}` 与自己的初始账户。[因子评估](research-refactor-design.md#flow-factor) · [直接策略回测](research-refactor-design.md#flow-direct) · [从因子进入回测](research-refactor-design.md#flow-from-factor)
 

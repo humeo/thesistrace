@@ -46,7 +46,7 @@ expired Login Session
 
 **发起对话（Originating Conversation）**是提交某次独立实验或某个研究批次的那段研究对话。完成通知回到这里，同一份报告也可以被其他对话引用。
 
-**重新运行（Rerun）**是研究者沿用原研究方案和运行参数再次发起的一次新实验。默认使用提交时当前已发布的数据快照，原实验保留自己的报告和数据版本。
+**重新运行（Rerun）**是研究者沿用原研究方案和运行参数再次发起的一次新实验。默认在每次开始计算时选用最新可用的已发布行情。报告记录成功那次计算实际使用的版本。
 
 ## Research and Alpha
 
@@ -168,8 +168,9 @@ The choice of Factor Evaluation or Strategy Backtest fixed for one ResearchRun.
 _避免混用_: Research Batch Kind, execution progress
 
 **ResearchRun**:
-One accepted research question with fixed inputs appropriate to its Research Kind,
-Research Period, and Data Generation, followed through completion, failure, or cancellation.
+One accepted research question with a fixed Research Kind, plan, and Research Period.
+Each execution attempt uses the requested Data Generation or, by default, the latest
+eligible generation when the attempt starts. The published Result records the generation used.
 _避免混用_: Research Folder, Browser Draft, Result Bundle
 
 **Research Batch**:

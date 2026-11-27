@@ -96,7 +96,7 @@ export async function listExperiments(env,actor,input,pageNumber) {
       json_extract(h.fields,'$.folder_id') AS folder_id,json_extract(h.fields,'$.hypothesis') AS hypothesis,
       json_extract(h.fields,'$.result_ref') AS result_ref,e.kind,COALESCE(e.created_at,r.published_at) AS created_at,
       COALESCE(e.created_sort_time,r.published_sort_time) AS creation_time,
-      e.data_ref,e.plan_ref,e.origin_json AS derived_from,json_extract(e.frozen_json,'$.run.period') AS period,
+      json_extract(h.fields,'$.data_ref') AS data_ref,e.plan_ref,e.origin_json AS derived_from,json_extract(e.frozen_json,'$.run.period') AS period,
       json_extract(e.frozen_json,'$.resolved_signals') AS signals,
       CASE WHEN json_extract(h.fields,'$.state')='succeeded' THEN COALESCE(e.metrics_json,'[]') ELSE '[]' END AS metrics
     FROM research_list_revisions h LEFT JOIN experiments e ON e.experiment_id=h.id AND e.researcher_id=h.researcher_id

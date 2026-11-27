@@ -914,7 +914,7 @@
           }
         }
       ],
-      "description": "提交历史因子或策略。派生时预填原快照及两个决策日期，沿用原信号引用；调用方显式提交新策略的账户。Core 按本次末日解析缺省观察截止。"
+      "description": "提交历史因子或策略。默认省略 run.data_ref，每次开跑时使用最新可用行情。派生时预填原快照及两个决策日期，沿用原信号引用。调用方显式提交新策略的账户。Core 按本次末日解析缺省观察截止。"
     },
     "get_experiment": {
       "inputSchema": {"type": "object", "$ref": "#/$defs/GetExperimentInput"},
@@ -13080,7 +13080,7 @@
     "RunSpec": {
       "type": "object",
       "properties": {
-        "data_ref": {"$ref": "#/$defs/Id"},
+        "data_ref": {"$ref": "#/$defs/Id", "description": "显式指定一个已发布快照。省略时，每次执行或重试都选择当时满足研究条件的最新已发布行情。"},
         "period": {"$ref": "#/$defs/Period"},
         "evidence_level": {"$ref": "#/$defs/EvidenceLevel", "description": "仅因子输入。省略为 standard。新因子报告使用固定表，detailed 不再采集逐股样本。"},
         "initial_state": {"$ref": "#/$defs/InitialState"}

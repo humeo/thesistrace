@@ -68,7 +68,7 @@ export function experimentInsert(db,{owner,command,hash,frozen,id,created,notify
         AND quota_state IN ('reserved','consumed')) <
       (CASE u.plan_tier WHEN 'free' THEN ? WHEN 'pro' THEN ? WHEN 'max' THEN ? END)
     ON CONFLICT(researcher_id, request_id) DO NOTHING`).bind(
-    id, command.request_id, hash, frozen.run.data_ref, kind, name, command.hypothesis ?? null,
+    id, command.request_id, hash, frozen.run.data_ref ?? null, kind, name, command.hypothesis ?? null,
     command.derived_from ? JSON.stringify(command.derived_from) : null, frozen.plan_ref,
     JSON.stringify(frozen), frozen.total_sessions, quotaDay, created.toISOString(),Number(notifyChat), owner, folder, batchId,batchId,
     quotaDay, quotaPolicy.plans.free.daily_run_limit, quotaPolicy.plans.pro.daily_run_limit,
@@ -111,7 +111,7 @@ export async function experimentDetail(db, owner, { id, include_plan }) {
     experiment_id: id, state: row.state, kind: row.kind, folder_id: row.folder_id, name: row.name,
     hypothesis: row.hypothesis, created_at: row.created_at, plan_ref: row.plan_ref, result_ref: row.result_ref,
     metrics: JSON.parse(row.metrics_json).slice(0,64), derived_from: JSON.parse(row.origin_json), signals: frozen.signals,
-    run: frozen.run, progress: { stage: row.state === "succeeded" ? "published" : row.state,
+    run: {...frozen.run,...(row.data_ref && {data_ref:row.data_ref})}, progress: { stage: row.state === "succeeded" ? "published" : row.state,
       completed: row.completed_sessions, total: row.total_sessions, unit: "session" },
     evidence_policy: frozen.evidence_policy, error: JSON.parse(row.error_json),
     ...(include_plan && { plan: frozen.plan, resolved_signals: frozen.resolved_signals }),

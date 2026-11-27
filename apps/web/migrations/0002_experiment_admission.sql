@@ -5,7 +5,7 @@ CREATE TABLE experiments (
     researcher_id TEXT NOT NULL REFERENCES researchers(id),
     request_id TEXT NOT NULL,
     request_hash TEXT NOT NULL,
-    data_ref TEXT NOT NULL,
+    data_ref TEXT,
     folder_id TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('factor_evaluation', 'strategy_backtest')),
     name TEXT NOT NULL,

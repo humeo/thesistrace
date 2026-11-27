@@ -197,7 +197,8 @@ test("cash settlement and consecutive strategy handover on the real research nod
   assert.equal((await rejected.json()).error.path,"/run/initial_state/account_ref");
   delete revision.run.data_ref;
   const compatible=await call("run_experiment",revision);
-  assert.equal((await (await rest("/api/experiments/"+compatible.experiment_id)).json()).run.data_ref,data_ref);
+  assert.equal((await (await rest("/api/experiments/"+compatible.experiment_id)).json()).run.data_ref,undefined);
+  assert.equal((await finish(compatible)).data_ref,data_ref);
 });
 
 test("same-stage sales finance whole-lot purchases under either execution time",async t=>{

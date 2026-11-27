@@ -15,6 +15,7 @@ test("two timing probes race for a real lease and the winner publishes a measura
   const root = fileURLToPath(new URL("../../../../",import.meta.url));
   const {env,rest} = await workspaceClient(t);
   const market = await prepareComputeMarket(t,env);
+  delete market.input.run.data_ref;
   const receipt = await rest("/api/experiments",{method:"POST",body:JSON.stringify(market.input)});
   assert.equal(receipt.status,202);
   const experiment = (await receipt.json()).experiment_id;

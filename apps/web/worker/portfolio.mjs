@@ -200,8 +200,13 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
   if(source && source.next_session!==run.period.decision_from)invalid("Start on the next exchange session after the source close","/run/initial_state/account_ref");
   const release=await researchRelease(env,run.data_ref,plan.catalog_ref);
   const {resolved,resolved_rules}=await resolvePortfolio(env,owner,plan,resolve,useScope,release);
+  return {release,resolved,resolved_rules,account:source,evidence:{level:"standard",tables:["portfolio_summary","portfolio_return_curve","terminal_holdings","execution_events"]
+    .map(table=>({table,retention_days:table==="execution_events"?7:null,renewable:false}))}};
+}
+
+export async function selectPortfolioData(env,release,plan,run,resolved,source){
   const handover=source && await checkHandover(env,source,run.period);
-  const {row:version,value:assessment}=await selectResearchData(env,release,run,manifest=>{
+  return selectResearchData(env,release,run,manifest=>{
     const calendar=manifest.research_sessions;
     const period=run.period,first=calendar.indexOf(period.decision_from),last=calendar.indexOf(period.decision_to);
     const cutoff=period.observe_through.slice(0,10),end=calendar.indexOf(cutoff);
@@ -222,6 +227,4 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
     if(handover)await handover(manifest);
     await checkOpeningTime(env,manifest,plan.task.strategy,run.period);
   });
-  return {version,assessment,resolved,resolved_rules,account:source,evidence:{level:"standard",tables:["portfolio_summary","portfolio_return_curve","terminal_holdings","execution_events"]
-    .map(table=>({table,retention_days:table==="execution_events"?7:null,renewable:false}))}};
 }

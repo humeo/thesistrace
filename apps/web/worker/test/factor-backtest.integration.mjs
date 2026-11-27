@@ -5,7 +5,7 @@ import {personalWorkspaceClient} from "./personal-workspace-client.mjs";
 import {prepareComputeMarket} from "./compute-market.mjs";
 import {nodeBridge} from "./cloud-node-bridge.mjs";
 
-test("a chosen factor report prepares a Pi conversation and independently recomputes three portfolios",async t=>{
+test("a chosen factor report prepares a Pi conversation and recomputes portfolios from the selected prices",async t=>{
   const {env,runtime,account,subject,clientFor,rest,restFor}=await personalWorkspaceClient(t);
   const market=await prepareComputeMarket(t,env,{benchmark:true,revision:"reprice"});
   const poll=market.pollFrom(await nodeBridge(t,env,{rejectRead:key=>key.startsWith("data/")}));
@@ -134,7 +134,17 @@ test("a chosen factor report prepares a Pi conversation and independently recomp
   const short=structuredClone(args);short.run.period.decision_to=market.manifest.research_sessions[21];
   const clipped=await completed(await api("/api/experiments",{...short,request_id:"shorter"}));
   assert.equal(await nav(clipped),"999732.70");
+  const automatic=structuredClone(run);
+  delete automatic.data_ref;
+  const queued=await tool("run_experiment",{...args,request_id:"reprice-at-execution",run:automatic});
+  if(process.env.THESISTRACE_TEST_DESKTOP==="1"){
+    const {checkQueuedExperimentData}=await import("./workspace-desktop.mjs");
+    await checkQueuedExperimentData(t,rest,queued.experiment_id);
+  }
   await market.publishVersion(market.revised,"2099-01-01");
+  const current=await completed(queued);
+  assert.equal(current.run.data_ref,market.revised);
+  assert.equal(await nav(current),"998742.70");
   const repriced=await completed(await tool("run_experiment",{...args,request_id:"repriced",run:{...run,data_ref:market.revised}}));
   assert.equal(await nav(repriced),"998742.70");
   assert.equal(repriced.signals.selection,prep.signal_ref);

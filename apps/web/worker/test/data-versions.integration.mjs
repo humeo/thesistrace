@@ -10,6 +10,14 @@ import {publishRunFixture} from "./admission-fixture.mjs";
 import {mountedDatasetBinding} from "./mounted-dataset-server.mjs";
 import {addFixtureReleases,registerFixtureRelease} from "./dataset-fixture-binding.mjs";
 
+async function computeNode(env){
+  const token=crypto.randomUUID();
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256) VALUES(?,?)")
+    .bind("test-node",createHash("sha256").update(token).digest("hex")).run();
+  return path=>app.fetch(new Request("https://product.example/internal/compute/"+path,{
+    method:"POST",headers:{Authorization:"Bearer "+token}}),env);
+}
+
 test("catalog paging stays on its published snapshot while a new release becomes visible",async t=>{
   const {env,rest}=await workspaceClient(t);
   const {manifest}=await publishRunFixture(env);
@@ -48,7 +56,7 @@ test("admission and language catalog documents must match the committed checksum
   assert.equal((await rest("/api/catalog/entries")).status,503);
 });
 
-test("a new experiment selects current data while a replay and a leased job keep the original snapshot",async t=>{
+test("each compute attempt selects the latest eligible data and keeps it until the next claim",async t=>{
   const {env,rest,clientFor,subject}=await workspaceClient(t);
   const {input,manifest}=await publishRunFixture(env);
   delete input.run.data_ref;
@@ -65,37 +73,80 @@ test("a new experiment selects current data while a replay and a leased job keep
     return response.json();
   };
   const first=await viaRest(input);
-  assert.equal(await idFor(first),"D1");
-  const nodeToken=crypto.randomUUID();
-  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256) VALUES(?,?)").bind("test-node",createHash("sha256").update(nodeToken).digest("hex")).run();
-  const claim=async ()=>(await app.fetch(new Request("https://product.example/internal/compute/claim",{
-    method:"POST",headers:{Authorization:"Bearer "+nodeToken}}),env)).json();
-  const original=await claim();
-  assert.equal(original.experiment_id,first.experiment_id);
+  assert.equal(await idFor(first),undefined);
+  const node=await computeNode(env);
+  const claim=async ()=>(await node("claim")).json();
   const version={...manifest,data_ref:"D2"};
   const key="data/D2/admission.json";
   await env.REPORTS.put(key,JSON.stringify(version));
   await registerFixtureRelease(env.REPORTS,key);
+  const original=await claim();
+  assert.equal(original.experiment_id,first.experiment_id);
+  assert.equal(original.frozen.run.data_ref,"D2");
+  assert.equal(await idFor(first),"D2");
   assert.deepEqual(await call("run_experiment",input),{...first,replayed:true});
   const newRun={...input,request_id:"run-with-latest"};
   const second=await call("run_experiment",newRun);
   assert.notEqual(second.experiment_id,first.experiment_id);
-  assert.equal(await idFor(second),"D2");
+  assert.equal(await idFor(second),undefined);
   assert.deepEqual(await viaRest(newRun),{...second,replayed:true});
+  const list={limit:1,select:["data_ref"]};
+  const page=await call("list_experiments",list);
+  assert.equal(page.items[0].experiment_id,second.experiment_id);
+  assert.equal(page.items[0].data_ref,undefined);
+  const revisedKey="data/D3/admission.json";
+  await env.REPORTS.put(revisedKey,JSON.stringify({...manifest,data_ref:"D3"}));
+  await registerFixtureRelease(env.REPORTS,revisedKey,"2099-01-01");
+  assert.equal(await idFor(first),"D2");
   await env.DB.prepare("UPDATE experiments SET lease_expires=0 WHERE experiment_id=?").bind(first.experiment_id).run();
   const resumed=await claim();
   assert.equal(resumed.experiment_id,first.experiment_id);
   assert.notEqual(resumed.lease_id,original.lease_id);
-  assert.equal(resumed.frozen.run.data_ref,"D1");
-  assert.deepEqual(resumed.frozen,original.frozen);
+  assert.equal(resumed.frozen.run.data_ref,"D3");
+  assert.notEqual(resumed.frozen.compile_hash,original.frozen.compile_hash);
+  assert.deepEqual(resumed.frozen.plan,original.frozen.plan);
+  assert.equal(await idFor(first),"D3");
+  const earlier=await call("list_experiments",{...list,cursor:page.next_cursor});
+  assert.equal(earlier.items[0].data_ref,"D2");
+  assert.equal((await node("experiments/"+first.experiment_id+"/leases/"+original.lease_id+"/publish")).status,409);
   const pinned=await viaRest({...input,request_id:"explicit-D1",run:{...input.run,data_ref:"D1"}});
   assert.notEqual(pinned.experiment_id,first.experiment_id);
   assert.equal(await idFor(pinned),"D1");
-  const partial={...version,data_ref:"D3",research_sessions:version.research_sessions.slice(-5)};
-  const partialKey="data/D3/admission.json";
+  const partial={...version,data_ref:"D4",research_sessions:version.research_sessions.slice(-5)};
+  const partialKey="data/D4/admission.json";
   await env.REPORTS.put(partialKey,JSON.stringify(partial));
-  await registerFixtureRelease(env.REPORTS,partialKey);
-  assert.equal(await idFor(await viaRest({...input,request_id:"newest-eligible"})),"D2");
+  await registerFixtureRelease(env.REPORTS,partialKey,"2099-01-02");
+  assert.equal((await claim()).frozen.run.data_ref,"D3");
+  assert.equal(await idFor(second),"D3");
+  assert.equal((await claim()).frozen.run.data_ref,"D1");
+});
+
+test("a catalog outage leaves the job queued and an unavailable selection cannot block the next job",async t=>{
+  const {env,rest}=await workspaceClient(t);
+  const {input}=await publishRunFixture(env);
+  const submit=async command=>{
+    const response=await rest("/api/experiments",{method:"POST",body:JSON.stringify(command)});
+    assert.equal(response.status,202,await response.clone().text());
+    return response.json();
+  };
+  const automatic=structuredClone(input);
+  delete automatic.run.data_ref;
+  const first=await submit(automatic);
+  const second=await submit({...input,request_id:"explicit-data"});
+  const detail=async id=>(await rest("/api/experiments/"+id)).json();
+  const node=await computeNode(env);
+  env.DATASETS={fetch:()=>new Response(null,{status:503})};
+  assert.equal((await node("claim")).status,503);
+  assert.equal((await detail(first.experiment_id)).state,"queued");
+  env.DATASETS={fetch:()=>Response.json({rows:[]})};
+  const next=await node("claim");
+  assert.equal(next.status,200);
+  assert.equal((await next.json()).experiment_id,second.experiment_id);
+  const failed=await detail(first.experiment_id);
+  assert.equal(failed.state,"failed");
+  assert.equal(failed.error.code,"DATA_REF_UNAVAILABLE");
+  assert.equal(await env.DB.prepare("SELECT quota_state FROM experiments WHERE experiment_id=?")
+    .bind(first.experiment_id).first("quota_state"),"released");
 });
 
 test("a non-trading decision day is rejected without requesting each historical version over the network",async t=>{
@@ -152,7 +203,7 @@ test("historical candidates with the same fields but stale coverage are filtered
   const response=await rest("/api/experiments",{method:"POST",body:JSON.stringify(input)});
   assert.equal(response.status,202,await response.clone().text());
   const detail=await (await rest("/api/experiments/"+(await response.json()).experiment_id)).json();
-  assert.equal(detail.run.data_ref,"D1");
+  assert.equal(detail.run.data_ref,undefined);
   assert.ok(reads.includes("/"+key));
   assert.ok(!reads.includes("/data/versions/D2.json"));
 });
@@ -191,7 +242,7 @@ test("historical warmup uses the candidate calendar and ignores missing records 
     const accepted=await submit(key,ref);
     assert.equal(accepted.status,202,await accepted.clone().text());
     const detail=await (await rest("/api/experiments/"+(await accepted.json()).experiment_id)).json();
-    assert.equal(detail.run.data_ref,acceptedRef);
+    assert.equal(detail.run.data_ref,ref);
   }
   await rm(candidate(acceptedRef));
   const rejected=await submit("calendar-unavailable");

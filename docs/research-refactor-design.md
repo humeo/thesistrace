@@ -30,7 +30,7 @@
 
 | 身份 | 固定的内容 | 谁产生、谁消费 |
 |---|---|---|
-| `catalog_ref`、`data_ref`、`data_source_ref` | 分别为字段与算子定义版本、历史数据快照、会继续发布数据的来源 | 目录返回候选引用。历史提交固定 `data_ref`。前瞻登记固定来源，并逐次记录实际使用的快照 |
+| `catalog_ref`、`data_ref`、`data_source_ref` | 分别为字段与算子定义版本、历史数据快照、会继续发布数据的来源 | 目录返回候选引用。历史实验可指定快照，默认在每次开跑时选择最新可用行情。前瞻登记固定来源，并逐次记录实际使用的快照 |
 | `signal_ref` | 可执行打分定义，包括表达式、方向、股票池规则、时钟、中性化、缺失处理以及字段和算子语义版本 | 受理时冻结。回执以命名映射 `signals` 返回。因子评估为 `{"subject":"S1"}`，排序策略可为 `{"selection":"S1"}`，直接策略为 `{}` |
 | `plan_ref` | 完整任务规则及已绑定的定义版本 | 历史运行可复用因子方案 P1 或策略方案 P2。策略跟踪可复用 P2。检查实验时可取回展开后的方案 |
 | `experiment_id`、`forward_test_id` | 一次历史执行或一项持续观察的身份 | 用于查询生命周期。`derived_from` 可以记录研究来源，执行依赖由方案内的信号、规则等引用确定 |
@@ -633,14 +633,14 @@ MCP 的 `run_experiment → get_experiment → read_result` 和 REST 的 `POST /
 |---|---|---|
 | `Catalog.lookup(actor, query)` | 在 `research_authoring` 收口查询，复用 `alpha_language`、现有编写参考及 `data/admission` | 当前 HTTP 返回整份 Alpha 目录，MCP 在注册表内过滤、分页。把搜索、按 ID 展开、字段含义、覆盖区间、数据版本和稳定游标放到共享查询。保留可按主题或符号读取的 Python SDK 编写参考。[HTTP 目录](../apps/core/src/thesistrace/entrypoints/alpha_http.py) · [数据覆盖](../apps/core/src/thesistrace/data/admission.py) |
 | `Plans.compile(actor, plan, context)` | 从 `research_run/service.py` 提取 `research_plan` 模块，保留现有 Alpha 编译器和 Python 程序校验 | 输入支持内联或有归属的引用。输出包含规范化规则、字段绑定、语义版本、预热、标签成熟区间、编译指纹和诊断。公式可推导静态依赖，Python 的动态历史读取还须在执行时校验范围。单次受理和批次子任务共享此编译路径。[研究定义](../apps/core/src/thesistrace/research_definition.py) · [批次受理](../apps/core/src/thesistrace/research_batch/service.py) |
-| `Experiments.submit/get/list/cancel` | 以 `research_run` 为执行身份和事务的唯一所有者。受理逻辑逐步移入该模块的 `admission.py`，继续使用 `queries.py` | 先核对调用者及当前操作权限，再查幂等回执。命中时即使数据代后来过期也能重放。新意图编译后，在一次事务中复核引用、占用数据代、登记定义与运行、写回执。省略 `folder_id` 时使用当前研究者的默认文件夹，显式传入时校验文件夹归属。列表复用已有 `key_metrics` 摘要与筛选排序查询。[受理命令](../apps/core/src/thesistrace/research_run/models.py) · [查询与游标](../apps/core/src/thesistrace/research_run/queries.py) |
+| `Experiments.submit/get/list/cancel` | 以 `research_run` 为执行身份和事务的唯一所有者。受理逻辑逐步移入该模块的 `admission.py`，继续使用 `queries.py` | 先核对调用者及当前操作权限，再查幂等回执。命中时即使数据代后来过期也能重放。受理时登记定义、运行条件和回执，执行器领取时登记本次使用的数据代。省略 `folder_id` 时使用当前研究者的默认文件夹，显式传入时校验文件夹归属。列表复用已有 `key_metrics` 摘要与筛选排序查询。[受理命令](../apps/core/src/thesistrace/research_run/models.py) · [查询与游标](../apps/core/src/thesistrace/research_run/queries.py) |
 | `Results.read`、`Evidence.read` | 在 `research_run` 提取结果查询，沿用 `publication` 和现有因子、持仓、交易分区读取器 | `result_ref` 经所有者和结果版本解析到清单，`evidence_ref` 再绑定表和范围。因子报告已有日级统计。需要逐股证据时，在执行期间采集得分与标签并按分区保存。[发布读取](../apps/core/src/thesistrace/publication/service.py) · [明细保留](../apps/core/src/thesistrace/publication/payload_retention.py) |
 
 **复用信号是三条流程之间最重要的新能力。** 当前 `ResearchSpec` 已区分因子评估、Framework 策略和 Direct 策略，Direct 可直接提交 Python 程序。现有 `rerun_source` 针对已有策略在当前数据上重跑，不能用来从因子报告提取信号。建议受理时将原始公式、规范化表达式、股票池、中性化、时点和语义版本登记为研究者拥有的不可变定义。`signal_ref` 解析该定义，`plan_ref` 解析完整任务。策略内可引用该信号，也可以不提供任何信号。`derived_from` 单独记录来源，结果清单及其哈希继续标识当次证据。[三种输入分支](../apps/core/src/thesistrace/research_definition.py) · [当前数据重跑](../apps/core/src/thesistrace/research_run/service.py)
 
 ### 会改变计算结果的接口决定
 
-1. **数据版本与可复现性。** 当前正式受理取得验证过的 Dataset Head，固定所用数据代直到该次执行结束。目标 `data_ref` 应解析到指定且仍可用的数据代，并在受理事务中保留。预览与提交之间若 Head 移动，应执行原先指定的数据代，或明确返回 `DATA_REF_UNAVAILABLE`。已经发布的报告仍能读取。长期开放历史快照重跑要另定存储承诺。[数据保留与锁定](../apps/core/src/thesistrace/data/lifecycle.py) · [受理时固定数据代](adr/0190-freeze-data-generation-at-researchrun-admission.md)
+1. **数据版本与可复现性。** 历史实验默认在每次领取时选择符合方案和区间要求的最新已发布数据。显式指定 `data_ref` 时只使用该快照。每次尝试独立计算，正式报告记录成功尝试的版本，并可按原报告编号读取。[研究执行与存储决策](adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
 2. **决策终点与观察终点。** 当前使用一组 `start_date/end_date`。执行器按研究期裁剪标签，常用预测周期为 1、5、20 个交易日。因子评估固定在最后打分日收盘截止。直接策略算例在 `T20` 停止新决策，允许已有意图在 `T21` 成交并在收盘估值。编译器、Worker、检查点与评分器须遵守各任务的时间范围。[标签计算](../apps/core/src/thesistrace/research_kernel/factor.py) · [分块与续算](../apps/core/src/thesistrace/research_kernel/research_chunks.py)
 3. **信号、样本与交易口径。** 仓库的 20 日动量写作 `rank(pct_change(close, 20))`。`rank` 的分数范围为 0 至 1，每日至少有 30 个有效配对才报告 Rank IC。`M1/K1` 是本算例明确选择的规则，费用模型需显式指定最低佣金、过户费等设置。目录中的规则只能声明执行器已实现的行为。月初买入模板可编译到已实现的策略决策或新增一个受测的内置规则，现有 Direct Python 及 Framework 的自定义模块继续可表达。[排名算子](../apps/core/src/thesistrace/research_kernel/alpha_builtins.py) · [策略与费用输入](../apps/core/src/thesistrace/research_definition.py)
 4. **成交阶段与日终记账。** 当前引擎在下一开盘模拟成交并记录主净值，另有收盘风险估值。重构可复用收盘持仓估值，待当日全部实际成交和费用入账后记录主绩效观测。`next_close` 需要对应的收盘撮合及该阶段的可交易状态。现有沪深 300 基准快照仅有开盘点位，收盘比较需要对应的指数数据和指标版本。[当前执行与估值](../apps/core/src/thesistrace/research_kernel/strategy.py) · [当前基准快照](../apps/core/src/thesistrace/benchmark/snapshot.py)

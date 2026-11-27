@@ -3,6 +3,7 @@ import { notifyExperiment } from "./completion-events.mjs";
 import {sha256} from "./sha256.mjs";
 import {verifyOutput} from "./attempt-output.mjs";
 import {claimForward,mountForwardCompute} from "./forward-compute.mjs";
+import {prepareComputeAttempt} from "./experiments.mjs";
 
 const failureMessages = new Map([
   ["OPEN_TIME_UNVERIFIABLE","The snapshot does not establish the opening time of a selected security"],
@@ -26,18 +27,42 @@ async function machineIdentity(c, next) {
   return next();
 }
 
-function leaseReceipt(row) {
+function leaseReceipt(row,frozen) {
   return { experiment_id: row.experiment_id, lease_id: row.lease_id, lease_expires: row.lease_expires,
-    publish_prefix: "attempts/" + row.experiment_id + "/" + row.lease_id + "/", frozen: JSON.parse(row.frozen_json) };
+    publish_prefix: "attempts/" + row.experiment_id + "/" + row.lease_id + "/", frozen };
 }
 
 async function claim(c) {
-  const row = await c.env.DB.prepare(`UPDATE experiments SET state='running', quota_state='consumed',
-    lease_node=?,lease_id=?,lease_expires=unixepoch()+?
-    WHERE experiment_id=(SELECT experiment_id FROM experiments WHERE deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM recovery_compute_holds h WHERE h.resource_id=experiments.experiment_id) AND (state='queued' OR
-      (state='running' AND lease_expires<=unixepoch())) ORDER BY created_at,experiment_id LIMIT 1)
-    RETURNING experiment_id,lease_id,lease_expires,frozen_json`).bind(c.get("node"),crypto.randomUUID(),leaseSeconds).first();
-  return row ? c.json(leaseReceipt(row)) : claimForward(c);
+  const db = c.env.DB;
+  const available = `deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM recovery_compute_holds h WHERE h.resource_id=experiments.experiment_id)
+    AND (state='queued' OR (state='running' AND lease_expires<=unixepoch()))`;
+  const sameCandidate = `experiment_id=? AND lease_id IS ? AND ${available}`;
+  while (true) {
+    const candidate = await db.prepare(`SELECT experiment_id,lease_id,frozen_json FROM experiments WHERE ${available}
+      ORDER BY created_at,experiment_id LIMIT 1`).first();
+    if (!candidate) return claimForward(c);
+    const id = candidate.experiment_id;
+    let attempt;
+    try {
+      attempt = await prepareComputeAttempt(c.env, JSON.parse(candidate.frozen_json));
+    } catch (error) {
+      const reason = error.body?.error;
+      if (reason?.code !== "INVALID_PLAN" && reason?.code !== "DATA_REF_UNAVAILABLE") throw error;
+      const failed = await db.prepare(`UPDATE experiments SET state='failed',error_json=?,completed_sessions=0,
+        quota_state=CASE WHEN quota_state='reserved' THEN 'released' ELSE quota_state END,
+        data_ref=NULL,lease_id=NULL,lease_node=NULL,lease_expires=NULL WHERE ${sameCandidate}`)
+        .bind(JSON.stringify(reason), id, candidate.lease_id).run();
+      if (failed.meta.changes) await notifyExperiment(c.env, id);
+      continue;
+    }
+    // Selection reads the published catalog outside D1. Commit the version and lease together
+    // only if another node, cancellation or recovery has not taken ownership in the meantime.
+    const row = await db.prepare(`UPDATE experiments SET state='running',quota_state='consumed',data_ref=?,
+      completed_sessions=0,total_sessions=?,lease_node=?,lease_id=?,lease_expires=unixepoch()+?
+      WHERE ${sameCandidate} RETURNING experiment_id,lease_id,lease_expires`)
+      .bind(attempt.run.data_ref, attempt.total_sessions, c.get("node"), crypto.randomUUID(), leaseSeconds, id, candidate.lease_id).first();
+    if (row) return c.json(leaseReceipt(row, attempt));
+  }
 }
 const currentLease = "experiment_id=? AND lease_id=? AND lease_node=? AND state='running' AND deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM recovery_compute_holds h WHERE h.resource_id=experiments.experiment_id) AND lease_expires>unixepoch()";
 function leaseArgs(c) { return [c.req.param("experiment"), c.req.param("lease"), c.get("node")]; }

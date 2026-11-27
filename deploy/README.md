@@ -1,6 +1,6 @@
 # ThesisTrace 开发期部署
 
-`https://thesistrace.com` 是网页、Chat、本人 REST 与第三方 MCP 的共同入口。Cloudflare Worker 提供网关和网页，每位研究者的 Durable Object 保存对话。D1 保存研究记录、研究任务及其冻结的数据版本引用。Contabo 的本地卷保存行情、财务、行业、指数和已发布版本目录。私有 R2 保存研究报告、证据和跟踪检查点。[部署决策](../docs/adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
+`https://thesistrace.com` 是网页、Chat、本人 REST 与第三方 MCP 的共同入口。Cloudflare Worker 提供网关和网页，每位研究者的 Durable Object 保存对话。D1 保存研究记录、任务及其执行使用的数据版本。Contabo 的本地卷保存行情、财务、行业、指数和已发布版本目录。私有 R2 保存研究报告、证据和跟踪检查点。[部署决策](../docs/adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
 
 ## Cloudflare 和 WorkOS
 

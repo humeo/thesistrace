@@ -38,6 +38,15 @@ async function desktop(t) {
   return {origin,device};
 }
 
+export async function checkQueuedExperimentData(t,session,id){
+  const {origin,device}=await desktop(t);
+  const page=await device(session);
+  await page.goto(origin+"/research?"+new URLSearchParams({experiment:id}));
+  await page.getByRole("tab",{name:"研究设置"}).click();
+  await expect(page.getByText("开跑时选择最新可用行情",{exact:true})).toBeVisible();
+  await page.context().close();
+}
+
 export async function checkBatchDesktop(t,session,project,chat,summary){
   const {origin,device}=await desktop(t);
   const page=await device(session);

@@ -49,7 +49,7 @@ END;
 
 CREATE VIEW current_experiment_list_fields AS
     SELECT researcher_id, experiment_id AS id,json_object('name',name,'folder_id',folder_id,'hypothesis',hypothesis,
-        'state',state,'result_ref',result_ref,'deleted',deleted_at IS NOT NULL) AS fields FROM experiments
+        'state',state,'data_ref',data_ref,'result_ref',result_ref,'deleted',deleted_at IS NOT NULL) AS fields FROM experiments
     UNION ALL
     SELECT researcher_id,owner_id,json_object('name',name,'state','succeeded','result_ref',result_ref,'folder_id','folder_default')
     FROM published_results r WHERE owner_kind='experiment' AND NOT EXISTS (
@@ -67,9 +67,9 @@ BEGIN
     INSERT INTO research_list_revisions(researcher_id,resource,id,fields)
     SELECT researcher_id,'experiment',id,fields FROM current_experiment_list_fields WHERE researcher_id=NEW.researcher_id AND id=NEW.experiment_id;
 END;
-CREATE TRIGGER change_experiment_list_row AFTER UPDATE OF name,folder_id,hypothesis,state,result_ref,deleted_at ON experiments
+CREATE TRIGGER change_experiment_list_row AFTER UPDATE OF name,folder_id,hypothesis,state,data_ref,result_ref,deleted_at ON experiments
 WHEN OLD.name<>NEW.name OR OLD.folder_id<>NEW.folder_id OR OLD.hypothesis IS NOT NEW.hypothesis OR OLD.state<>NEW.state
-    OR OLD.result_ref IS NOT NEW.result_ref OR OLD.deleted_at IS NOT NEW.deleted_at
+    OR OLD.data_ref IS NOT NEW.data_ref OR OLD.result_ref IS NOT NEW.result_ref OR OLD.deleted_at IS NOT NEW.deleted_at
 BEGIN
     INSERT INTO research_list_revisions(researcher_id,resource,id,fields)
     SELECT researcher_id,'experiment',id,fields FROM current_experiment_list_fields WHERE researcher_id=NEW.researcher_id AND id=NEW.experiment_id;

@@ -26,7 +26,7 @@ export function HistoricalSettings({data,report}: {data:ExperimentDetail;report?
     source.kind==="experiment" && <Link to={"/research?"+new URLSearchParams({experiment:source.experiment_id})}>来源实验</Link>);
   const common:Field[]=[
     ["决策区间",run.period.decision_from+" 至 "+run.period.decision_to],["观察截止",marketTime(run.period.observe_through)],
-    ["研究假设",data.hypothesis],["冻结数据版本",run.data_ref],["目录版本",plan.catalog_ref],["冻结方案",data.plan_ref],
+    ["研究假设",data.hypothesis],["行情版本",report?.data_ref ?? run.data_ref ?? "开跑时选择最新可用行情"],["目录版本",plan.catalog_ref],["冻结方案",data.plan_ref],
     ["来源",origin || "独立实验"],["研究语言版本",plan.language_version],
   ];
   const portfolio:Field[]=[];
