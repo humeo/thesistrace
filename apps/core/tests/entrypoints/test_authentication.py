@@ -5,7 +5,6 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
-import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
@@ -14,8 +13,6 @@ from thesistrace.entrypoints.authentication import (
     CoreAuthVerifier,
     CoreHttpSettings,
     InvalidLoginSession,
-    InvalidOperatorProof,
-    OperatorAccessNotFound,
 )
 from thesistrace.entrypoints.http import create_app
 from thesistrace.researcher import ResearcherIdentity
@@ -139,133 +136,6 @@ def test_core_auth_verifier_maps_transport_and_non_401_status_to_unavailable() -
                 raise AssertionError("Auth failure was accepted")
         finally:
             asyncio.run(verifier.aclose())
-
-
-def test_core_auth_verifier_authorizes_operator_and_consumes_exact_market_proof() -> None:
-    captured: list[httpx.Request] = []
-
-    async def respond(request: httpx.Request) -> httpx.Response:
-        captured.append(request)
-        return httpx.Response(204)
-
-    verifier = CoreAuthVerifier(
-        AUTH_ORIGIN,
-        transport=httpx.MockTransport(respond),
-    )
-    try:
-        asyncio.run(verifier.authorize_operator("thesistrace.session_token=opaque"))
-        asyncio.run(
-            verifier.consume_dataset_refresh_proof(
-                "thesistrace.session_token=opaque",
-                as_of="2026-08-11T18:00:00+08:00",
-                idempotency_key="market-20260811T180000+0800",
-                proof="opaque-proof",
-            )
-        )
-        asyncio.run(
-            verifier.consume_financial_refresh_proof(
-                "thesistrace.session_token=opaque",
-                idempotency_key="financial-20260814-custom",
-                observation_through_session="2026-08-14",
-                proof="opaque-financial-proof",
-            )
-        )
-        asyncio.run(
-            verifier.consume_industry_refresh_proof(
-                "thesistrace.session_token=opaque",
-                idempotency_key="industry-20260814-custom",
-                observation_through_session="2026-08-14",
-                proof="opaque-industry-proof",
-            )
-        )
-        asyncio.run(
-            verifier.consume_data_refresh_cancel_proof(
-                "thesistrace.session_token=opaque",
-                idempotency_key="market-cancel-source",
-                kind="market",
-                target="2026-08-11T10:00:00+00:00",
-                proof="opaque-cancel-proof",
-            )
-        )
-        asyncio.run(
-            verifier.consume_data_refresh_retry_proof(
-                "thesistrace.session_token=opaque",
-                idempotency_key="industry-failed-source",
-                kind="industry",
-                new_idempotency_key="industry-retry-new",
-                target="2026-08-14",
-                proof="opaque-retry-proof",
-            )
-        )
-    finally:
-        asyncio.run(verifier.aclose())
-
-    assert [(request.method, request.url.path) for request in captured] == [
-        ("GET", "/internal/operator/page-access"),
-        ("POST", "/internal/operator/proofs/consume"),
-        ("POST", "/internal/operator/proofs/consume"),
-        ("POST", "/internal/operator/proofs/consume"),
-        ("POST", "/internal/operator/proofs/consume"),
-        ("POST", "/internal/operator/proofs/consume"),
-    ]
-    assert captured[0].content == b""
-    assert captured[1].headers["content-type"] == "application/json"
-    assert captured[1].headers["cookie"] == "thesistrace.session_token=opaque"
-    assert captured[1].content == (
-        b'{"as_of":"2026-08-11T18:00:00+08:00",'
-        b'"idempotency_key":"market-20260811T180000+0800",'
-        b'"operation":"data.refresh.dataset.submit","proof":"opaque-proof"}'
-    )
-    assert captured[2].content == (
-        b'{"idempotency_key":"financial-20260814-custom",'
-        b'"observation_through_session":"2026-08-14",'
-        b'"operation":"data.refresh.financial.submit",'
-        b'"proof":"opaque-financial-proof"}'
-    )
-    assert captured[3].content == (
-        b'{"idempotency_key":"industry-20260814-custom",'
-        b'"observation_through_session":"2026-08-14",'
-        b'"operation":"data.refresh.industry.submit",'
-        b'"proof":"opaque-industry-proof"}'
-    )
-    assert captured[4].content == (
-        b'{"kind":"market","operation":"data.refresh.cancel",'
-        b'"proof":"opaque-cancel-proof",'
-        b'"source_idempotency_key":"market-cancel-source",'
-        b'"target":"2026-08-11T10:00:00+00:00"}'
-    )
-    assert captured[5].content == (
-        b'{"kind":"industry","new_idempotency_key":"industry-retry-new",'
-        b'"operation":"data.refresh.retry","proof":"opaque-retry-proof",'
-        b'"source_idempotency_key":"industry-failed-source",'
-        b'"target":"2026-08-14"}'
-    )
-
-
-def test_core_auth_verifier_fails_closed_for_operator_rejection() -> None:
-    async def respond(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("page-access"):
-            return httpx.Response(404)
-        return httpx.Response(400, json={"code": "OPERATOR_PROOF_INVALID"})
-
-    verifier = CoreAuthVerifier(
-        AUTH_ORIGIN,
-        transport=httpx.MockTransport(respond),
-    )
-    try:
-        with pytest.raises(OperatorAccessNotFound):
-            asyncio.run(verifier.authorize_operator("cookie"))
-        with pytest.raises(InvalidOperatorProof):
-            asyncio.run(
-                verifier.consume_dataset_refresh_proof(
-                    "cookie",
-                    as_of="2026-08-11T18:00:00+08:00",
-                    idempotency_key="market-key",
-                    proof="proof",
-                )
-            )
-    finally:
-        asyncio.run(verifier.aclose())
 
 
 def test_core_http_settings_require_two_exact_origins(monkeypatch) -> None:  # type: ignore[no-untyped-def]

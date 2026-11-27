@@ -10,7 +10,7 @@ test("a cold replacement publishes the frozen Tuesday account once, including af
   const {env,subject,restFor,clientFor}=await workspaceClient(t);
   const market=await prepareComputeMarket(t,env,{benchmark:true,revision:"reprice"});
   const nodeB=randomBytes(32).toString("hex");
-  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'research')").bind("replacement",createHash("sha256").update(nodeB).digest("hex")).run();
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256) VALUES(?,?)").bind("replacement",createHash("sha256").update(nodeB).digest("hex")).run();
   const [fri,mon,tue,wed]=market.manifest.research_sessions.slice(19,23);
   t.mock.timers.enable({apis:["Date"],now:new Date(fri+"T14:00:00+08:00")});
   let rest,client;
@@ -72,8 +72,7 @@ test("a cold replacement publishes the frozen Tuesday account once, including af
   assert.equal((await report(monday)).account_snapshot.cash,"3999.70");
   assert.deepEqual(await table(monday,"terminal_holdings",["shares","sellable_shares"]),[{shares:100,sellable_shares:0}]);
   await at(wed);
-  await env.DB.prepare("INSERT INTO data_versions VALUES(?,?,?,?)").bind(market.revised,market.manifest.catalog_ref,"data/versions/"+market.revised+".json","2099-01-01").run();
-  await market.certifyForward(market.revised);
+  await market.publishVersion(market.revised,"2099-01-01");
   await env.DB.prepare("UPDATE forward_advances SET lease_expires=unixepoch()-1 WHERE id=?").bind(oldClaim.advance_id).run();
   loss="after";
   await assert.rejects(replacement,/500/);

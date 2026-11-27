@@ -53,7 +53,6 @@ def test_release_requires_the_selected_environment_resources_and_secrets(
     assert run("qualification-config", prod_id).returncode == 2
     secret_path = tmp_path / "private.json"
     secrets = {key: "private-value-" * 3 for key in product["secrets"]["required"]}
-    secrets["WORKOS_OPERATOR_ORGANIZATION_ID"] = "org_qualification"
     secret_path.write_text(json.dumps(secrets))
     secret_path.chmod(0o600)
     missing = run("deploy", "product", secret_path)
@@ -120,7 +119,7 @@ def test_release_requires_the_selected_environment_resources_and_secrets(
     assert checked.returncode == 0, checked.stderr
     assert checked.stdout.strip() == str(path)
     secret_path.write_text(json.dumps({
-        key: value for key, value in secrets.items() if key != "WORKOS_OPERATOR_ORGANIZATION_ID"
+        key: value for key, value in secrets.items() if key != "WORKOS_CONNECT_CLIENT_SECRET"
     }))
     missing_secret = run("deploy", "qualification", secret_path)
     assert missing_secret.returncode == 2 and "Expected bindings" in missing_secret.stderr

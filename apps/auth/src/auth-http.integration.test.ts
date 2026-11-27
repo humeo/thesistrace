@@ -1168,9 +1168,6 @@ function runtime() {
       ),
     confirmOperatorProof: (principal, input) =>
       operatorProofs.confirm(principal, input),
-    consumeOperatorProof: async (principal, input) => {
-      await operatorProofs.consumeExternal(principal, input);
-    },
 
     async consumeOperatorProofRateLimit() {
       return { allowed: true, retryAfterSeconds: 0 };

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { captureEvidence, captureLogs, scanCanaries } from '../evidence.mjs';
 
 export async function imageQualification(run) {
@@ -40,22 +40,12 @@ export async function imageQualification(run) {
   await run.phase("image-smoke-auth-readiness", () => run.check("verify_service_readiness_outage", ["auth", "auth"]));
   await run.phase("image-smoke-dataset-readiness", () => run.check("verify_dataset_readiness_outage", []));
   await run.phase("image-smoke-operator-fixture", () => run.host(["uv", "run", "python", "apps/core/tests/acceptance/qualify_operator_image_smoke.py", "provision", run.operator_sessions_file], {stdoutFile: run.evidence_dir + "/operator-provision.json", stderrFile: run.evidence_dir + "/operator-provision.stderr.log"}));
-  await run.phase("image-smoke-operator-worker-unavailable", () => run.composeRun(["-e", "THESISTRACE_TEST_API_ORIGIN=http://api:8100", "-e", "THESISTRACE_TEST_WEB_ORIGIN=http://web:" + run.caddy_port, "-e", "THESISTRACE_TEST_OPERATOR_SESSION_FILE=/smoke-secrets/operator-sessions.json", "-e", "THESISTRACE_TEST_SMOKE_STATE=" + run.smoke_state, "initialize", "python", "/smoke/tests/production_image_smoke.py", "operator-unavailable"], {stdoutFile: run.evidence_dir + "/operator-unavailable.json", stderrFile: run.evidence_dir + "/operator-unavailable.stderr.log"}));
-  await run.phase("image-smoke-data-operator-secret-rejection", () => run.check("verify_data_operator_worker_secret_rejection", []));
-  await run.phase("image-smoke-workers", () => run.compose(["up", "--detach", "--no-build", "--wait", "--wait-timeout", "120", "research-worker", "batch-research-worker", "tracking-worker", "publication-maintenance-worker", "data-operator-worker"]));
-  await run.phase("image-smoke-single-data-operator-worker", () => run.check("verify_single_data_operator_worker", []));
-  await run.phase("image-smoke-tushare-secret-scope", () => run.check("verify_tushare_secret_scope", []));
-  await run.phase("image-smoke-operator-processed", () => run.composeRun(["-e", "THESISTRACE_TEST_API_ORIGIN=http://api:8100", "-e", "THESISTRACE_TEST_WEB_ORIGIN=http://web:" + run.caddy_port, "-e", "THESISTRACE_TEST_OPERATOR_SESSION_FILE=/smoke-secrets/operator-sessions.json", "-e", "THESISTRACE_TEST_SMOKE_STATE=" + run.smoke_state, "initialize", "python", "/smoke/tests/production_image_smoke.py", "operator-processed"], {stdoutFile: run.evidence_dir + "/operator-processed.json", stderrFile: run.evidence_dir + "/operator-processed.stderr.log"}));
+  await run.phase("image-smoke-operator-access", () => run.composeRun(["-e", "THESISTRACE_TEST_API_ORIGIN=http://api:8100", "-e", "THESISTRACE_TEST_WEB_ORIGIN=http://web:" + run.caddy_port, "-e", "THESISTRACE_TEST_OPERATOR_SESSION_FILE=/smoke-secrets/operator-sessions.json", "-e", "THESISTRACE_TEST_SMOKE_STATE=" + run.smoke_state, "initialize", "python", "/smoke/tests/production_image_smoke.py", "operator-access"], {stdoutFile: run.evidence_dir + "/operator-access.json", stderrFile: run.evidence_dir + "/operator-access.stderr.log"}));
   await run.phase("image-smoke-operator-transfer", () => run.host(["uv", "run", "python", "apps/core/tests/acceptance/qualify_operator_image_smoke.py", "transfer", run.operator_sessions_file], {stdoutFile: run.evidence_dir + "/operator-transfer.json", stderrFile: run.evidence_dir + "/operator-transfer.stderr.log"}));
   await run.phase("image-smoke-operator-transferred", () => run.composeRun(["-e", "THESISTRACE_TEST_API_ORIGIN=http://api:8100", "-e", "THESISTRACE_TEST_WEB_ORIGIN=http://web:" + run.caddy_port, "-e", "THESISTRACE_TEST_OPERATOR_SESSION_FILE=/smoke-secrets/operator-sessions.json", "-e", "THESISTRACE_TEST_SMOKE_STATE=" + run.smoke_state, "initialize", "python", "/smoke/tests/production_image_smoke.py", "operator-transferred"], {stdoutFile: run.evidence_dir + "/operator-transferred.json", stderrFile: run.evidence_dir + "/operator-transferred.stderr.log"}));
-  await run.phase("image-smoke-receipt-age", () => run.composeRun(["initialize", "python", "/smoke/apps/core/tests/acceptance/age_operator_image_smoke_receipt.py", "image-smoke-operator-dataset-refresh"], {stdoutFile: run.evidence_dir + "/operator-receipt-aged.json", stderrFile: run.evidence_dir + "/operator-receipt-aged.stderr.log"}));
-  await run.phase("image-smoke-receipt-collection", () => run.composeRun(["initialize", "thesistrace-data-operator", "collect", "--idempotency-key", "image-smoke-operator-receipt-retention"], {stdoutFile: run.evidence_dir + "/operator-receipt-collection.json", stderrFile: run.evidence_dir + "/operator-receipt-collection.stderr.log"}));
-  await run.phase("image-smoke-receipt-collection-count", () => run.exec("grep", ["-F", "\"deleted_receipt_count\":1", run.evidence_dir + "/operator-receipt-collection.json"]));
-  await run.phase("image-smoke-operator-receipt-cleaned", () => run.composeRun(["-e", "THESISTRACE_TEST_API_ORIGIN=http://api:8100", "-e", "THESISTRACE_TEST_WEB_ORIGIN=http://web:" + run.caddy_port, "-e", "THESISTRACE_TEST_OPERATOR_SESSION_FILE=/smoke-secrets/operator-sessions.json", "-e", "THESISTRACE_TEST_OPERATOR_STATE=/smoke-evidence/operator-processed.json", "-e", "THESISTRACE_TEST_SMOKE_STATE=" + run.smoke_state, "initialize", "python", "/smoke/tests/production_image_smoke.py", "operator-receipt-cleaned"], {stdoutFile: run.evidence_dir + "/operator-receipt-cleaned.json", stderrFile: run.evidence_dir + "/operator-receipt-cleaned.stderr.log"}));
-  await run.phase("image-smoke-receipt-worker-stop", () => run.compose(["stop", "data-operator-worker"]));
-  await run.phase("image-smoke-receipt-worker-reopen", () => run.compose(["up", "--detach", "--no-build", "--wait", "--wait-timeout", "120", "data-operator-worker"]));
-  // The recovery matrix submits more than the ordinary daily Run quota. Operator
-  // authorization/revocation was checked above; use its current owner for research.
+  await run.phase("image-smoke-workers", () => run.compose(["up", "--detach", "--no-build", "--wait", "--wait-timeout", "120", "research-worker", "batch-research-worker", "tracking-worker", "publication-maintenance-worker"]));
+  await run.phase("image-smoke-tushare-secret-scope", () => run.check("verify_tushare_secret_scope", []));
+  // Use the current operator quota for the recovery matrix.
   await run.phase("image-smoke-research-operator-session", async () => {
     const sessions = JSON.parse(readFileSync(run.operator_sessions_file, 'utf8'));
     writeFileSync(run.auth_session_file, JSON.stringify(sessions.successor_operator), { mode: 0o600 });
@@ -75,10 +65,10 @@ export async function imageQualification(run) {
   await run.phase("image-smoke-checkpointed", () => run.composeRun(["-e", "THESISTRACE_TEST_API_ORIGIN=http://api:8100", "-e", "THESISTRACE_TEST_WEB_ORIGIN=http://web:" + run.caddy_port, "-e", "THESISTRACE_TEST_SMOKE_STATE=" + run.smoke_state, "initialize", "python", "/smoke/tests/production_image_smoke.py", "checkpointed"], {stdoutFile: run.evidence_dir + "/smoke-checkpointed.json", stderrFile: run.evidence_dir + "/smoke-checkpointed.stderr.log"}));
   await run.phase("image-smoke-worker-reopen", () => run.compose(["up", "--detach", "--no-build", "--wait", "--wait-timeout", "120", "research-worker"]));
   await run.phase("image-smoke-recovered", () => run.composeRun(["-e", "THESISTRACE_TEST_API_ORIGIN=http://api:8100", "-e", "THESISTRACE_TEST_WEB_ORIGIN=http://web:" + run.caddy_port, "-e", "THESISTRACE_TEST_SMOKE_STATE=" + run.smoke_state, "initialize", "python", "/smoke/tests/production_image_smoke.py", "recovered"], {stdoutFile: run.evidence_dir + "/smoke-recovered.json", stderrFile: run.evidence_dir + "/smoke-recovered.stderr.log"}));
-  await run.phase("image-smoke-application-restart", () => run.compose(["restart", "api", "research-worker", "batch-research-worker", "tracking-worker", "publication-maintenance-worker", "data-operator-worker"]));
+  await run.phase("image-smoke-application-restart", () => run.compose(["restart", "api", "research-worker", "batch-research-worker", "tracking-worker", "publication-maintenance-worker"]));
   await run.phase("image-smoke-database-restart", () => run.compose(["restart", "postgres"]));
-  await run.phase("image-smoke-post-database-restart", () => run.compose(["restart", "api", "research-worker", "batch-research-worker", "tracking-worker", "publication-maintenance-worker", "data-operator-worker"]));
-  await run.phase("image-smoke-reopen", () => run.compose(["up", "--detach", "--no-build", "--wait", "--wait-timeout", "120", "api", "research-worker", "batch-research-worker", "tracking-worker", "publication-maintenance-worker", "data-operator-worker"]));
+  await run.phase("image-smoke-post-database-restart", () => run.compose(["restart", "api", "research-worker", "batch-research-worker", "tracking-worker", "publication-maintenance-worker"]));
+  await run.phase("image-smoke-reopen", () => run.compose(["up", "--detach", "--no-build", "--wait", "--wait-timeout", "120", "api", "research-worker", "batch-research-worker", "tracking-worker", "publication-maintenance-worker"]));
   await run.phase("image-smoke-persisted", () => run.composeRun(["-e", "THESISTRACE_TEST_API_ORIGIN=http://api:8100", "-e", "THESISTRACE_TEST_WEB_ORIGIN=http://web:" + run.caddy_port, "-e", "THESISTRACE_TEST_SMOKE_STATE=" + run.smoke_state, "initialize", "python", "/smoke/tests/production_image_smoke.py", "persisted"], {stdoutFile: run.evidence_dir + "/smoke-persisted.json", stderrFile: run.evidence_dir + "/smoke-persisted.stderr.log"}));
   await run.phase("image-smoke-rustfs-outage", () => run.compose(["stop", "rustfs"]));
   await run.phase("image-smoke-publish-transient-target", () => run.composeRun(["initialize", "python", "/smoke/tests/e2e/support/prepare_image_smoke_data.py", "lagged"], {stdoutFile: run.evidence_dir + "/transient-target.json", stderrFile: run.evidence_dir + "/transient-target.stderr.log"}));
@@ -102,26 +92,11 @@ export async function imageQualification(run) {
   await run.phase("image-smoke-mcp-api-stop", () => run.compose(["stop", "--timeout", "30", "api"]));
   await run.phase("image-smoke-mcp-api-stopped", () => run.check("capture_stopped_api_state", []));
   await run.phase("image-smoke-mcp-api-reopen", () => run.compose(["up", "--detach", "--no-build", "--wait", "--wait-timeout", "120", "api"]));
-  await run.phase("image-smoke-mcp-workers", () => run.compose(["up", "--detach", "--no-build", "--wait", "--wait-timeout", "120", "research-worker", "batch-research-worker", "tracking-worker", "publication-maintenance-worker", "data-operator-worker"]));
+  await run.phase("image-smoke-mcp-workers", () => run.compose(["up", "--detach", "--no-build", "--wait", "--wait-timeout", "120", "research-worker", "batch-research-worker", "tracking-worker", "publication-maintenance-worker"]));
   await run.phase("image-smoke-mcp-http-after", () => run.check("run_mcp_image_smoke", ["http-after"], {stdoutFile: run.evidence_dir + "/mcp-http-after.json", stderrFile: run.evidence_dir + "/mcp-http-after.stderr.log"}));
   await run.phase("image-smoke-mcp-stdio", () => run.check("run_mcp_image_smoke", ["stdio"], {stdoutFile: run.evidence_dir + "/mcp-stdio.json", stderrFile: run.evidence_dir + "/mcp-stdio.stderr.log"}));
   await run.phase("image-smoke-mcp-api-logs", () => captureLogs(run, ["api-events.jsonl"]));
   await run.phase("image-smoke-mcp-evidence", () => run.check("run_mcp_image_smoke", ["evidence"], {stdoutFile: run.evidence_dir + "/mcp-image-evidence.json", stderrFile: run.evidence_dir + "/mcp-image-evidence.stderr.log"}));
-  run.operator_browser_state_root = run.run_root + "/operator-browser-state";
-  run.data_mount = run.operator_browser_state_root + "/canonical-data";
-  run.benchmark_mount = run.operator_browser_state_root + "/benchmark-data";
-  run.batch_attempt_control_directory = run.operator_browser_state_root + "/batch-attempt-control/.batch-attempts";
-  for (const path of [run.data_mount, run.benchmark_mount, run.batch_attempt_control_directory]) mkdirSync(path, {recursive: true});
-  appendFileSync(run.run_metadata, "operator_browser_state_root=" + run.operator_browser_state_root + "\n");
-  await run.phase("image-smoke-operator-browser-reset", () => run.resetProductState());
-  await run.phase("image-smoke-operator-browser-bootstrap", () => run.composeRun(["initialize", "thesistrace-data-operator", "bootstrap", "--idempotency-key", "financial-release-bootstrap", "--as-of", "2026-08-05T18:00:00+08:00", "--start-date", "2010-01-04", "--replay", "/smoke/tests/fixtures/tushare-financial-product-replay.json"]));
-  await run.phase("image-smoke-operator-browser-prepare-data", () => run.composeRun(["initialize", "python", "/smoke/tests/e2e/support/prepare_current_data.py"]));
-  await run.phase("image-smoke-operator-browser-worker", () => run.compose(["up", "--detach", "--no-build", "--wait", "--wait-timeout", "120", "data-operator-worker"]));
-  await run.phase("image-smoke-operator-browser-application", () => run.compose(["up", "--detach", "--no-build", "--wait", "--wait-timeout", "300", "auth", "auth-fixture-control", "api", "research-worker", "batch-research-worker", "tracking-worker", "publication-maintenance-worker", "data-operator-worker", "web"]));
-  run.auth_fixture_port = await run.mappedPort("auth-fixture-control", "8260");
-  run.auth_fixture_origin = "http://127.0.0.1:" + run.auth_fixture_port;
-  await run.phase("image-smoke-operator-browser-auth-fixture-ready", () => run.waitForAuthFixture());
-  await run.phase("image-smoke-operator-browser", () => run.host(["pnpm", "exec", "playwright", "test", "--config", "tests/playwright.config.ts", "operator-console.spec.ts", "--grep", "Operator Dataset submission and response recovery"]));
   await run.phase("image-smoke-final-evidence", () => captureEvidence(run));
   await run.phase("image-smoke-final-secret-scan", () => scanCanaries(run));
 }

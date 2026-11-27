@@ -453,6 +453,7 @@ def test_default_backend_commands_resolve_only_to_canonical_entrypoints() -> Non
         "thesistrace-core-worker": "thesistrace.entrypoints.worker:main",
         "thesistrace-initialize": "thesistrace.entrypoints.initialize:main",
         "thesistrace-data-operator": "thesistrace.entrypoints.data_operator:main",
+        "thesistrace-market": "thesistrace.entrypoints.market:main",
         "thesistrace-research-agent-mcp": ("thesistrace.entrypoints.research_agent_mcp:main"),
     }
 
@@ -523,13 +524,6 @@ def test_http_route_and_action_inventory_is_exactly_the_core_resources() -> None
     assert _http_routes() == research | {
         ("get", "/api/billing/usage"),
         ("get", "/api/data"),
-        ("get", "/api/operator/data/status"),
-        ("post", "/api/operator/data/refreshes/cancel"),
-        ("get", "/api/operator/data/refreshes/financial"),
-        ("get", "/api/operator/data/refreshes/industry"),
-        ("get", "/api/operator/data/refreshes/dataset"),
-        ("post", "/api/operator/data/refreshes/dataset"),
-        ("post", "/api/operator/data/refreshes/retry"),
         ("post", "/api/researcher/bootstrap"),
     }
 
@@ -746,12 +740,12 @@ def test_research_execution_child_has_one_columnar_calculation_route() -> None:
     assert "run_kernel(" not in service_source
     assert "canonical-data:/var/lib/thesistrace/canonical-data:ro" in compose_source
     assert "benchmark-data:/var/lib/thesistrace/benchmark-data" in compose_source
-    assert compose_source.count("benchmark-data:/var/lib/thesistrace/benchmark-data") == 2
+    assert compose_source.count("benchmark-data:/var/lib/thesistrace/benchmark-data") == 1
     assert "batch-attempt-control:/var/lib/thesistrace/.batch-attempts" in compose_source
     assert "/canonical-data/.batch-attempts" not in compose_source
     assert ":/var/lib/thesistrace/canonical-data:ro" in test_compose_source
     assert ":/var/lib/thesistrace/benchmark-data" in test_compose_source
-    assert test_compose_source.count(":/var/lib/thesistrace/benchmark-data") == 2
+    assert test_compose_source.count(":/var/lib/thesistrace/benchmark-data") == 1
     assert ":/var/lib/thesistrace/.batch-attempts" in test_compose_source
     assert "/canonical-data/.batch-attempts" not in test_compose_source
     assert (
@@ -879,16 +873,6 @@ def test_daily_track_working_cache_is_private_concrete_and_worker_local() -> Non
 
 def test_financial_refresh_composes_only_its_prevalidated_candidate() -> None:
     source = (ROOT / "apps/core/src/thesistrace" / "data" / "financial_refresh.py").read_text()
-
-    assert "._composition.compose(" in source
-    assert "._compose_prevalidated_financial_candidate(" not in source
-    assert ".compose_financial_candidate(" not in source
-
-
-def test_daily_financial_refresh_composes_only_its_prevalidated_candidate() -> None:
-    source = (
-        ROOT / "apps/core/src/thesistrace" / "data" / "daily_financial_refresh.py"
-    ).read_text()
 
     assert "._composition.compose(" in source
     assert "._compose_prevalidated_financial_candidate(" not in source

@@ -1,6 +1,6 @@
 import { CommandError } from '../process.mjs';
 
-const coreServices = ['api', 'research-worker', 'batch-research-worker', 'tracking-worker', 'publication-maintenance-worker', 'data-operator-worker'];
+const coreServices = ['api', 'research-worker', 'batch-research-worker', 'tracking-worker', 'publication-maintenance-worker'];
 const imageServices = [...coreServices, 'initialize', 'agent', 'auth', 'web'];
 const projectPattern = /^thesistrace-test-\d{8}t\d{6}z-\d+-[a-f0-9]{8}$/;
 

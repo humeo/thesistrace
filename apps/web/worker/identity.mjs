@@ -72,7 +72,6 @@ function loginReturnPath(c) {
   }
   if (workspace && params.has("project") && c.req.query("new") === "1") params.set("new", "1");
   if (workspace && c.req.query("view") === "history") params.set("view", "history");
-  if (page === "operator-data") return "/operator/data";
   if (page === "data") return "/data";
   const path = tracking ? "/daily-tracks" : workspace || (!page && !params.size) ? "/workspace" : "/research";
   return params.size ? path + "?" + params : path;

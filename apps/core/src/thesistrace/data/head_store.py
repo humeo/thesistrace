@@ -3,7 +3,6 @@ from __future__ import annotations
 import fcntl
 import json
 import os
-import secrets
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,6 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from thesistrace.data.generation_files import replace_document as _replace_entry
 from thesistrace.data.generation_store import (
     MountedFamilyGenerationDescriptor,
     MountedGenerationAdmission,
@@ -344,29 +344,6 @@ def _open_lock(root_fd: int) -> int:
         os.close(descriptor)
         raise DatasetHeadError("Dataset Head lock is not a regular file")
     return descriptor
-
-
-def _replace_entry(root_fd: int, name: str, content: bytes) -> None:
-    temporary_name = f".head-candidate-{secrets.token_hex(12)}"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(temporary_name, flags, 0o600, dir_fd=root_fd)
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.rename(
-            temporary_name,
-            name,
-            src_dir_fd=root_fd,
-            dst_dir_fd=root_fd,
-        )
-        os.fsync(root_fd)
-    finally:
-        try:
-            os.unlink(temporary_name, dir_fd=root_fd)
-        except FileNotFoundError:
-            pass
 
 
 __all__ = (

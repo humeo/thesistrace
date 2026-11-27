@@ -4,32 +4,23 @@ import argparse
 import json
 import logging
 import os
-import signal
-import stat
 import sys
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Mapping
+from contextlib import ExitStack
 from datetime import date, datetime
 from pathlib import Path
-from threading import Event
-from types import FrameType
 from typing import NoReturn
 
 from thesistrace._postgres import PostgresDatabase
 from thesistrace.adapters.tushare_benchmark import TushareBenchmarkSource
 from thesistrace.adapters.tushare_data import TushareDataSource
 from thesistrace.adapters.tushare_financial import TushareFinancialSource
-from thesistrace.adapters.tushare_industry import (
-    IndustrySourceError,
-)
 from thesistrace.adapters.tushare_provider import (
-    HttpTushareTransport,
     TushareAdapter,
     TushareSourceError,
 )
 from thesistrace.adapters.tushare_replay import (
     ReplayTushareProvider,
-    ReplayTushareRefreshBundle,
 )
 from thesistrace.benchmark import validate_independent_benchmark_mount
 from thesistrace.data import (
@@ -39,27 +30,24 @@ from thesistrace.data import (
     DataGarbageCollector,
     DataOperator,
     DataOperatorError,
-    DataRefreshError,
-    DataRefreshService,
     DataSourceError,
     FinancialCandidateError,
-    FinancialCapabilityReport,
     FinancialCollectionContract,
     FinancialCollectionError,
     FinancialCollectionOutcome,
     FinancialCollectionService,
-    FinancialDailyRefreshError,
     FinancialDateShard,
     FinancialRefreshError,
     FinancialRefreshService,
-    IndustryRefreshError,
-    RefreshOutcome,
     probe_financial_capability,
-    validate_market_refresh_request,
 )
 from thesistrace.data.daily_basic_evidence import MARKET_SOURCE_RECEIPT_DIRECTORY
 from thesistrace.data.generation_store import GenerationStoreError, MountedGenerationStore
-from thesistrace.entrypoints.cloud_dataset_worker import run_dataset_worker
+from thesistrace.data.market_catalog import CATALOG_FILE, locked_market_directory
+from thesistrace.entrypoints.market import (
+    create_live_tushare_provider as _create_live_tushare_provider,
+)
+from thesistrace.entrypoints.market import read_capability_report as _load_financial_capability
 from thesistrace.entrypoints.schema import verify_core_schema
 from thesistrace.operational_events import (
     emit_operational_event_data,
@@ -74,31 +62,25 @@ _emit_data_operator_event = non_blocking_operational_event_sink(
 
 def main(arguments: list[str] | None = None) -> None:
     logging.getLogger("psycopg.pool").disabled = True
-    command = _selected_command(arguments)
     try:
         outcome = _run(arguments)
     except (
         DataCollectionError,
         DataOperatorError,
-        DataRefreshError,
     ) as error:
         _failure(
             error.code,
             diagnostic=_failure_diagnostic(error),
-            command=command,
         )
     except FinancialCollectionError as error:
-        _failure(error.code, diagnostic=error.diagnostic(), command=command)
+        _failure(error.code, diagnostic=error.diagnostic())
     except (
         FinancialCandidateError,
-        FinancialDailyRefreshError,
         FinancialRefreshError,
     ) as error:
-        _failure(str(error), command=command)
-    except (IndustryRefreshError, IndustrySourceError) as error:
-        _failure(str(error), command=command)
+        _failure(str(error))
     except Exception:
-        _failure("OPERATOR_FAILURE", command=command)
+        _failure("OPERATOR_FAILURE")
     payload = outcome if isinstance(outcome, dict) else outcome.__dict__
     print(json.dumps(payload, sort_keys=True, separators=(",", ":")))
 
@@ -109,7 +91,6 @@ def _run(
     BootstrapOutcome
     | CollectionOutcome
     | FinancialCollectionOutcome
-    | RefreshOutcome
     | dict[str, object]
 ):
     parser = argparse.ArgumentParser(description="ThesisTrace private Data Operator")
@@ -119,19 +100,10 @@ def _run(
     bootstrap.add_argument("--as-of", required=True)
     bootstrap.add_argument("--start-date", type=date.fromisoformat)
     bootstrap.add_argument("--replay", type=Path)
-    refresh = subcommands.add_parser("refresh")
-    refresh.add_argument("--idempotency-key", required=True)
-    refresh.add_argument("--as-of", required=True)
-    inspect = subcommands.add_parser("inspect-refresh")
-    inspect.add_argument("--idempotency-key", required=True)
     audit = subcommands.add_parser(
         "audit-generation", help="Audit stored history without publishing",
     )
     audit.add_argument("--generation-manifest-sha256", required=True)
-    worker = subcommands.add_parser("worker")
-    worker.add_argument("--once", action="store_true")
-    worker.add_argument("--replay", action="append", type=Path)
-    worker.add_argument("--capability-report", type=Path)
     collect = subcommands.add_parser("collect")
     collect.add_argument("--idempotency-key", required=True)
     financial_probe = subcommands.add_parser("probe-financial")
@@ -153,16 +125,6 @@ def _run(
     financial_bootstrap.add_argument("--capability-report", type=Path, required=True)
     financial_bootstrap.add_argument("--observation-through-session", required=True)
     financial_bootstrap.add_argument("--replay", type=Path)
-    financial_reproject = subcommands.add_parser("reproject-financial")
-    financial_reproject.add_argument("--idempotency-key", required=True)
-    financial_reproject.add_argument(
-        "--expected-generation-manifest-sha256",
-        required=True,
-    )
-    financial_inspect = subcommands.add_parser("inspect-financial-refresh")
-    financial_inspect.add_argument("--idempotency-key", required=True)
-    industry_inspect = subcommands.add_parser("inspect-industry-refresh")
-    industry_inspect.add_argument("--idempotency-key", required=True)
     parsed = parser.parse_args(arguments)
 
     if parsed.command == "audit-generation":
@@ -176,44 +138,7 @@ def _run(
             "data_through_session": checked.data_through_session,
         }
 
-    market_request: tuple[str, datetime] | None = None
-    if parsed.command == "refresh":
-        market_request = validate_market_refresh_request(
-            idempotency_key=parsed.idempotency_key,
-            as_of=parsed.as_of,
-        )
-
-    transport: HttpTushareTransport | None = None
-    database: PostgresDatabase | None = None
-    try:
-        if parsed.command == "worker":
-            if parsed.once and not parsed.replay:
-                raise DataRefreshError("WORKER_REPLAY_REQUIRED")
-            if parsed.replay:
-                provider = (
-                    ReplayTushareProvider(parsed.replay[0])
-                    if len(parsed.replay) == 1 else ReplayTushareRefreshBundle(parsed.replay)
-                )
-                financial_source = provider
-            else:
-                transport, provider = _create_live_tushare_provider(
-                    rate_limit_events={}, bootstrap_checkpoint=None, operational_progress=None,
-                    token=_live_worker_tushare_token(),
-                )
-                financial_source = TushareFinancialSource(provider)
-            with _stop_worker_on_sigterm() as stop:
-                contract = (
-                    FinancialCollectionContract.from_capability(
-                        _load_financial_capability(parsed.capability_report)
-                    ) if parsed.capability_report else None
-                )
-                return run_dataset_worker(
-                    once=parsed.once,
-                    stop=stop,
-                    provider=provider,
-                    financial_source=financial_source,
-                    bootstrap_contract=contract,
-                )
+    with ExitStack() as resources:
         if parsed.command == "probe-financial":
             rate_limit_events: dict[str, list[float]] = {}
             transport, live_provider = _create_live_tushare_provider(
@@ -221,6 +146,7 @@ def _run(
                 bootstrap_checkpoint=None,
                 operational_progress=_progress,
             )
+            resources.callback(transport.close)
             report = probe_financial_capability(
                 TushareFinancialSource(live_provider),
                 reference_instrument=parsed.reference_instrument,
@@ -231,7 +157,10 @@ def _run(
             )
             return report.descriptor()
         database_url = _environment("THESISTRACE_DATABASE_URL")
-        mount_root = Path(_environment("THESISTRACE_DATA_MOUNT"))
+        mount_root = Path(_environment("THESISTRACE_DATA_MOUNT")).resolve()
+        resources.enter_context(locked_market_directory(mount_root, shared=True))
+        if (mount_root / CATALOG_FILE).exists() or any((mount_root / "versions").glob("*.json")):
+            raise DataOperatorError("MARKET_MOUNT_OWNED_BY_PUBLISHER")
         try:
             benchmark_mount = validate_independent_benchmark_mount(
                 mount_root,
@@ -240,56 +169,9 @@ def _run(
         except ValueError as error:
             raise RuntimeError(str(error)) from error
         database = PostgresDatabase(database_url)
+        resources.callback(database.close)
         database.open()
         verify_core_schema(database)
-        if parsed.command == "refresh":
-            assert market_request is not None
-            idempotency_key, as_of = market_request
-            return DataRefreshService(
-                database,
-                mount_root,
-                benchmark_mount_root=benchmark_mount,
-            ).submit_dataset(
-                idempotency_key=idempotency_key,
-                as_of=as_of,
-            )
-        if parsed.command == "inspect-refresh":
-            return DataRefreshService(
-                database,
-                mount_root,
-                benchmark_mount_root=benchmark_mount,
-            ).inspect(parsed.idempotency_key)
-        if parsed.command == "inspect-industry-refresh":
-            return DataRefreshService(
-                database,
-                mount_root,
-                benchmark_mount_root=benchmark_mount,
-            ).inspect(parsed.idempotency_key)
-        if parsed.command == "inspect-financial-refresh":
-            return DataRefreshService(
-                database,
-                mount_root,
-                benchmark_mount_root=benchmark_mount,
-            ).inspect(parsed.idempotency_key)
-        if parsed.command == "reproject-financial":
-            outcome = FinancialRefreshService(
-                database,
-                mount_root,
-                None,
-                lifecycle_event=_progress,
-            ).reproject(
-                idempotency_key=parsed.idempotency_key,
-                expected_generation_manifest_sha256=(parsed.expected_generation_manifest_sha256),
-            )
-            return {
-                "idempotency_key": outcome.idempotency_key,
-                "status": "succeeded",
-                "candidate_manifest_sha256": outcome.candidate.manifest_sha256,
-                "generation_manifest_sha256": outcome.generation_manifest_sha256,
-                "expected_shard_count": outcome.expected_shard_count,
-                "completed_shard_count": outcome.completed_shard_count,
-                "resumed_shard_count": outcome.resumed_shard_count,
-            }
         if parsed.command == "collect":
             return DataGarbageCollector(database, mount_root).collect(
                 idempotency_key=parsed.idempotency_key
@@ -310,6 +192,7 @@ def _run(
                 ),
                 operational_progress=_progress,
             )
+            resources.callback(transport.close)
             provider = live_provider
             financial_source = TushareFinancialSource(live_provider)
         if parsed.command in {"collect-financial", "bootstrap-financial"}:
@@ -388,84 +271,25 @@ def _run(
                     )
             return outcome
         raise ValueError("Unknown data operator command")
-    finally:
-        if database is not None:
-            database.close()
-        if transport is not None:
-            transport.close()
-
-
-@contextmanager
-def _stop_worker_on_sigterm() -> Iterator[Event]:
-    stopped = Event()
-
-    def request_stop(_signum: int, _frame: FrameType | None) -> None:
-        stopped.set()
-
-    previous_handler = signal.signal(signal.SIGTERM, request_stop)
-    try:
-        yield stopped
-    finally:
-        signal.signal(signal.SIGTERM, previous_handler)
 
 
 def _failure(
     code: str,
     *,
     diagnostic: Mapping[str, object] | None = None,
-    command: str | None = None,
 ) -> NoReturn:
     payload: dict[str, object] = {"status": "failed", "code": code}
-    refresh_command = command == "worker"
-    if diagnostic is not None and not refresh_command:
+    if diagnostic is not None:
         payload["error"] = diagnostic
     print(
         json.dumps(payload, sort_keys=True),
-        file=sys.stdout if refresh_command else sys.stderr,
+        file=sys.stderr,
     )
     raise SystemExit(2) from None
 
 
-def _selected_command(arguments: list[str] | None) -> str | None:
-    selected = sys.argv[1:] if arguments is None else arguments
-    return selected[0] if selected else None
-
-
 def _progress(event: dict[str, object]) -> None:
     _emit_data_operator_event(event)
-
-
-def _create_live_tushare_provider(
-    *,
-    rate_limit_events: dict[str, list[float]],
-    bootstrap_checkpoint: Path | None,
-    operational_progress: Callable[[dict[str, object]], None] | None,
-    token: str | None = None,
-) -> tuple[HttpTushareTransport, TushareAdapter]:
-    transport = HttpTushareTransport(
-        endpoint=os.environ.get("THESISTRACE_TUSHARE_ENDPOINT", "https://api.tushare.pro")
-    )
-
-    def progress(event: dict[str, object]) -> None:
-        if event.get("event") == "rate_limited":
-            api_name = str(event.get("api_name", ""))
-            retry_seconds = event.get("retry_in_seconds")
-            if isinstance(retry_seconds, (int, float)):
-                rate_limit_events.setdefault(api_name, []).append(float(retry_seconds))
-        if operational_progress is not None:
-            operational_progress(event)
-
-    try:
-        provider = TushareAdapter(
-            token=token or _environment("THESISTRACE_TUSHARE_TOKEN"),
-            transport=transport,
-            progress=progress,
-            bootstrap_checkpoint=bootstrap_checkpoint,
-        )
-    except Exception:
-        transport.close()
-        raise
-    return transport, provider
 
 
 def _failure_diagnostic(error: BaseException) -> dict[str, object] | None:
@@ -493,23 +317,6 @@ def _environment(name: str) -> str:
     return value
 
 
-def _live_worker_tushare_token() -> str:
-    raw_value = os.environ.get("THESISTRACE_TUSHARE_TOKEN", "")
-    value = raw_value.strip()
-    lowered = value.lower()
-    invalid = (
-        raw_value != value
-        or not 8 <= len(value) <= 512
-        or any(character.isspace() for character in value)
-        or lowered.startswith(("test-", "development-", "placeholder"))
-        or lowered in {"changeme", "dummy", "example", "tushare-test-token"}
-        or (value.startswith("<") and value.endswith(">"))
-    )
-    if invalid:
-        raise DataRefreshError("WORKER_TUSHARE_TOKEN_INVALID")
-    return value
-
-
 def _parse_financial_shard(value: str) -> FinancialDateShard:
     parts = value.split(":")
     if len(parts) != 3:
@@ -518,31 +325,6 @@ def _parse_financial_shard(value: str) -> FinancialDateShard:
         return FinancialDateShard(parts[0], parts[1], parts[2])
     except ValueError as error:
         raise FinancialCollectionError("INVALID_FINANCIAL_DATE_SHARD") from error
-
-
-def _load_financial_capability(path: Path) -> FinancialCapabilityReport:
-    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        descriptor = os.open(path, flags)
-        try:
-            metadata = os.fstat(descriptor)
-            if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > 1024 * 1024:
-                raise ValueError
-            content = bytearray()
-            while chunk := os.read(descriptor, min(64 * 1024, 1024 * 1024 + 1 - len(content))):
-                content.extend(chunk)
-                if len(content) > 1024 * 1024:
-                    raise ValueError
-            if len(content) != metadata.st_size:
-                raise ValueError
-        finally:
-            os.close(descriptor)
-        value = json.loads(content)
-        if not isinstance(value, dict):
-            raise ValueError
-        return FinancialCapabilityReport.from_descriptor(value)
-    except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError) as error:
-        raise FinancialCollectionError("INVALID_FINANCIAL_CAPABILITY_REPORT") from error
 
 
 if __name__ == "__main__":

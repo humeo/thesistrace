@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import hashlib
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -8,15 +7,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from benchmark_support import FixtureBenchmarkSource, benchmark_mount_for_data_mount
 from canonical_store import open_complete_refresh_basis
 
 from thesistrace._postgres import PostgresDatabase
 from thesistrace.data import (
-    CanonicalSourceBatch,
     DataCollectionError,
     DataGarbageCollector,
-    DataRefreshService,
     DatasetLifecycle,
     GenerationStoreError,
     MountedGenerationStore,
@@ -31,7 +27,6 @@ from thesistrace.data.financial_collection import (
 )
 from thesistrace.data.generation_files import AddressedFileError, AddressedFileStore
 from thesistrace.data.io_metrics import measure_data_io
-from thesistrace.data.source import CollectionPlan
 from thesistrace.entrypoints.runtime import CoreSettings
 from thesistrace.entrypoints.schema import initialize_core
 from thesistrace.fixture import build_minimal_canonical_fixture
@@ -679,91 +674,6 @@ def test_abandoned_collector_is_reconciled_by_the_next_operator_session(
         database.close()
 
 
-def test_materialized_refresh_candidate_is_never_planned_before_registration(
-    core_settings: CoreSettings,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    initialize_core(core_settings.database_url)
-    database = PostgresDatabase(core_settings.database_url)
-    database.open()
-    candidate_materialized = threading.Event()
-    continue_refresh = threading.Event()
-    try:
-        _clear_collection_state(database)
-        store = MountedGenerationStore(tmp_path)
-        lifecycle = DatasetLifecycle(database, tmp_path)
-        current = build_minimal_canonical_fixture(price_offset=1)
-        candidate = build_minimal_canonical_fixture(price_offset=2)
-        with database.transaction() as transaction:
-            transaction.execute(
-                "DELETE FROM data.refresh_operations WHERE idempotency_key = %s",
-                ("candidate-gap-refresh",),
-            )
-        head = store.materialize(
-            current,
-            prepared_at=datetime(2026, 8, 10, tzinfo=UTC),
-            source_name="generation-collection-test",
-            source_lineage={"ordinal": 1},
-        ).manifest_sha256
-        _install_head(lifecycle, head, operation_id="candidate-gap-head")
-        refresh = DataRefreshService(
-            database,
-            tmp_path,
-            benchmark_mount_root=benchmark_mount_for_data_mount(tmp_path),
-        )
-        refresh.submit(
-            idempotency_key="candidate-gap-refresh",
-            as_of=datetime(2026, 8, 10, 2, tzinfo=UTC),
-        )
-        original_materialize = MountedGenerationStore.materialize_refresh
-        materialized: list[str] = []
-
-        def pause_after_materialize(
-            self: MountedGenerationStore,
-            **kwargs: object,
-        ) -> object:
-            generation = original_materialize(self, **kwargs)
-            materialized.append(generation.manifest_sha256)
-            candidate_materialized.set()
-            if not continue_refresh.wait(timeout=20):
-                raise AssertionError("refresh candidate barrier was not released")
-            return generation
-
-        monkeypatch.setattr(
-            MountedGenerationStore,
-            "materialize_refresh",
-            pause_after_materialize,
-        )
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            processing = executor.submit(
-                refresh.process_next,
-                _StaticRefreshSource(candidate),
-                benchmark_source=FixtureBenchmarkSource(),
-            )
-            assert candidate_materialized.wait(timeout=20)
-            with pytest.raises(DataCollectionError) as rejected:
-                DataGarbageCollector(database, tmp_path).collect(
-                    idempotency_key="candidate-gap-collection"
-                )
-            assert rejected.value.code == "COLLECTION_DATA_WORK_ACTIVE"
-            assert materialized
-            assert store.validate_generation(materialized[0]).manifest_sha256 == materialized[0]
-            with database.transaction() as transaction:
-                assert transaction.execute(
-                    """
-                    SELECT count(*) AS count FROM data.collection_targets
-                    WHERE idempotency_key = 'candidate-gap-collection'
-                    """
-                ).fetchone() == {"count": 0}
-            continue_refresh.set()
-            assert processing.result(timeout=20) is True
-        assert lifecycle.current_pointer().generation_manifest_sha256 == materialized[0]
-    finally:
-        continue_refresh.set()
-        database.close()
-
-
 def _materialize(store: MountedGenerationStore, *, ordinal: int) -> str:
     return store.materialize(
         build_minimal_canonical_fixture(price_offset=ordinal),
@@ -1126,23 +1036,6 @@ def _collection_progress(database: PostgresDatabase, key: str) -> dict[str, obje
         "deleted_count": int(row["deleted_count"]),
         "pending_count": int(row["pending_count"]),
     }
-
-
-class _StaticRefreshSource:
-    def __init__(self, candidate: dict[str, object]) -> None:
-        self._candidate = candidate
-
-    def collect(self, plan: CollectionPlan) -> CanonicalSourceBatch:
-        del plan
-        calendar = self._candidate["research_calendar"]
-        assert isinstance(calendar, list)
-        return CanonicalSourceBatch(
-            source_name="generation-collection-test",
-            collection_kind="refresh",
-            source_lineage={"candidate_gap": True},
-            canonical=copy.deepcopy(self._candidate),
-            covered_session_range=(str(calendar[0]), str(calendar[-1])),
-        )
 
 
 def test_indicator_checkpoint_survives_collection_before_publication(core_settings, tmp_path):

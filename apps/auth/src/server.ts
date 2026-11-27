@@ -156,9 +156,6 @@ async function main(): Promise<void> {
       sendOperatorCode: principal => operatorCodes.send(principal),
       confirmOperatorProof: (principal, input) =>
         operatorProofs.confirm(principal, input),
-      consumeOperatorProof: async (principal, input) => {
-        await operatorProofs.consumeExternal(principal, input);
-      },
       listOperatorResearchers: (principal, input) =>
         operatorDirectory.listResearchers(principal, input),
       issueMcpAccessToken,

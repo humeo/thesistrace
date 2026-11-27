@@ -164,7 +164,7 @@ test("restoring a Pi object before admission resolves old receipts, preserves un
   await fixture("drop-write");await model(script("uncertain"));await send(uncertain);
   assert.equal(await count(),1);
   const token=crypto.randomUUID();
-  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'research')").bind("restore-test",createHash("sha256").update(token).digest("hex")).run();
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256) VALUES(?,?)").bind("restore-test",createHash("sha256").update(token).digest("hex")).run();
   const machine=(path)=>app.fetch(new Request("https://product.example/internal/compute/"+path,{method:"POST",headers:{Authorization:"Bearer "+token}}),env);
   const claim=await (await machine("claim")).json();assert.equal(claim.experiment_id,receipt.experiment_id);
   const result=await stageMomentumAttempt(env.REPORTS,claim);
@@ -237,7 +237,7 @@ test("a queued completion stays deliverable, a completed model turn stays stoppe
   await fx("hold-failure");await fx("responses",[{gatedText:"An unrelated response"}]);await send("Explain the methodology");
   await wait(h=>h.running);
   const token=crypto.randomUUID();
-  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'research')").bind("queue-node",createHash("sha256").update(token).digest("hex")).run();
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256) VALUES(?,?)").bind("queue-node",createHash("sha256").update(token).digest("hex")).run();
   const machine=path=>app.fetch(new Request("https://product.example/internal/compute/"+path,{method:"POST",headers:{Authorization:"Bearer "+token}}),env);
   const claim=await (await machine("claim")).json();const result=await stageMomentumAttempt(env.REPORTS,claim);
   assert.ok((await machine("experiments/"+id+"/leases/"+claim.lease_id+"/publish")).ok);

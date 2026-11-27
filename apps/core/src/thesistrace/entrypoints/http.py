@@ -5,9 +5,8 @@ import json
 import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import datetime
 from time import perf_counter_ns
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID, uuid4
 
 import uvicorn
@@ -15,10 +14,8 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, sta
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from starlette.concurrency import run_in_threadpool
+from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.responses import Response
 from starlette.routing import Route
 
 from thesistrace._http_body import BoundedRequestBody
@@ -32,27 +29,14 @@ from thesistrace.benchmark import (
 )
 from thesistrace.data import (
     DataOverview,
-    DataRefreshError,
-    DataRefreshInvalidCursor,
-    DatasetOperationalStatus,
-    DatasetOperationalStatusService,
     DatasetOverviewService,
     DatasetOverviewTemporarilyUnavailable,
-    FinancialRefreshProgress,
-    RefreshOutcome,
-    validate_financial_refresh_request,
-    validate_industry_refresh_request,
-    validate_market_refresh_request,
-    validate_refresh_action_request,
 )
 from thesistrace.entrypoints.authentication import (
     AuthSessionUnavailable,
     CoreAuthVerifier,
     CoreHttpSettings,
     InvalidLoginSession,
-    InvalidOperatorProof,
-    OperatorAccessNotFound,
-    OperatorAuthorizer,
     SessionVerifier,
 )
 from thesistrace.entrypoints.research_schema import install_public_research_schemas
@@ -146,128 +130,6 @@ class DataView(DataOverview):
     catalog: AlphaAuthoringCatalog
 
 
-class DatasetRefreshSubmission(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    as_of: str = Field(min_length=1, max_length=128)
-    idempotency_key: str = Field(min_length=1, max_length=512)
-    proof: str = Field(min_length=80, max_length=80)
-
-
-class DatasetRefreshOperation(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    as_of: datetime
-    attempt_count: int = Field(ge=0)
-    data_through_session: str | None
-    failure_code: str | None
-    idempotency_key: str
-    kind: Literal["dataset"]
-    phase: str | None
-    completed_stages: tuple[str, ...]
-    last_failure_code: str | None
-    last_refresh_at: datetime | None
-    outcome: Literal["published", "no_change"] | None
-    status: Literal["accepted", "running", "succeeded", "failed", "cancelled"]
-
-
-class FinancialRefreshSubmission(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    idempotency_key: str = Field(min_length=1, max_length=512)
-    observation_through_session: str = Field(min_length=10, max_length=10)
-    proof: str = Field(min_length=80, max_length=80)
-
-
-class FinancialRefreshOperation(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    accepted_instrument_count: int | None = Field(default=None, ge=0)
-    attempt_count: int = Field(ge=0)
-    checked_no_structured_change_count: int | None = Field(default=None, ge=0)
-    data_through_session: str | None
-    discovery_gap_count: int | None = Field(default=None, ge=0)
-    failed_instrument_count: int | None = Field(default=None, ge=0)
-    failure_code: str | None
-    financial_complete_through_session: str | None
-    idempotency_key: str
-    kind: Literal["financial"]
-    last_failure_code: str | None
-    last_refresh_at: datetime | None
-    matched_trigger_count: int | None = Field(default=None, ge=0)
-    observation_through_session: str
-    outcome: (
-        Literal[
-            "published",
-            "no_change",
-            "degraded",
-            "business_rejected",
-            "infrastructure_failed",
-        ]
-        | None
-    )
-    pending_instrument_count: int | None = Field(default=None, ge=0)
-    progress: FinancialRefreshProgress | None = None
-    status: Literal["accepted", "running", "succeeded", "failed"]
-
-
-class IndustryRefreshSubmission(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    idempotency_key: str = Field(min_length=1, max_length=512)
-    observation_through_session: str = Field(min_length=10, max_length=10)
-    proof: str = Field(min_length=80, max_length=80)
-
-
-class IndustryRefreshOperation(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    attempt_count: int = Field(ge=0)
-    data_through_session: str | None
-    failure_code: str | None
-    idempotency_key: str
-    kind: Literal["industry"]
-    last_failure_code: str | None
-    last_refresh_at: datetime | None
-    observation_through_session: str
-    outcome: (
-        Literal[
-            "published",
-            "no_change",
-            "business_rejected",
-            "infrastructure_failed",
-        ]
-        | None
-    )
-    status: Literal["accepted", "running", "succeeded", "failed"]
-
-
-DataRefreshKind = Literal["market", "financial", "industry", "dataset"]
-
-
-class DataRefreshCancelCommand(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    kind: Literal["dataset"]
-    proof: str = Field(min_length=80, max_length=80)
-    source_idempotency_key: str = Field(min_length=1, max_length=512)
-    target: str = Field(min_length=1, max_length=128)
-
-
-class DataRefreshRetryCommand(DataRefreshCancelCommand):
-    new_idempotency_key: str = Field(min_length=1, max_length=512)
-
-
-class DataRefreshActionReceipt(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    as_of: datetime | None
-    idempotency_key: str
-    kind: DataRefreshKind
-    observation_through_session: str | None
-    status: Literal["accepted", "cancelled"]
-
-
 def research_session_actor(request: Request) -> ResearchActor:
     delegated = getattr(request.state, "delegated_actor", None)
     return delegated if delegated is not None else ResearchActor.owner(_researcher_id(request))
@@ -280,7 +142,6 @@ def create_app(
     settings: CoreSettings | None = None,
     *,
     auth_verifier: SessionVerifier | None = None,
-    operator_authorizer: OperatorAuthorizer | None = None,
     event_sink: OperationalEventWriter | None = None,
     http_request_id_factory: Callable[[], str] | None = None,
     monotonic_ns: Callable[[], int] | None = None,
@@ -310,7 +171,6 @@ def create_app(
         selected_settings = settings or CoreSettings.from_environment()
         http_settings: CoreHttpSettings | None = None
         selected_verifier = auth_verifier
-        selected_operator_authorizer = operator_authorizer
         selected_public_origin = public_origin
         owned_verifier: CoreAuthVerifier | None = None
         if selected_verifier is None or selected_public_origin is None:
@@ -319,16 +179,10 @@ def create_app(
             assert http_settings is not None
             owned_verifier = CoreAuthVerifier(http_settings.auth_internal_origin)
             selected_verifier = owned_verifier
-        if selected_operator_authorizer is None and isinstance(
-            selected_verifier,
-            CoreAuthVerifier,
-        ):
-            selected_operator_authorizer = selected_verifier
         if selected_public_origin is None:
             assert http_settings is not None
             selected_public_origin = http_settings.public_origin
         app.state.auth_verifier = selected_verifier
-        app.state.operator_authorizer = selected_operator_authorizer
         app.state.public_origin = selected_public_origin
         try:
             with open_core_runtime(
@@ -364,8 +218,6 @@ def create_app(
     )
     if auth_verifier is not None:
         app.state.auth_verifier = auth_verifier
-    if operator_authorizer is not None:
-        app.state.operator_authorizer = operator_authorizer
     if public_origin is not None:
         app.state.public_origin = public_origin
 
@@ -401,16 +253,6 @@ def create_app(
             request.state.delegated_actor = delegated_actor(
                 delegated, research_agent_http.supported_scopes
             )
-        elif request.url.path.startswith("/api/operator/"):
-            authorizer = _operator_authorizer(request)
-            if authorizer is None:
-                return _auth_unavailable_response()
-            try:
-                await authorizer.authorize_operator(request.headers.get("cookie"))
-            except OperatorAccessNotFound:
-                return Response(status_code=status.HTTP_404_NOT_FOUND)
-            except AuthSessionUnavailable:
-                return _auth_unavailable_response()
         else:
             verifier = getattr(request.app.state, "auth_verifier", None)
             if verifier is None:
@@ -546,14 +388,6 @@ def create_app(
             return JSONResponse(status_code=422, content=ErrorResponse.from_code(
                 "INVALID_INPUT", "Research request is invalid", path=path,
             ).model_dump(mode="json"))
-        if request.url.path in {
-            "/api/operator/data/refreshes/dataset",
-            "/api/operator/data/refreshes/financial",
-        }:
-            return JSONResponse(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                content={"code": "OPERATOR_REQUEST_INVALID"},
-            )
         return await request_validation_exception_handler(request, error)
 
     @app.exception_handler(DatasetOverviewTemporarilyUnavailable)
@@ -826,279 +660,6 @@ def create_app(
             ),
         )
 
-    @app.get(
-        "/api/operator/data/status",
-        response_model=DatasetOperationalStatus,
-    )
-    def operator_data_status(
-        request: Request,
-        cursor: str | None = None,
-    ) -> DatasetOperationalStatus | Response:
-        try:
-            return _data_operational_status(request).status(cursor=cursor)
-        except DataRefreshInvalidCursor:
-            return JSONResponse(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                content={"code": "DATA_REFRESH_CURSOR_INVALID"},
-            )
-
-    @app.post(
-        "/api/operator/data/refreshes/cancel",
-        response_model=DataRefreshActionReceipt,
-    )
-    async def cancel_data_refresh(
-        request: Request,
-        command: DataRefreshCancelCommand,
-    ) -> DataRefreshActionReceipt | Response:
-        try:
-            source_key, _ = validate_refresh_action_request(
-                source_idempotency_key=command.source_idempotency_key,
-                kind=command.kind,
-                target=command.target,
-            )
-        except DataRefreshError:
-            return JSONResponse(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                content={"code": "OPERATOR_REQUEST_INVALID"},
-            )
-        authorizer = _operator_authorizer(request)
-        if authorizer is None:
-            return _auth_unavailable_response()
-        try:
-            await authorizer.consume_data_refresh_cancel_proof(
-                request.headers.get("cookie"),
-                idempotency_key=source_key,
-                kind=command.kind,
-                proof=command.proof,
-                target=command.target,
-            )
-        except OperatorAccessNotFound:
-            return Response(status_code=status.HTTP_404_NOT_FOUND)
-        except InvalidOperatorProof:
-            return JSONResponse(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                content={"code": "OPERATOR_PROOF_INVALID"},
-            )
-        except AuthSessionUnavailable:
-            return _auth_unavailable_response()
-        try:
-            outcome = await run_in_threadpool(
-                _runtime(request).data_refreshes.cancel,
-                idempotency_key=source_key,
-                kind=command.kind,
-                target=command.target,
-            )
-        except DataRefreshError as error:
-            return _data_refresh_action_error(error)
-        return _data_refresh_action_receipt(outcome)
-
-    @app.post(
-        "/api/operator/data/refreshes/retry",
-        response_model=DataRefreshActionReceipt,
-        status_code=status.HTTP_202_ACCEPTED,
-    )
-    async def retry_data_refresh(
-        request: Request,
-        command: DataRefreshRetryCommand,
-    ) -> DataRefreshActionReceipt | Response:
-        try:
-            source_key, new_key = validate_refresh_action_request(
-                source_idempotency_key=command.source_idempotency_key,
-                kind=command.kind,
-                target=command.target,
-                new_idempotency_key=command.new_idempotency_key,
-            )
-        except DataRefreshError:
-            return JSONResponse(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                content={"code": "OPERATOR_REQUEST_INVALID"},
-            )
-        assert new_key is not None
-        authorizer = _operator_authorizer(request)
-        if authorizer is None:
-            return _auth_unavailable_response()
-        try:
-            await authorizer.consume_data_refresh_retry_proof(
-                request.headers.get("cookie"),
-                idempotency_key=source_key,
-                kind=command.kind,
-                new_idempotency_key=new_key,
-                proof=command.proof,
-                target=command.target,
-            )
-        except OperatorAccessNotFound:
-            return Response(status_code=status.HTTP_404_NOT_FOUND)
-        except InvalidOperatorProof:
-            return JSONResponse(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                content={"code": "OPERATOR_PROOF_INVALID"},
-            )
-        except AuthSessionUnavailable:
-            return _auth_unavailable_response()
-        try:
-            outcome = await run_in_threadpool(
-                _runtime(request).data_refreshes.retry,
-                source_idempotency_key=source_key,
-                idempotency_key=new_key,
-                kind=command.kind,
-                target=command.target,
-            )
-        except DataRefreshError as error:
-            return _data_refresh_action_error(error)
-        return _data_refresh_action_receipt(outcome)
-
-    @app.post(
-        "/api/operator/data/refreshes/dataset",
-        response_model=DatasetRefreshOperation,
-        status_code=status.HTTP_202_ACCEPTED,
-    )
-    async def submit_dataset_refresh(
-        request: Request,
-        command: DatasetRefreshSubmission,
-    ) -> DatasetRefreshOperation | Response:
-        try:
-            idempotency_key, as_of = validate_market_refresh_request(
-                idempotency_key=command.idempotency_key,
-                as_of=command.as_of,
-            )
-        except DataRefreshError:
-            return JSONResponse(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                content={"code": "OPERATOR_REQUEST_INVALID"},
-            )
-        authorizer = _operator_authorizer(request)
-        if authorizer is None:
-            return _auth_unavailable_response()
-        try:
-            await authorizer.consume_dataset_refresh_proof(
-                request.headers.get("cookie"),
-                as_of=command.as_of,
-                idempotency_key=idempotency_key,
-                proof=command.proof,
-            )
-        except OperatorAccessNotFound:
-            return Response(status_code=status.HTTP_404_NOT_FOUND)
-        except InvalidOperatorProof:
-            return JSONResponse(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                content={"code": "OPERATOR_PROOF_INVALID"},
-            )
-        except AuthSessionUnavailable:
-            return _auth_unavailable_response()
-        try:
-            outcome = await run_in_threadpool(
-                _runtime(request).data_refreshes.submit_dataset,
-                idempotency_key=idempotency_key,
-                as_of=as_of,
-            )
-        except DataRefreshError as error:
-            if error.code == "IDEMPOTENCY_KEY_CONFLICT":
-                return JSONResponse(
-                    status_code=status.HTTP_409_CONFLICT,
-                    content={"code": error.code},
-                )
-            if error.code == "DATA_NOT_READY":
-                return JSONResponse(
-                    status_code=status.HTTP_409_CONFLICT,
-                    content={"code": error.code},
-                )
-            return JSONResponse(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                content={"code": "OPERATOR_REQUEST_INVALID"},
-            )
-        return _dataset_refresh_operation(outcome)
-
-    @app.get(
-        "/api/operator/data/refreshes/dataset",
-        response_model=DatasetRefreshOperation,
-    )
-    def inspect_dataset_refresh(
-        request: Request,
-        idempotency_key: str = Query(min_length=1, max_length=512),
-        as_of: str = Query(min_length=1, max_length=128),
-    ) -> DatasetRefreshOperation | Response:
-        try:
-            normalized_key, normalized_as_of = validate_market_refresh_request(
-                idempotency_key=idempotency_key,
-                as_of=as_of,
-            )
-            outcome = _runtime(request).data_refreshes.inspect(normalized_key)
-        except DataRefreshError as error:
-            if error.code == "REFRESH_NOT_FOUND":
-                return Response(status_code=status.HTTP_404_NOT_FOUND)
-            return JSONResponse(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                content={"code": "OPERATOR_REQUEST_INVALID"},
-            )
-        if outcome.kind != "dataset" or outcome.as_of != normalized_as_of.isoformat():
-            return JSONResponse(
-                status_code=status.HTTP_409_CONFLICT,
-                content={"code": "IDEMPOTENCY_KEY_CONFLICT"},
-            )
-        return _dataset_refresh_operation(outcome)
-
-    @app.get(
-        "/api/operator/data/refreshes/financial",
-        response_model=FinancialRefreshOperation,
-    )
-    def inspect_financial_refresh(
-        request: Request,
-        idempotency_key: str = Query(min_length=1, max_length=512),
-        observation_through_session: str = Query(min_length=10, max_length=10),
-    ) -> FinancialRefreshOperation | Response:
-        try:
-            normalized_key, target = validate_financial_refresh_request(
-                idempotency_key=idempotency_key,
-                observation_through_session=observation_through_session,
-            )
-            outcome, progress = _runtime(request).data_refreshes.inspect_financial(normalized_key)
-        except DataRefreshError as error:
-            if error.code == "REFRESH_NOT_FOUND":
-                return Response(status_code=status.HTTP_404_NOT_FOUND)
-            return JSONResponse(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                content={"code": "OPERATOR_REQUEST_INVALID"},
-            )
-        if outcome.kind != "financial" or outcome.observation_through_session != target:
-            return JSONResponse(
-                status_code=status.HTTP_409_CONFLICT,
-                content={"code": "IDEMPOTENCY_KEY_CONFLICT"},
-            )
-        return _financial_refresh_operation(outcome).model_copy(
-            update={
-                "progress": progress,
-            }
-        )
-
-    @app.get(
-        "/api/operator/data/refreshes/industry",
-        response_model=IndustryRefreshOperation,
-    )
-    def inspect_industry_refresh(
-        request: Request,
-        idempotency_key: str = Query(min_length=1, max_length=512),
-        observation_through_session: str = Query(min_length=10, max_length=10),
-    ) -> IndustryRefreshOperation | Response:
-        try:
-            normalized_key, target = validate_industry_refresh_request(
-                idempotency_key=idempotency_key,
-                observation_through_session=observation_through_session,
-            )
-            outcome = _runtime(request).data_refreshes.inspect(normalized_key)
-        except DataRefreshError as error:
-            if error.code == "REFRESH_NOT_FOUND":
-                return Response(status_code=status.HTTP_404_NOT_FOUND)
-            return JSONResponse(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                content={"code": "OPERATOR_REQUEST_INVALID"},
-            )
-        if outcome.kind != "industry" or outcome.observation_through_session != target:
-            return JSONResponse(
-                status_code=status.HTTP_409_CONFLICT,
-                content={"code": "IDEMPOTENCY_KEY_CONFLICT"},
-            )
-        return _industry_refresh_operation(outcome)
-
     @app.post(
         "/api/researcher/bootstrap",
         response_model=ResearcherBootstrapResult,
@@ -1232,119 +793,10 @@ def _runtime(request: Request) -> CoreRuntime:
     return request.app.state.core_runtime
 
 
-def _operator_authorizer(request: Request) -> OperatorAuthorizer | None:
-    return getattr(request.app.state, "operator_authorizer", None)
-
-
 def _auth_unavailable_response() -> JSONResponse:
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"code": "AUTH_SERVICE_UNAVAILABLE"},
-    )
-
-
-def _data_refresh_action_error(error: DataRefreshError) -> JSONResponse:
-    if error.code == "REFRESH_NOT_FOUND":
-        return JSONResponse(
-            status_code=status.HTTP_409_CONFLICT,
-            content={"code": error.code},
-        )
-    if error.code in {
-        "IDEMPOTENCY_KEY_CONFLICT",
-        "REFRESH_NOT_CANCELLABLE",
-        "REFRESH_NOT_RETRYABLE",
-        "REFRESH_TARGET_CONFLICT",
-    }:
-        return JSONResponse(
-            status_code=status.HTTP_409_CONFLICT,
-            content={"code": error.code},
-        )
-    return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-        content={"code": "OPERATOR_REQUEST_INVALID"},
-    )
-
-
-def _data_refresh_action_receipt(outcome: RefreshOutcome) -> DataRefreshActionReceipt:
-    target_is_valid = (
-        outcome.kind in {"market", "dataset"}
-        and outcome.as_of is not None
-        and outcome.observation_through_session is None
-    ) or (
-        outcome.kind in {"financial", "industry"}
-        and outcome.as_of is None
-        and outcome.observation_through_session is not None
-    )
-    if (
-        outcome.kind not in {"market", "financial", "industry", "dataset"}
-        or outcome.status not in {"accepted", "cancelled"}
-        or not target_is_valid
-    ):
-        raise DataRefreshError("REFRESH_RECEIPT_INVALID")
-    return DataRefreshActionReceipt(
-        as_of=outcome.as_of,
-        idempotency_key=outcome.idempotency_key,
-        kind=outcome.kind,  # type: ignore[arg-type]
-        observation_through_session=outcome.observation_through_session,
-        status=outcome.status,  # type: ignore[arg-type]
-    )
-
-
-def _dataset_refresh_operation(outcome: RefreshOutcome) -> DatasetRefreshOperation:
-    return DatasetRefreshOperation(
-        as_of=outcome.as_of,
-        attempt_count=outcome.attempt_count,
-        data_through_session=outcome.data_through_session,
-        failure_code=outcome.failure_code,
-        idempotency_key=outcome.idempotency_key,
-        kind="dataset",
-        phase=outcome.phase,
-        completed_stages=outcome.completed_stages,
-        last_failure_code=outcome.last_failure_code,
-        last_refresh_at=outcome.last_refresh_at,
-        outcome=outcome.outcome,  # type: ignore[arg-type]
-        status=outcome.status,  # type: ignore[arg-type]
-    )
-
-
-def _financial_refresh_operation(outcome: RefreshOutcome) -> FinancialRefreshOperation:
-    if outcome.kind != "financial" or outcome.observation_through_session is None:
-        raise DataRefreshError("REFRESH_RECEIPT_INVALID")
-    return FinancialRefreshOperation(
-        accepted_instrument_count=outcome.accepted_instrument_count,
-        attempt_count=outcome.attempt_count,
-        checked_no_structured_change_count=(outcome.checked_no_structured_change_count),
-        data_through_session=outcome.data_through_session,
-        discovery_gap_count=outcome.discovery_gap_count,
-        failed_instrument_count=outcome.failed_instrument_count,
-        failure_code=outcome.failure_code,
-        financial_complete_through_session=(outcome.financial_complete_through_session),
-        idempotency_key=outcome.idempotency_key,
-        kind="financial",
-        last_failure_code=outcome.last_failure_code,
-        last_refresh_at=outcome.last_refresh_at,
-        matched_trigger_count=outcome.matched_trigger_count,
-        observation_through_session=outcome.observation_through_session,
-        outcome=outcome.outcome,  # type: ignore[arg-type]
-        pending_instrument_count=outcome.pending_instrument_count,
-        status=outcome.status,  # type: ignore[arg-type]
-    )
-
-
-def _industry_refresh_operation(outcome: RefreshOutcome) -> IndustryRefreshOperation:
-    if outcome.kind != "industry" or outcome.observation_through_session is None:
-        raise DataRefreshError("REFRESH_RECEIPT_INVALID")
-    return IndustryRefreshOperation(
-        attempt_count=outcome.attempt_count,
-        data_through_session=outcome.data_through_session,
-        failure_code=outcome.failure_code,
-        idempotency_key=outcome.idempotency_key,
-        kind="industry",
-        last_failure_code=outcome.last_failure_code,
-        last_refresh_at=outcome.last_refresh_at,
-        observation_through_session=outcome.observation_through_session,
-        outcome=outcome.outcome,  # type: ignore[arg-type]
-        status=outcome.status,  # type: ignore[arg-type]
     )
 
 
@@ -1375,13 +827,6 @@ def _data_overview(request: Request) -> DatasetOverviewService:
     if overview is None:
         raise RuntimeError("Data Overview is unavailable outside the API runtime")
     return overview
-
-
-def _data_operational_status(request: Request) -> DatasetOperationalStatusService:
-    operational_status = _runtime(request).data_operational_status
-    if operational_status is None:
-        raise RuntimeError("Dataset operational status is unavailable outside the API runtime")
-    return operational_status
 
 
 def _normalized_route(request: Request) -> str:

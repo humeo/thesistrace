@@ -14,6 +14,38 @@ ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ["node", ROOT / "tooling/dev/runtime.mjs", "production"]
 
 
+@pytest.mark.parametrize("mode", ["production", "qualification"])
+@pytest.mark.parametrize(
+    ("action", "value", "arguments"),
+    [
+        ("update-data", "2026-11-20", "market update --through 2026-11-20"),
+        ("adopt-data", "data_" + "1" * 64, "market adopt --data-ref data_" + "1" * 64),
+    ],
+)
+def test_market_commands_run_once_on_an_explicit_retained_volume(
+    tmp_path: Path, mode: str, action: str, value: str, arguments: str
+) -> None:
+    config = tmp_path / "market.env"
+    config.write_text(
+        f"THESISTRACE_ENVIRONMENT={mode}\nTHESISTRACE_COMPUTE_IMAGE=compute:abcdef0\n"
+        "THESISTRACE_DATA_VOLUME=retained-ashares\n"
+        + ("THESISTRACE_TUSHARE_TOKEN=fixture-vendor-token\n" if action == "update-data" else "")
+    )
+    config.chmod(0o600)
+    log = tmp_path / "docker.log"
+    command = ["node", ROOT / "tooling/dev/runtime.mjs", mode, action, value]
+    result = _run(tmp_path, config, action, stat_result="0:600", command=command, command_log=log)
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text().splitlines()
+    assert len(calls) == 1
+    assert "compose.market.yaml run --rm --no-deps -T " + arguments in calls[0]
+    assert "fixture-vendor-token" not in calls[0]
+    config.write_text(config.read_text().replace("THESISTRACE_DATA_VOLUME=retained-ashares\n", ""))
+    result = _run(tmp_path, config, action, stat_result="0:600", command=command, command_log=log)
+    assert result.returncode == 2 and "THESISTRACE_DATA_VOLUME" in result.stderr
+    assert log.read_text().splitlines() == calls
+
+
 def test_production_runtime_validates_before_rendering_or_starting(
     tmp_path: Path,
 ) -> None:
@@ -69,7 +101,7 @@ def test_production_runtime_prevents_ambient_security_overrides(
     assert lines == [
         "public_origin=https://gateway.example.test",
         "auth_secret=unset",
-        "tushare_token=fixture-vendor-key",
+        "tushare_token=unset",
         "agent_registry=unset",
         "agent_provider=unset",
         "mcp_private_key=unset",
@@ -107,13 +139,13 @@ def test_production_runtime_rejects_non_root_or_non_0600_environment(
             "THESISTRACE_S3_ENDPOINT_URL=https://user:pass@bucket.example",
             "PRODUCTION_ORIGIN_INVALID",
         ),
-        ("THESISTRACE_TUSHARE_TOKEN=placeholder", "CONFIG_CREDENTIAL_INVALID"),
+        ("THESISTRACE_DATA_VOLUME=not/a/volume", "PRODUCTION_DATA_VOLUME_REQUIRED"),
         (
-            "THESISTRACE_DATA_NODE_TOKEN=short-test-token",
+            "THESISTRACE_RESEARCH_NODE_B_TOKEN=short-test-token",
             "PRODUCTION_NODE_IDENTITIES_INVALID",
         ),
         (
-            "THESISTRACE_DATA_NODE_TOKEN=distinct-fixture-research-node-a-0001",
+            "THESISTRACE_RESEARCH_NODE_B_TOKEN=distinct-fixture-research-node-a-0001",
             "PRODUCTION_NODE_IDENTITIES_INVALID",
         ),
         (
@@ -189,23 +221,22 @@ def test_node_registration_is_private_repeatable_and_rejects_implicit_rotation(
     values = dict(line.split("=", 1) for line in VALID_ENVIRONMENT.splitlines())
     for key in (
         "THESISTRACE_RESEARCH_NODE_A_TOKEN",
-        "THESISTRACE_DATA_NODE_TOKEN",
+        "THESISTRACE_RESEARCH_NODE_B_TOKEN",
         "THESISTRACE_S3_SECRET_ACCESS_KEY",
     ):
         assert values[key] not in result.stdout
     with sqlite3.connect(":memory:") as db:
         migration = next((ROOT / "apps/web/migrations").glob("*compute_lease*.sql")).read_text()
         db.execute(migration.split(";", 1)[0])
-        db.execute((ROOT / "apps/web/migrations/0015_compute_node_roles.sql").read_text())
         db.execute(result.stdout)
         db.execute(result.stdout)
         expected = hashlib.sha256(values["THESISTRACE_RESEARCH_NODE_A_TOKEN"].encode()).hexdigest()
         assert db.execute(
             "SELECT token_sha256 FROM compute_nodes WHERE node_id='research-a'"
         ).fetchone() == (expected,)
-        assert db.execute("SELECT count(*) FROM compute_nodes").fetchone() == (3,)
+        assert db.execute("SELECT count(*) FROM compute_nodes").fetchone() == (2,)
         config.write_text(
-            VALID_ENVIRONMENT.replace(values["THESISTRACE_DATA_NODE_TOKEN"], "x" * 48)
+            VALID_ENVIRONMENT.replace(values["THESISTRACE_RESEARCH_NODE_B_TOKEN"], "x" * 48)
         )
         changed = _run(tmp_path, config, "node-identities", stat_result="0:600")
         assert changed.returncode == 0, changed.stderr

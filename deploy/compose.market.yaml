@@ -1,0 +1,15 @@
+services:
+  market:
+    image: ${THESISTRACE_COMPUTE_IMAGE:?required}
+    pull_policy: never
+    entrypoint: ["thesistrace-market"]
+    init: true
+    environment:
+      THESISTRACE_DATA_MOUNT: /var/lib/thesistrace/data
+      THESISTRACE_TUSHARE_TOKEN:
+    volumes: [dataset-cache:/var/lib/thesistrace/data]
+
+volumes:
+  dataset-cache:
+    external: true
+    name: ${THESISTRACE_DATA_VOLUME:?set the retained Docker volume name}

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import asdict, dataclass
-from datetime import date
+from datetime import date, timedelta
 from typing import Protocol
 
 from thesistrace.publication.serialization import canonical_json_bytes
@@ -49,6 +49,20 @@ class FinancialDisclosureSource(Protocol):
         end_date: str,
         allowed_ts_codes: set[str] | frozenset[str],
     ) -> FinancialDisclosureDiscovery: ...
+
+
+def financial_discovery_window(
+    *, complete_through_session: str, target_session: str, earliest_unresolved_date: str | None,
+) -> tuple[str, str]:
+    """Recheck seven calendar days and reopen any older unresolved disclosure gap."""
+    complete = date.fromisoformat(complete_through_session)
+    target = date.fromisoformat(target_session)
+    if target < complete:
+        raise ValueError("FINANCIAL_DISCOVERY_TARGET_REGRESSION")
+    start = complete - timedelta(days=6)
+    if earliest_unresolved_date is not None:
+        start = min(start, date.fromisoformat(earliest_unresolved_date))
+    return start.isoformat(), target.isoformat()
 
 
 def disclosure_periods(start_date: str, end_date: str) -> tuple[str, ...]:

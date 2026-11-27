@@ -134,8 +134,7 @@ test("a chosen factor report prepares a Pi conversation and independently recomp
   const short=structuredClone(args);short.run.period.decision_to=market.manifest.research_sessions[21];
   const clipped=await completed(await api("/api/experiments",{...short,request_id:"shorter"}));
   assert.equal(await nav(clipped),"999732.70");
-  await env.DB.prepare("INSERT INTO data_versions(data_ref,catalog_ref,manifest_key,published_at) VALUES(?,?,?,?)")
-    .bind(market.revised,prep.catalog_ref,"data/versions/"+market.revised+".json","2099-01-01").run();
+  await market.publishVersion(market.revised,"2099-01-01");
   const repriced=await completed(await tool("run_experiment",{...args,request_id:"repriced",run:{...run,data_ref:market.revised}}));
   assert.equal(await nav(repriced),"998742.70");
   assert.equal(repriced.signals.selection,prep.signal_ref);

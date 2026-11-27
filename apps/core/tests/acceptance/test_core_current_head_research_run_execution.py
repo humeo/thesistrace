@@ -25,7 +25,6 @@ from canonical_store import align_canonical_market_data, open_complete_refresh_b
 from core_runtime import TEST_RESEARCHER, drop_product_schemas, internal_api_origin
 from core_runtime import create_initialized_test_app as create_app
 from fastapi.testclient import TestClient
-from test_financial_collection import _daily_financial_replay
 
 from thesistrace._postgres import PostgresDatabase
 from thesistrace.benchmark import BenchmarkLevel
@@ -4162,18 +4161,10 @@ def test_daily_track_uses_overlap_corrections_only_for_future_sessions(
         before_detail = client.get(f"/api/daily-tracks/{track_id}").json()
         assert _position_ids(before_state["terminal_strategy_state"]) == {"equity:000001.SZ"}
 
-        corrected = _two_instrument_canonical(seed_sessions, corrected=True)
-        replay_root = tmp_path / "operator-replays"
-        replay_root.mkdir()
-        correction_outcome = _refresh_via_private_operator(
-            settings,
-            replay_root=replay_root,
-            idempotency_key="forward-only-correction",
-            canonical=corrected,
-            request_start=seed_sessions[0],
+        _publish_composite_head(
+            settings, sessions=seed_sessions, corrected=True, expected_manifest=seed_head,
+            operation_id="forward-only-correction", benchmark_snapshot_sha256=benchmark.sha256,
         )
-        assert correction_outcome["status"] == "succeeded"
-        assert correction_outcome["outcome"] == "published"
         correction_head = DatasetLifecycle(
             runtime.database,
             settings.data_mount,
@@ -4227,16 +4218,15 @@ def test_daily_track_uses_overlap_corrections_only_for_future_sessions(
             *seed_sessions,
             *_weekday_sessions_after(date.fromisoformat(seed_sessions[-1]), count=2),
         )
-        corrected_impact = _two_instrument_canonical(impact_sessions, corrected=True)
-        impact_outcome = _refresh_via_private_operator(
-            settings,
-            replay_root=replay_root,
-            idempotency_key="forward-only-impact-sessions",
-            canonical=corrected_impact,
-            request_start=seed_sessions[0],
+        extended = PreparedBenchmarkSnapshots(settings.benchmark_mount).prepare(
+            [BenchmarkLevel(day, str(3001 + i)) for i, day in enumerate(impact_sessions)],
+            published_at=datetime(2026, 8, 7, 8, tzinfo=UTC),
         )
-        assert impact_outcome["status"] == "succeeded"
-        assert impact_outcome["outcome"] == "published"
+        _publish_composite_head(
+            settings, sessions=impact_sessions, corrected=True, operation_id="forward-only-impact",
+            expected_manifest=correction_head.generation_manifest_sha256,
+            benchmark_snapshot_sha256=extended.sha256,
+        )
         _refresh_daily_track(client, track_id, "forward-only-impact-refresh")
         cold_processor = DailyTrackService(
             runtime.database, publication=runtime.publication,
@@ -5518,186 +5508,6 @@ def _weekday_sessions_between(start: date, end: date) -> tuple[str, ...]:
     return tuple(sessions)
 
 
-def _write_refresh_replay(
-    path: Path,
-    canonical: dict[str, object],
-    *,
-    request_start: str,
-) -> None:
-    calendar = canonical["research_calendar"]
-    instruments = canonical["instruments"]
-    prices = canonical["prices"]
-    limits = canonical["price_limits"]
-    industries = canonical["industry_membership"]
-    assert isinstance(calendar, list)
-    assert isinstance(instruments, list)
-    assert isinstance(prices, list)
-    assert isinstance(limits, list)
-    assert isinstance(industries, list)
-    open_dates = {str(session).replace("-", "") for session in calendar}
-    calendar_dates: list[str] = []
-    cursor = date.fromisoformat(request_start)
-    request_end = date.fromisoformat(str(calendar[-1]))
-    while cursor <= request_end:
-        calendar_dates.append(cursor.strftime("%Y%m%d"))
-        cursor += timedelta(days=1)
-    daily = [
-        {
-            "ts_code": _ts_code(canonical, str(price["instrument_id"])),
-            "trade_date": str(price["session"]).replace("-", ""),
-            "open": price["open_raw"],
-            "high": price["high_raw"],
-            "low": price["low_raw"],
-            "close": price["close_raw"],
-            "pre_close": price["pre_close_raw"],
-            "change": price["change_raw"],
-            "pct_chg": price["pct_change_raw"],
-            "vol": str(Decimal(str(price["volume_shares"])) / Decimal(100)),
-            "amount": str(Decimal(str(price["turnover_cny"])) / Decimal(1000)),
-        }
-        for price in prices
-        if isinstance(price, dict)
-    ]
-    snapshot = {
-        "daily_basic": [],
-        "benchmark_index_daily": [
-            {
-                "ts_code": "399300.SZ",
-                "trade_date": session.replace("-", ""),
-                "open": str(Decimal("3000") + Decimal(index)),
-            }
-            for index, session in enumerate(calendar, start=1)
-        ],
-        "calendar_sse": [
-            {
-                "exchange": "SSE",
-                "cal_date": calendar_date,
-                "is_open": "1" if calendar_date in open_dates else "0",
-            }
-            for calendar_date in calendar_dates
-        ],
-        "calendar_szse": [
-            {
-                "exchange": "SZSE",
-                "cal_date": calendar_date,
-                "is_open": "1" if calendar_date in open_dates else "0",
-            }
-            for calendar_date in calendar_dates
-        ],
-        "stock_basic": [
-            {
-                "ts_code": instrument["ts_code"],
-                "exchange": "SZSE",
-                "market": "主板",
-                "list_date": str(instrument["listed_from"]).replace("-", ""),
-                "delist_date": str(instrument["listed_to"]).replace("-", ""),
-            }
-            for instrument in instruments
-            if isinstance(instrument, dict)
-        ],
-        "daily": daily,
-        "adjustments": [
-            {
-                "ts_code": _ts_code(canonical, str(price["instrument_id"])),
-                "trade_date": str(price["session"]).replace("-", ""),
-                "adj_factor": price["adjustment_factor"],
-            }
-            for price in prices
-            if isinstance(price, dict)
-        ],
-        "suspensions": [],
-        "price_limits": [
-            {
-                "ts_code": _ts_code(canonical, str(limit["instrument_id"])),
-                "trade_date": str(limit["session"]).replace("-", ""),
-                "up_limit": limit["upper"],
-                "down_limit": limit["lower"],
-            }
-            for limit in limits
-            if isinstance(limit, dict)
-        ],
-        "industry_classification": [
-            {"index_code": "801010", "industry_name": "Agriculture",
-             "level": "L1", "src": "SW2021"},
-        ],
-        "industry_membership": [
-            {
-                "ts_code": _ts_code(canonical, str(industry["instrument_id"])),
-                "in_date": str(industry["active_from"]).replace("-", ""),
-                "out_date": str(industry["active_to"]).replace("-", ""),
-                "l1_code": "801010",
-                "l2_code": "801011",
-                "l3_code": "850111",
-                "is_new": "Y",
-            }
-            for industry in industries
-            if isinstance(industry, dict)
-        ],
-    }
-    financial_replay = _daily_financial_replay(has_gap=False)
-    replay = {
-        "format": "thesistrace-tushare-refresh-replay",
-        "version": 3,
-        "request_start": request_start,
-        "request_end": str(calendar[-1]),
-        "snapshot": snapshot,
-        "financial": financial_replay["financial"],
-        "financial_refresh": {
-            **financial_replay["financial_refresh"],
-            # Both refreshes begin with financial coverage through Aug 5.
-            "request_start": "2026-07-30",
-            "request_end": str(calendar[-1]),
-        },
-    }
-    path.write_text(
-        json.dumps(replay, sort_keys=True, separators=(",", ":")),
-        encoding="utf-8",
-    )
-
-
-def _refresh_via_private_operator(
-    settings: CoreSettings,
-    *,
-    replay_root: Path,
-    idempotency_key: str,
-    canonical: dict[str, object],
-    request_start: str,
-) -> dict[str, object]:
-    calendar = canonical["research_calendar"]
-    assert isinstance(calendar, list) and calendar
-    replay = replay_root / f"{idempotency_key}.json"
-    _write_refresh_replay(replay, canonical, request_start=request_start)
-    submitted = _run_data_operator(
-        settings,
-        [
-            "refresh",
-            "--idempotency-key",
-            idempotency_key,
-            "--as-of",
-            f"{calendar[-1]}T09:00:00+00:00",
-        ],
-    )
-    assert submitted["status"] == "accepted"
-    processed = _run_data_operator(
-        settings,
-        ["worker", "--once", "--replay", os.fspath(replay)],
-    )
-    assert processed == {"status": "processed"}
-    return _run_data_operator(
-        settings,
-        ["inspect-refresh", "--idempotency-key", idempotency_key],
-    )
-
-
-def _ts_code(canonical: dict[str, object], instrument_id: str) -> str:
-    instruments = canonical["instruments"]
-    assert isinstance(instruments, list)
-    for instrument in instruments:
-        if isinstance(instrument, dict) and instrument["instrument_id"] == instrument_id:
-            return str(instrument["ts_code"])
-    raise AssertionError(f"unknown fixture instrument: {instrument_id}")
-
-
 def _publish_canonical_head(
     settings: CoreSettings,
     canonical: dict[str, object],
@@ -5736,6 +5546,7 @@ def _publish_composite_head(
     *,
     sessions: tuple[str, ...],
     all_market_fields: bool = False,
+    corrected: bool = False,
     daily_fields: bool = False,
     mismatched_ttm: bool = False,
     financial_through: str | None = None,
@@ -5748,7 +5559,7 @@ def _publish_composite_head(
     observation_through = financial_through or sessions[-1]
     finished_date = max(observation_through, "2026-08-05")
     store = MountedGenerationStore(settings.data_mount)
-    market_canonical = _two_instrument_canonical(sessions, corrected=False)
+    market_canonical = _two_instrument_canonical(sessions, corrected=corrected)
     if all_market_fields:
         market_canonical["field_catalog"] = [
             row for row in field_catalog(sessions[0]) if row["alpha_authorable"]
@@ -6925,29 +6736,6 @@ def _claim_and_expire_research_attempt(
         )
     assert expired.rowcount == 1
     return claimed_attempt_id
-
-
-def _run_data_operator(
-    settings: CoreSettings,
-    arguments: list[str],
-) -> dict[str, object]:
-    environment = {
-        **os.environ,
-        "THESISTRACE_DATABASE_URL": settings.database_url,
-        "THESISTRACE_DATA_MOUNT": os.fspath(settings.data_mount),
-        "THESISTRACE_BENCHMARK_MOUNT": os.fspath(settings.benchmark_mount),
-    }
-    completed = subprocess.run(
-        [sys.executable, "-m", "thesistrace.entrypoints.data_operator", *arguments],
-        check=True,
-        capture_output=True,
-        env=environment,
-        text=True,
-        timeout=30,
-    )
-    value = json.loads(completed.stdout)
-    assert isinstance(value, dict)
-    return value
 
 
 def _s3_client(settings: CoreSettings):

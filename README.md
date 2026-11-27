@@ -7,6 +7,10 @@ hold conversations, and R2 holds reports. The Python nodes on Contabo read marke
 data from their mounted volume and publish results through the Worker.
 [Deployment guide](deploy/README.md) · [Architecture decision](docs/adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
 
+For a server-side market update, select the deployment configuration and run
+`node tooling/dev/runtime.mjs production update-data YYYY-MM-DD` on Contabo. The command publishes an immutable
+version on the mounted dataset volume. [Volume setup and qualification commands](deploy/README.md#在-contabo-更新行情)
+
 ## Repository layout
 
 - [apps/web](apps/web/) contains the web console, the Gateway Worker and D1 migrations.

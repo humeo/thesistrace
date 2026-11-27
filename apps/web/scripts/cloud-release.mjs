@@ -104,8 +104,8 @@ try {
         required.some(name => typeof secrets[name] !== "string" || !secrets[name].trim())) {
       throw Error("Expected bindings: " + required.join(", "));
     }
-    if (!/^org_[A-Za-z0-9]+$/.test(secrets.WORKOS_OPERATOR_ORGANIZATION_ID) || secrets.WORKOS_COOKIE_PASSWORD.length < 32) {
-      throw Error("Check the selected WorkOS organization ID and cookie key length");
+    if (secrets.WORKOS_COOKIE_PASSWORD.length < 32) {
+      throw Error("The WorkOS cookie key must have at least 32 characters");
     }
     const run = spawnSync("pnpm",["exec","wrangler","deploy","--env=","--config",configPath,"--secrets-file",secretPath],{cwd:web,stdio:"inherit"});
     if (run.error) throw run.error;

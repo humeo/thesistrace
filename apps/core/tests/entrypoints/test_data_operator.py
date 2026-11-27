@@ -1,26 +1,18 @@
 from __future__ import annotations
 
-import gc
 import json
-import signal
-import weakref
 from datetime import UTC, date, datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from thesistrace.adapters.tushare_provider import TushareSourceError
 from thesistrace.data import (
     DataOperatorError,
-    DataRefreshError,
     DataSourceError,
     FinancialCollectionError,
-    validate_financial_refresh_request,
-    validate_industry_refresh_request,
-    validate_market_refresh_request,
 )
-from thesistrace.entrypoints import data_operator
+from thesistrace.entrypoints import data_operator, market
 
 
 @pytest.mark.parametrize("damage", (None, "missing", "corrupt"))
@@ -67,253 +59,6 @@ def test_explicit_generation_audit_is_offline_and_preserves_head(
     assert (tmp_path / "HEAD.json").read_bytes() == head_bytes
 
 
-def test_market_worker_hard_cuts_the_manual_worker_command(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    with pytest.raises(SystemExit) as help_exit:
-        data_operator.main(["worker", "--help"])
-
-    assert help_exit.value.code == 0
-    worker_help = capsys.readouterr().out
-    assert "--once" in worker_help
-    assert "--replay" in worker_help
-
-    with pytest.raises(SystemExit) as obsolete_exit:
-        data_operator.main(["work-refresh", "--help"])
-
-    assert obsolete_exit.value.code == 2
-    assert "invalid choice" in capsys.readouterr().err
-
-
-def test_one_shot_market_worker_is_replay_only(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    monkeypatch.setattr(
-        data_operator,
-        "PostgresDatabase",
-        lambda _url: (_ for _ in ()).throw(AssertionError("database opened")),
-    )
-
-    with pytest.raises(SystemExit) as failure:
-        data_operator.main(["worker", "--once"])
-
-    assert failure.value.code == 2
-    assert json.loads(capsys.readouterr().out) == {
-        "code": "WORKER_REPLAY_REQUIRED",
-        "status": "failed",
-    }
-
-
-@pytest.mark.parametrize(
-    "value",
-    (
-        None,
-        "short",
-        "test-worker-token",
-        "tushare-test-token",
-        "development-data-operator-token",
-        "placeholder-token",
-        "<production-tushare-token>",
-        "token with whitespace",
-        " valid-worker-token ",
-    ),
-)
-def test_live_worker_rejects_missing_or_placeholder_tushare_token_before_database(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    value: str | None,
-) -> None:
-    if value is None:
-        monkeypatch.delenv("THESISTRACE_TUSHARE_TOKEN", raising=False)
-    else:
-        monkeypatch.setenv("THESISTRACE_TUSHARE_TOKEN", value)
-    monkeypatch.setattr(
-        data_operator,
-        "PostgresDatabase",
-        lambda _url: (_ for _ in ()).throw(AssertionError("database opened")),
-    )
-
-    with pytest.raises(SystemExit) as failure:
-        data_operator.main(["worker"])
-
-    assert failure.value.code == 2
-    assert json.loads(capsys.readouterr().out) == {
-        "code": "WORKER_TUSHARE_TOKEN_INVALID",
-        "status": "failed",
-    }
-
-
-@pytest.mark.parametrize("operation_outcome", ["idle", "succeeded", "failed"])
-def test_long_running_worker_releases_attempt_memory_and_lease_on_sigterm(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    tmp_path: Path,
-    operation_outcome: str,
-) -> None:
-    lifecycle: list[str] = []
-    original_handler = signal.getsignal(signal.SIGTERM)
-    payloads: list[weakref.ReferenceType] = []
-
-    class AttemptPayload:
-        pass
-
-    from contextlib import contextmanager
-
-    from thesistrace.entrypoints import cloud_dataset_worker
-
-    @contextmanager
-    def clients():
-        lifecycle.append("connected")
-        try:
-            yield object(), object(), "bucket", tmp_path
-        finally:
-            lifecycle.append("closed")
-
-    def claim(*_args):
-        if operation_outcome != "idle":
-            payload = AttemptPayload()
-            payload.cycle = payload
-            payloads.append(weakref.ref(payload))
-        handler = signal.getsignal(signal.SIGTERM)
-        assert callable(handler)
-        handler(signal.SIGTERM, None)
-        lifecycle.append("stop-requested")
-        if operation_outcome == "failed":
-            raise ValueError("Invalid data")
-        return operation_outcome == "succeeded"
-
-    monkeypatch.setattr(cloud_dataset_worker, "node_clients", clients)
-    monkeypatch.setattr(cloud_dataset_worker, "run_dataset_claim", claim)
-    monkeypatch.setattr(data_operator, "ReplayTushareProvider", lambda _path: object())
-
-    was_enabled = gc.isenabled()
-    gc.disable()
-    try:
-        data_operator.main(["worker", "--replay", str(tmp_path / "replay.json")])
-        assert all(reference() is None for reference in payloads)
-    finally:
-        if was_enabled:
-            gc.enable()
-        gc.collect()
-
-    assert json.loads(capsys.readouterr().out) == {"status": "stopped"}
-    assert lifecycle == ["connected", "stop-requested", "closed"]
-    assert signal.getsignal(signal.SIGTERM) is original_handler
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        "2026-08-11",
-        "not-a-time",
-        "2026-08-11T18:00:00",
-        "2026-08-11T18:00:00." + "1" * 110 + "+08:00",
-    ],
-)
-def test_market_refresh_rejects_non_timezone_aware_as_of_before_opening_storage(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    value: str,
-) -> None:
-    monkeypatch.setattr(
-        data_operator,
-        "PostgresDatabase",
-        lambda _url: (_ for _ in ()).throw(AssertionError("database opened")),
-    )
-    monkeypatch.setenv("THESISTRACE_DATABASE_URL", "postgresql://unused")
-    monkeypatch.setenv("THESISTRACE_DATA_MOUNT", "/unused")
-    monkeypatch.setenv("THESISTRACE_BENCHMARK_MOUNT", "/unused-benchmark")
-
-    with pytest.raises(SystemExit) as failure:
-        data_operator.main(
-            [
-                "refresh",
-                "--idempotency-key",
-                "market-20260811T180000+0800",
-                "--as-of",
-                value,
-            ]
-        )
-
-    assert failure.value.code == 2
-    assert json.loads(capsys.readouterr().err) == {
-        "code": "INVALID_AS_OF",
-        "status": "failed",
-    }
-
-
-@pytest.mark.parametrize(
-    "key",
-    ("k" * 513, "刷" * 513, "market-\0-key", f"market-{chr(0xD800)}-key"),
-)
-def test_market_refresh_rejects_a_key_over_the_shared_character_limit(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    key: str,
-) -> None:
-    monkeypatch.setattr(
-        data_operator,
-        "PostgresDatabase",
-        lambda _url: (_ for _ in ()).throw(AssertionError("database opened")),
-    )
-    monkeypatch.setenv("THESISTRACE_DATABASE_URL", "postgresql://unused")
-    monkeypatch.setenv("THESISTRACE_DATA_MOUNT", "/unused")
-    monkeypatch.setenv("THESISTRACE_BENCHMARK_MOUNT", "/unused-benchmark")
-
-    with pytest.raises(SystemExit) as failure:
-        data_operator.main(
-            [
-                "refresh",
-                "--idempotency-key",
-                key,
-                "--as-of",
-                "2026-08-11T18:00:00+08:00",
-            ]
-        )
-
-    assert failure.value.code == 2
-    assert json.loads(capsys.readouterr().err) == {
-        "code": "INVALID_IDEMPOTENCY_KEY",
-        "status": "failed",
-    }
-
-
-def test_financial_refresh_request_preserves_the_exact_key_and_canonical_session() -> None:
-    key, target = validate_financial_refresh_request(
-        idempotency_key="financial-20260814-custom",
-        observation_through_session="2026-08-14",
-    )
-
-    assert key == "financial-20260814-custom"
-    assert target == "2026-08-14"
-
-
-def test_industry_refresh_request_preserves_the_exact_key_and_canonical_session() -> None:
-    key, target = validate_industry_refresh_request(
-        idempotency_key="industry-20260814-custom",
-        observation_through_session="2026-08-14",
-    )
-
-    assert key == "industry-20260814-custom"
-    assert target == "2026-08-14"
-
-
-def test_market_key_uses_the_explicit_python_boundary_whitespace_contract() -> None:
-    as_of = "2026-08-11T18:00:00+08:00"
-
-    key, _target = validate_market_refresh_request(
-        idempotency_key="\ufeffmarket-key",
-        as_of=as_of,
-    )
-    assert key == "\ufeffmarket-key"
-    with pytest.raises(DataRefreshError, match="INVALID_IDEMPOTENCY_KEY"):
-        validate_market_refresh_request(
-            idempotency_key="\x85market-key",
-            as_of=as_of,
-        )
-
-
 def test_bootstrap_cli_exposes_an_explicit_start_date(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -343,10 +88,6 @@ def test_bootstrap_cli_exposes_an_explicit_start_date(
                 "--observation-through-session",
             ),
         ),
-        (
-            "reproject-financial",
-            ("--idempotency-key", "--expected-generation-manifest-sha256"),
-        ),
     ],
 )
 def test_private_financial_operator_exposes_explicit_contract_inputs(
@@ -362,110 +103,6 @@ def test_private_financial_operator_exposes_explicit_contract_inputs(
     assert all(item in output for item in expected)
     if command in {"collect-financial", "bootstrap-financial"}:
         assert "--date-shard" not in output
-
-
-def test_unified_operator_submits_and_returns_without_opening_sources(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    tmp_path: Path,
-) -> None:
-    received: dict[str, object] = {}
-
-    class FakeDatabase:
-        def __init__(self, _url: str) -> None:
-            pass
-
-        def open(self) -> None:
-            pass
-
-        def close(self) -> None:
-            pass
-
-    class FakeService:
-        def __init__(
-            self,
-            database: object,
-            mount_root: Path,
-            *,
-            benchmark_mount_root: Path,
-        ) -> None:
-            received.update(
-                database=database,
-                mount_root=mount_root,
-                benchmark_mount_root=benchmark_mount_root,
-            )
-
-        def submit_dataset(self, **arguments: object) -> object:
-            received.update(arguments)
-            return SimpleNamespace(
-                idempotency_key="daily-live",
-                kind="dataset",
-                as_of="2026-08-14T10:00:00+00:00",
-                observation_through_session=None,
-                status="accepted",
-                outcome=None,
-                data_through_session=None,
-                last_refresh_at=None,
-                failure_code=None,
-                last_failure_code=None,
-                attempt_count=0,
-                financial_complete_through_session=None,
-                matched_trigger_count=None,
-                checked_no_structured_change_count=None,
-                accepted_instrument_count=None,
-                failed_instrument_count=None,
-                pending_instrument_count=None,
-                discovery_gap_count=None,
-            )
-
-    monkeypatch.setenv("THESISTRACE_DATABASE_URL", "postgresql://unused")
-    monkeypatch.setenv("THESISTRACE_DATA_MOUNT", str(tmp_path))
-    monkeypatch.setenv(
-        "THESISTRACE_BENCHMARK_MOUNT",
-        str(tmp_path.parent / f"{tmp_path.name}-benchmark-data"),
-    )
-    monkeypatch.setattr(data_operator, "PostgresDatabase", FakeDatabase)
-    monkeypatch.setattr(data_operator, "verify_core_schema", lambda _database: None)
-    monkeypatch.setattr(
-        data_operator,
-        "_create_live_tushare_provider",
-        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("source opened")),
-    )
-    monkeypatch.setattr(data_operator, "DataRefreshService", FakeService)
-
-    data_operator.main(
-        [
-            "refresh",
-            "--idempotency-key",
-            "daily-live",
-            "--as-of",
-            "2026-08-14T18:00:00+08:00",
-        ]
-    )
-
-    assert received["mount_root"] == tmp_path
-    assert received["idempotency_key"] == "daily-live"
-    assert received["as_of"] == datetime(2026, 8, 14, 10, tzinfo=UTC)
-    assert json.loads(capsys.readouterr().out) == {
-        "accepted_instrument_count": None,
-        "as_of": "2026-08-14T10:00:00+00:00",
-        "attempt_count": 0,
-        "checked_no_structured_change_count": None,
-        "data_through_session": None,
-        "discovery_gap_count": None,
-        "failed_instrument_count": None,
-        "failure_code": None,
-        "financial_complete_through_session": None,
-        "idempotency_key": "daily-live",
-        "kind": "dataset",
-        "last_failure_code": None,
-        "last_refresh_at": None,
-        "matched_trigger_count": None,
-        "observation_through_session": None,
-        "outcome": None,
-        "pending_instrument_count": None,
-        "status": "accepted",
-    }
 
 
 def test_financial_probe_does_not_require_database_or_data_mount(
@@ -488,8 +125,8 @@ def test_financial_probe_does_not_require_database_or_data_mount(
     monkeypatch.delenv("THESISTRACE_DATA_MOUNT", raising=False)
     monkeypatch.setenv("THESISTRACE_TUSHARE_TOKEN", "test-token")
     monkeypatch.setattr(data_operator, "PostgresDatabase", reject_database)
-    monkeypatch.setattr(data_operator, "HttpTushareTransport", lambda **_kwargs: FakeTransport())
-    monkeypatch.setattr(data_operator, "TushareAdapter", lambda **_kwargs: object())
+    monkeypatch.setattr(market, "HttpTushareTransport", lambda **_kwargs: FakeTransport())
+    monkeypatch.setattr(market, "TushareAdapter", lambda **_kwargs: object())
     monkeypatch.setattr(data_operator, "TushareFinancialSource", lambda provider: provider)
     monkeypatch.setattr(
         data_operator,
@@ -637,7 +274,10 @@ def test_financial_operator_failure_identifies_only_the_failed_shard(
     }
 
 
-@pytest.mark.parametrize("command", ["refresh-financial", "refresh-industry"])
+@pytest.mark.parametrize("command", [
+    "refresh", "inspect-refresh", "worker", "work-refresh", "refresh-financial", "refresh-industry",
+    "inspect-financial-refresh", "inspect-industry-refresh", "reproject-financial",
+])
 def test_retired_family_cli_cannot_publish_independently(command, capsys):
     with pytest.raises(SystemExit) as failure:
         data_operator.main([command, "--help"])

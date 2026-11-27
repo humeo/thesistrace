@@ -65,8 +65,8 @@ test('production init creates independent private credentials and requires expli
   assert.equal(values.THESISTRACE_ENVIRONMENT, 'production');
   assert.equal(values.THESISTRACE_COMPUTE_IMAGE,"");
   assert.equal(values.THESISTRACE_INTERNAL_API_ORIGIN,"https://thesistrace.com");
-  const tokens=["THESISTRACE_RESEARCH_NODE_A_TOKEN","THESISTRACE_RESEARCH_NODE_B_TOKEN","THESISTRACE_DATA_NODE_TOKEN"].map(name=>values[name]);
-  assert.equal(new Set(tokens).size,3);
+  const tokens=["THESISTRACE_RESEARCH_NODE_A_TOKEN","THESISTRACE_RESEARCH_NODE_B_TOKEN"].map(name=>values[name]);
+  assert.equal(new Set(tokens).size,2);
   for(const token of tokens){assert.match(token,/^[a-f0-9]{64}$/);assert.ok(!result.stdout.includes(token));}
   assert.equal(run(env, 'init', '--production').status, 2);
   assert.equal(readFileSync(file, 'utf8').includes(tokens[0]), true);

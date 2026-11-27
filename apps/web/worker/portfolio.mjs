@@ -2,7 +2,7 @@ import {visibleOwner,requireVerifiedReport} from "./recovery-visibility.mjs";
 import {ResearchError} from "./errors.mjs";
 import {validateStrategyPrograms} from "./strategy-program.mjs";
 export {validateStrategyPrograms} from "./strategy-program.mjs";
-import {readLanguageCatalog,requireFamilyCoverage,selectResearchData,SnapshotCoverageError} from "./data-versions.mjs";
+import {readLanguageCatalog,requireFamilyCoverage,researchRelease,selectResearchData,SnapshotCoverageError} from "./data-versions.mjs";
 import {signalRequirements} from "./factor-expression.mjs";
 import {resolveFrozenRule} from "./experiments.mjs";
 import {matchesSchema} from "./contract.mjs";
@@ -116,9 +116,9 @@ export async function trackingBasisGap(env,track,manifest){
 
 const signalPath=(policy,name)=>path+"/policy/"+(policy.kind==="top_k_equal_weight"?"score":"signals/"+name);
 
-export async function resolvePortfolio(env,owner,plan,resolve,useScope){
+export async function resolvePortfolio(env,owner,plan,resolve,useScope,release){
   const {policy,execution}=plan.task.strategy;
-  const catalog=await readLanguageCatalog(env,plan.catalog_ref);
+  const catalog=await readLanguageCatalog(env,release);
   const rule=(kind,ref,field)=>{
     const item=catalog.entries.find(x=>x.kind===kind && x.detail?.definition_ref===ref);
     if(!item)invalid("Unknown "+kind+" reference",field);
@@ -198,9 +198,10 @@ export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
   if(run.initial_state.kind==="cash" && Number(run.initial_state.amount)>1_000_000_000)invalid("Initial cash exceeds the supported limit","/run/initial_state/amount");
   const source=run.initial_state.kind==="snapshot"?await sourceAccount(env,owner,run.initial_state.account_ref,useScope):null;
   if(source && source.next_session!==run.period.decision_from)invalid("Start on the next exchange session after the source close","/run/initial_state/account_ref");
-  const {resolved,resolved_rules}=await resolvePortfolio(env,owner,plan,resolve,useScope);
+  const release=await researchRelease(env,run.data_ref,plan.catalog_ref);
+  const {resolved,resolved_rules}=await resolvePortfolio(env,owner,plan,resolve,useScope,release);
   const handover=source && await checkHandover(env,source,run.period);
-  const {row:version,value:assessment}=await selectResearchData(env,run.data_ref,plan.catalog_ref,run.period,manifest=>{
+  const {row:version,value:assessment}=await selectResearchData(env,release,run,manifest=>{
     const calendar=manifest.research_sessions;
     const period=run.period,first=calendar.indexOf(period.decision_from),last=calendar.indexOf(period.decision_to);
     const cutoff=period.observe_through.slice(0,10),end=calendar.indexOf(cutoff);

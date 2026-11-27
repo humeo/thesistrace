@@ -24,7 +24,7 @@
   ],
   "migrations": [{ "tag": "v1-personal-workspace", "new_sqlite_classes": ["PersonalWorkspace"] },{ "tag":"v2-restore","new_sqlite_classes":["RestoreCoordinator"] }],
   "secrets": {
-    "required": ["WORKOS_COOKIE_PASSWORD", "WORKOS_API_KEY", "WORKOS_CONNECT_CLIENT_SECRET", "WORKOS_OPERATOR_ORGANIZATION_ID", "THESISTRACE_AGENT_OPENAI_API_KEY", "RESEND_API_KEY", "RESEND_FROM_EMAIL"]
+    "required": ["WORKOS_COOKIE_PASSWORD", "WORKOS_API_KEY", "WORKOS_CONNECT_CLIENT_SECRET", "THESISTRACE_AGENT_OPENAI_API_KEY", "RESEND_API_KEY", "RESEND_FROM_EMAIL"]
   },
   "vars": {
     "THESISTRACE_PUBLIC_ORIGIN": "https://thesistrace.com",
@@ -66,7 +66,7 @@
         "WORKOS_SESSION_ISSUER": "https://api.workos.com"
       },
       "secrets": {
-        "required": ["WORKOS_COOKIE_PASSWORD", "WORKOS_API_KEY", "WORKOS_CONNECT_CLIENT_SECRET", "WORKOS_OPERATOR_ORGANIZATION_ID", "THESISTRACE_AGENT_OPENAI_API_KEY", "RESEND_API_KEY", "RESEND_FROM_EMAIL"]
+        "required": ["WORKOS_COOKIE_PASSWORD", "WORKOS_API_KEY", "WORKOS_CONNECT_CLIENT_SECRET", "THESISTRACE_AGENT_OPENAI_API_KEY", "RESEND_API_KEY", "RESEND_FROM_EMAIL"]
       }
     }
   }

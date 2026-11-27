@@ -50,16 +50,6 @@ services:
       <<: *storage
       THESISTRACE_COMPUTE_TOKEN: ${THESISTRACE_RESEARCH_NODE_B_TOKEN:?required}
     volumes: [dataset-cache:/var/lib/thesistrace/data:ro]
-  dataset:
-    <<: *compute
-    command: ["thesistrace-data-operator", "worker"]
-    cpus: 2
-    mem_limit: 4g
-    environment:
-      <<: *node
-      THESISTRACE_COMPUTE_TOKEN: ${THESISTRACE_DATA_NODE_TOKEN:?required}
-      THESISTRACE_TUSHARE_TOKEN: ${THESISTRACE_TUSHARE_TOKEN:?required}
-    volumes: [dataset-cache:/var/lib/thesistrace/data]
   dataset-documents:
     <<: *compute
     command: ["python", "-m", "thesistrace.entrypoints.dataset_documents", "--host", "0.0.0.0"]
@@ -71,3 +61,5 @@ services:
 
 volumes:
   dataset-cache:
+    external: true
+    name: ${THESISTRACE_DATA_VOLUME:?set the retained Docker volume name}

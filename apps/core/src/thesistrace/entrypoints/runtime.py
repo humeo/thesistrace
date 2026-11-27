@@ -20,10 +20,8 @@ from thesistrace.benchmark import (
 from thesistrace.daily_track import DailyTrackService, SessionCoordinateRepository
 from thesistrace.daily_track.planning import DEFAULT_TRACKING_EXECUTION_MEMORY_BYTES
 from thesistrace.data import (
-    DataRefreshService,
     DatasetAdmissionService,
     DatasetLifecycle,
-    DatasetOperationalStatusService,
     DatasetOverviewService,
     MountedGenerationStore,
 )
@@ -184,8 +182,6 @@ class CoreRuntime:
     pagination: ResearchAgentPagination
     database: PostgresDatabase
     data_overview: DatasetOverviewService | None
-    data_operational_status: DatasetOperationalStatusService | None
-    data_refreshes: DataRefreshService
     researchers: ResearcherService
     research_authoring: ResearchAuthoringService
     research_folders: ResearchFolderService
@@ -265,7 +261,6 @@ def _open_runtime(
         dataset_lifecycle = DatasetLifecycle(database, settings.data_mount)
         dataset_lifecycle.current_pointer()
         data_overview: DatasetOverviewService | None = None
-        data_operational_status: DatasetOperationalStatusService | None = None
         if include_data_overview:
             data_overview = DatasetOverviewService(
                 database,
@@ -273,10 +268,6 @@ def _open_runtime(
                 settings.benchmark_mount,
             )
             data_overview.validate_startup()
-            data_operational_status = DatasetOperationalStatusService(
-                database,
-                data_overview,
-            )
         generation_store = MountedGenerationStore(settings.data_mount)
         daily_tracks = DailyTrackService(
             database,
@@ -358,12 +349,6 @@ def _open_runtime(
             results=results,
             database=database,
             data_overview=data_overview,
-            data_operational_status=data_operational_status,
-            data_refreshes=DataRefreshService(
-                database,
-                settings.data_mount,
-                benchmark_mount_root=settings.benchmark_mount,
-            ),
             researchers=ResearcherService(database),
             research_authoring=ResearchAuthoringService(),
             research_folders=ResearchFolderService(database, pages),

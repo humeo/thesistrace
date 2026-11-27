@@ -11,7 +11,6 @@ import {
   type OperatorPage,
   type OperatorResearcher,
 } from "./operatorDirectoryClient";
-import { OperatorConsoleNavigation } from "./OperatorConsoleNavigation";
 import {
   OperatorSessionRevocationDialog,
   type SessionRevocationTarget,
@@ -217,8 +216,6 @@ export function OperatorResearchersView({
       tabIndex={-1}
     >
       <PageHeader variant="console" title={t("researchers.directory.title")} className="mb-0" />
-
-      <OperatorConsoleNavigation current="researchers" />
 
       <OperatorLoadState
         hasData={researchers !== null}

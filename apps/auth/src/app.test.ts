@@ -37,7 +37,6 @@ function dependencies(
       expiresAt: "2026-08-29T06:01:00.000Z",
       proof: opaqueProofToken,
     })),
-    consumeOperatorProof: vi.fn(async () => undefined),
     issueMcpAccessToken: vi.fn(async () => ({
       access_token: "opaque-signed-token",
       expires_in: 360,
@@ -196,6 +195,23 @@ describe("Auth HTTP boundary", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: "ok" });
     expect(appDependencies.authHandler).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a data update proof on both retired authorization paths", async () => {
+    const deps = dependencies();
+    const app = createAuthApp(deps);
+    const request = {
+      method: "POST",
+      headers: { origin: "http://auth.test", "content-type": "application/json" },
+      body: JSON.stringify({
+        operation: "data.refresh.dataset.submit",
+        as_of: "2026-08-11T18:00:00+08:00",
+        idempotency_key: "retired-update",
+      }),
+    };
+    expect((await app.request("/api/auth/operator/proofs", request)).status).toBe(400);
+    expect((await app.request("/internal/operator/proofs/consume", request)).status).toBe(404);
+    expect(deps.confirmOperatorProof).not.toHaveBeenCalled();
   });
 
   it("confirms one target-bound Session proof and never forwards its otp", async () => {
@@ -399,32 +415,6 @@ describe("Auth HTTP boundary", () => {
     expect(appDependencies.confirmOperatorProof).not.toHaveBeenCalled();
   });
 
-  it("uses the Python boundary-whitespace set for Unicode Market keys", async () => {
-    const appDependencies = dependencies();
-    const app = createAuthApp(appDependencies);
-    const request = async (idempotencyKey: string) => app.request(
-      "http://auth.test/api/auth/operator/proofs",
-      {
-        body: JSON.stringify({
-          as_of: "2026-08-11T18:00:00+08:00",
-          idempotency_key: idempotencyKey,
-          operation: "data.refresh.dataset.submit",
-        }),
-        headers: {
-          "content-type": "application/json",
-          cookie: "operator=fake",
-          origin: "http://auth.test",
-        },
-        method: "POST",
-      },
-    );
-
-    expect((await request("\uFEFFmarket-key")).status).toBe(200);
-    vi.mocked(appDependencies.confirmOperatorProof).mockClear();
-    expect((await request("\u0085market-key")).status).toBe(400);
-    expect(appDependencies.confirmOperatorProof).not.toHaveBeenCalled();
-  });
-
   it.each(["reset-password", "request-password-reset", "change-password", "sign-in/email", "list-sessions", "update-session", "sign-in/social", "unknown"])(
     "rejects the unapproved Better Auth path: %s",
     async (path) => {
@@ -598,419 +588,6 @@ describe("Auth HTTP boundary", () => {
     );
   });
 
-  it("confirms and privately consumes one exact Market submission proof", async () => {
-    const appDependencies = dependencies();
-    const app = createAuthApp(appDependencies);
-    const request = {
-      as_of: "2026-08-11T18:00:00+08:00",
-      idempotency_key: "market-20260811T180000+0800",
-      operation: "data.refresh.dataset.submit",
-    } as const;
-    const confirmation = await app.request(
-      "http://auth.test/api/auth/operator/proofs",
-      {
-        body: JSON.stringify({
-          ...request,
-        }),
-        headers: {
-          "content-type": "application/json",
-          cookie: "operator=fake",
-          origin: "http://auth.test",
-        },
-        method: "POST",
-      },
-    );
-
-    expect(confirmation.status).toBe(200);
-    expect(appDependencies.confirmOperatorProof).toHaveBeenCalledWith(
-      {
-        researcherId: "00000000-0000-4000-8000-000000000001",
-        sessionId: "00000000-0000-4000-8000-000000000010",
-      },
-      {
-        asOf: request.as_of,
-        idempotencyKey: request.idempotency_key,
-        operation: request.operation,
-      },
-    );
-
-    const consumed = await app.request(
-      "http://auth.test/internal/operator/proofs/consume",
-      {
-        body: JSON.stringify({ ...request, proof: opaqueProofToken }),
-        headers: {
-          "content-type": "application/json",
-          cookie: "operator=fake",
-        },
-        method: "POST",
-      },
-    );
-
-    expect(consumed.status).toBe(204);
-    expect(appDependencies.consumeOperatorProof).toHaveBeenCalledWith(
-      {
-        researcherId: "00000000-0000-4000-8000-000000000001",
-        sessionId: "00000000-0000-4000-8000-000000000010",
-      },
-      {
-        asOf: request.as_of,
-        idempotencyKey: request.idempotency_key,
-        operation: request.operation,
-        proof: opaqueProofToken,
-      },
-    );
-  });
-
-  it("confirms and privately consumes one exact Financial submission proof", async () => {
-    const appDependencies = dependencies();
-    const app = createAuthApp(appDependencies);
-    const request = {
-      idempotency_key: "financial-20260814-custom",
-      observation_through_session: "2026-08-14",
-      operation: "data.refresh.financial.submit",
-    } as const;
-    const confirmation = await app.request(
-      "http://auth.test/api/auth/operator/proofs",
-      {
-        body: JSON.stringify({
-          ...request,
-        }),
-        headers: {
-          "content-type": "application/json",
-          cookie: "operator=fake",
-          origin: "http://auth.test",
-        },
-        method: "POST",
-      },
-    );
-
-    expect(confirmation.status).toBe(200);
-    expect(appDependencies.confirmOperatorProof).toHaveBeenCalledWith(
-      {
-        researcherId: "00000000-0000-4000-8000-000000000001",
-        sessionId: "00000000-0000-4000-8000-000000000010",
-      },
-      {
-        idempotencyKey: request.idempotency_key,
-        observationThroughSession: request.observation_through_session,
-        operation: request.operation,
-      },
-    );
-
-    const consumed = await app.request(
-      "http://auth.test/internal/operator/proofs/consume",
-      {
-        body: JSON.stringify({ ...request, proof: opaqueProofToken }),
-        headers: {
-          "content-type": "application/json",
-          cookie: "operator=fake",
-        },
-        method: "POST",
-      },
-    );
-
-    expect(consumed.status).toBe(204);
-    expect(appDependencies.consumeOperatorProof).toHaveBeenCalledWith(
-      {
-        researcherId: "00000000-0000-4000-8000-000000000001",
-        sessionId: "00000000-0000-4000-8000-000000000010",
-      },
-      {
-        idempotencyKey: request.idempotency_key,
-        observationThroughSession: request.observation_through_session,
-        operation: request.operation,
-        proof: opaqueProofToken,
-      },
-    );
-  });
-
-  it("confirms and privately consumes one exact Industry submission proof", async () => {
-    const appDependencies = dependencies();
-    const app = createAuthApp(appDependencies);
-    const request = {
-      idempotency_key: "industry-20260814-custom",
-      observation_through_session: "2026-08-14",
-      operation: "data.refresh.industry.submit",
-    } as const;
-    const confirmation = await app.request(
-      "http://auth.test/api/auth/operator/proofs",
-      {
-        body: JSON.stringify({
-          ...request,
-        }),
-        headers: {
-          "content-type": "application/json",
-          cookie: "operator=fake",
-          origin: "http://auth.test",
-        },
-        method: "POST",
-      },
-    );
-
-    expect(confirmation.status).toBe(200);
-    expect(appDependencies.confirmOperatorProof).toHaveBeenCalledWith(
-      {
-        researcherId: "00000000-0000-4000-8000-000000000001",
-        sessionId: "00000000-0000-4000-8000-000000000010",
-      },
-      {
-        idempotencyKey: request.idempotency_key,
-        observationThroughSession: request.observation_through_session,
-        operation: request.operation,
-      },
-    );
-
-    const consumed = await app.request(
-      "http://auth.test/internal/operator/proofs/consume",
-      {
-        body: JSON.stringify({ ...request, proof: opaqueProofToken }),
-        headers: {
-          "content-type": "application/json",
-          cookie: "operator=fake",
-        },
-        method: "POST",
-      },
-    );
-
-    expect(consumed.status).toBe(204);
-    expect(appDependencies.consumeOperatorProof).toHaveBeenCalledWith(
-      {
-        researcherId: "00000000-0000-4000-8000-000000000001",
-        sessionId: "00000000-0000-4000-8000-000000000010",
-      },
-      {
-        idempotencyKey: request.idempotency_key,
-        observationThroughSession: request.observation_through_session,
-        operation: request.operation,
-        proof: opaqueProofToken,
-      },
-    );
-  });
-
-  it.each([
-    {
-      expected: {
-        kind: "market",
-        operation: "data.refresh.cancel",
-        sourceIdempotencyKey: "market-cancel-source",
-        target: "2026-08-11T10:00:00+00:00",
-      },
-      request: {
-        kind: "market",
-        operation: "data.refresh.cancel",
-        source_idempotency_key: "market-cancel-source",
-        target: "2026-08-11T10:00:00+00:00",
-      },
-    },
-    {
-      expected: {
-        kind: "industry",
-        newIdempotencyKey: "industry-retry-new",
-        operation: "data.refresh.retry",
-        sourceIdempotencyKey: "industry-failed-source",
-        target: "2026-08-14",
-      },
-      request: {
-        kind: "industry",
-        new_idempotency_key: "industry-retry-new",
-        operation: "data.refresh.retry",
-        source_idempotency_key: "industry-failed-source",
-        target: "2026-08-14",
-      },
-    },
-  ] as const)("confirms and privately consumes exact $request.operation proof", async ({
-    expected,
-    request,
-  }) => {
-    const appDependencies = dependencies();
-    const app = createAuthApp(appDependencies);
-    const confirmation = await app.request(
-      "http://auth.test/api/auth/operator/proofs",
-      {
-        body: JSON.stringify(request),
-        headers: {
-          "content-type": "application/json",
-          cookie: "operator=fake",
-          origin: "http://auth.test",
-        },
-        method: "POST",
-      },
-    );
-
-    expect(confirmation.status).toBe(200);
-    expect(appDependencies.confirmOperatorProof).toHaveBeenCalledWith(
-      {
-        researcherId: "00000000-0000-4000-8000-000000000001",
-        sessionId: "00000000-0000-4000-8000-000000000010",
-      },
-      expected,
-    );
-
-    const consumed = await app.request(
-      "http://auth.test/internal/operator/proofs/consume",
-      {
-        body: JSON.stringify({ ...request, proof: opaqueProofToken }),
-        headers: {
-          "content-type": "application/json",
-          cookie: "operator=fake",
-        },
-        method: "POST",
-      },
-    );
-
-    expect(consumed.status).toBe(204);
-    expect(appDependencies.consumeOperatorProof).toHaveBeenCalledWith(
-      {
-        researcherId: "00000000-0000-4000-8000-000000000001",
-        sessionId: "00000000-0000-4000-8000-000000000010",
-      },
-      { ...expected, proof: opaqueProofToken },
-    );
-  });
-
-  it("rejects malformed action target at both proof HTTP boundaries", async () => {
-    const appDependencies = dependencies();
-    const app = createAuthApp(appDependencies);
-    const request = {
-      kind: "market",
-      operation: "data.refresh.cancel",
-      source_idempotency_key: "market-cancel-source",
-      target: "2026-08-11",
-    } as const;
-    const headers = {
-      "content-type": "application/json",
-      cookie: "operator=fake",
-      origin: "http://auth.test",
-    };
-
-    const confirmation = await app.request(
-      "http://auth.test/api/auth/operator/proofs",
-      {
-        body: JSON.stringify(request),
-        headers,
-        method: "POST",
-      },
-    );
-    const consumption = await app.request(
-      "http://auth.test/internal/operator/proofs/consume",
-      {
-        body: JSON.stringify({ ...request, proof: opaqueProofToken }),
-        headers,
-        method: "POST",
-      },
-    );
-
-    expect(confirmation.status).toBe(400);
-    expect(consumption.status).toBe(400);
-    expect(appDependencies.confirmOperatorProof).not.toHaveBeenCalled();
-    expect(appDependencies.consumeOperatorProof).not.toHaveBeenCalled();
-  });
-
-  it("rejects year zero at both Financial proof HTTP boundaries", async () => {
-    const appDependencies = dependencies();
-    const app = createAuthApp(appDependencies);
-    const request = {
-      idempotency_key: "financial-year-zero",
-      observation_through_session: "0000-01-01",
-      operation: "data.refresh.financial.submit",
-    } as const;
-    const headers = {
-      "content-type": "application/json",
-      cookie: "operator=fake",
-      origin: "http://auth.test",
-    };
-
-    const confirmation = await app.request(
-      "http://auth.test/api/auth/operator/proofs",
-      {
-        body: JSON.stringify({
-          ...request,
-        }),
-        headers,
-        method: "POST",
-      },
-    );
-    const consumption = await app.request(
-      "http://auth.test/internal/operator/proofs/consume",
-      {
-        body: JSON.stringify({ ...request, proof: opaqueProofToken }),
-        headers,
-        method: "POST",
-      },
-    );
-
-    expect(confirmation.status).toBe(400);
-    expect(consumption.status).toBe(400);
-    expect(appDependencies.confirmOperatorProof).not.toHaveBeenCalled();
-    expect(appDependencies.consumeOperatorProof).not.toHaveBeenCalled();
-  });
-
-  it("counts Unicode Market keys by characters at both Auth proof boundaries", async () => {
-    const appDependencies = dependencies();
-    const app = createAuthApp(appDependencies);
-    const request = {
-      as_of: "2026-08-11T18:00:00+08:00",
-      idempotency_key: "market-刷新",
-      operation: "data.refresh.dataset.submit",
-    } as const;
-    const headers = {
-      "content-type": "application/json",
-      cookie: "operator=fake",
-      origin: "http://auth.test",
-    };
-
-    const confirmation = await app.request(
-      "http://auth.test/api/auth/operator/proofs",
-      {
-        body: JSON.stringify({
-          ...request,
-        }),
-        headers,
-        method: "POST",
-      },
-    );
-    const consumption = await app.request(
-      "http://auth.test/internal/operator/proofs/consume",
-      {
-        body: JSON.stringify({ ...request, proof: opaqueProofToken }),
-        headers,
-        method: "POST",
-      },
-    );
-
-    expect(confirmation.status).toBe(200);
-    expect(consumption.status).toBe(204);
-    expect(appDependencies.confirmOperatorProof).toHaveBeenCalled();
-    expect(appDependencies.consumeOperatorProof).toHaveBeenCalled();
-  });
-
-  it.each([
-    "market-\0-key",
-    `market-${String.fromCharCode(0xD800)}-key`,
-  ])("rejects PostgreSQL-incompatible key %j before proof work", async (key) => {
-    const appDependencies = dependencies();
-    const app = createAuthApp(appDependencies);
-    const response = await app.request(
-      "http://auth.test/api/auth/operator/proofs",
-      {
-        body: JSON.stringify({
-          as_of: "2026-08-11T18:00:00+08:00",
-          idempotency_key: key,
-          operation: "data.refresh.dataset.submit",
-        }),
-        headers: {
-          "content-type": "application/json",
-          cookie: "operator=fake",
-          origin: "http://auth.test",
-        },
-        method: "POST",
-      },
-    );
-
-    expect(response.status).toBe(400);
-    expect(appDependencies.confirmOperatorProof).not.toHaveBeenCalled();
-  });
-
   it("returns an empty 404 for every ordinary-Researcher Operator boundary", async () => {
     const appDependencies = dependencies({
       hasOperatorCapability: vi.fn(async () => false),
@@ -1022,17 +599,12 @@ describe("Auth HTTP boundary", () => {
 
     for (const path of [
       "/internal/operator/page-access",
-      "/internal/operator/proofs/consume",
       "/api/auth/operator/capability",
       "/api/auth/operator/researchers",
       "/api/auth/operator/invitations",
     ]) {
       const response = await app.request(`http://auth.test${path}`, {
-        body: path.endsWith("/consume") ? JSON.stringify({}) : undefined,
-        headers: path.endsWith("/consume")
-          ? { "content-type": "application/json", cookie: "ordinary=fake" }
-          : { cookie: "ordinary=fake" },
-        method: path.endsWith("/consume") ? "POST" : "GET",
+        headers: { cookie: "ordinary=fake" },
       });
       expect(response.status).toBe(404);
       expect(await response.text()).toBe("");

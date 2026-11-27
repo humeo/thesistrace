@@ -39,7 +39,7 @@ mode.
 ## Runtime topology
 
 The active Compose topology contains Caddy Web, Auth, Agent, API, three fixed-role
-Research/Tracking Worker pools, the Data Operator Worker, PostgreSQL, RustFS,
+Research/Tracking Worker pools, PostgreSQL, RustFS,
 and three one-shot schema initializers. The
 ordinary Research, Batch Research, and Tracking roles start from the same
 Production Image and executable. Persistent Development, disposable Test, and
@@ -68,7 +68,7 @@ flowchart LR
     R["Ordinary Research Worker pool"] --> M
     Q["Batch Research Worker pool"] --> M
     T["Tracking Worker pool"] --> M
-    O["Data Operator CLI and Worker"] --> D["Data module"]
+    O["Data preparation CLI"] --> D["Data module"]
     M --> P["PostgreSQL Core schemas"]
     A --> U["PostgreSQL auth schema"]
     O --> B["Benchmark module"]
@@ -427,68 +427,9 @@ no fallback identity or compatibility role.
 
 ## Data
 
-The Researcher product interface is read-only. The singleton Operator Console
-adds session-authorized, exact-action-confirmed Refresh submission and safe
-receipt inspection under ADR-0241; these Data Refresh actions require no
-per-action email code:
+The research Data Overview exposes Dataset and Benchmark readiness, coverage and publication identity. Dataset preparation is private. The PostgreSQL integration fixtures use the private `thesistrace-data-operator` bootstrap command to prepare their mounted Dataset Head.
 
-```text
-GET /api/data -> Dataset coverage and readiness plus Benchmark Snapshot readiness,
-                 coverage, SHA-256, and publication time
-POST /api/operator/data/refreshes/market    -> durable accepted Market operation
-GET  /api/operator/data/refreshes/market    -> exact safe Market receipt
-POST /api/operator/data/refreshes/financial -> durable accepted Financial operation
-GET  /api/operator/data/refreshes/financial -> exact safe Financial receipt
-POST /api/operator/data/refreshes/industry  -> durable accepted Industry operation
-GET  /api/operator/data/refreshes/industry  -> exact safe Industry receipt
-```
-
-Bootstrap and work execution remain private `thesistrace-data-operator` actions.
-Garbage collection does too. The private CLI and Operator Console submit
-to and inspect the same durable records; neither HTTP request executes a source
-call or publication.
-
-The Web `operator/useDataRefresh.ts` module owns proof, submission, uncertain
-acceptance reconciliation, independent response fencing and visibility polling
-for all three Refresh kinds. Forms retain target authoring, receipt presentation
-and focus. Retrying preserves the exact request while obtaining fresh proof;
-stopping receipt inspection invalidates outstanding responses.
-
-Bootstrap creates the first Core Market Data Generation and Dataset Head.
-Market, Financial, and Industry publish independent immutable Family manifests
-which are composed into one Generation behind the one mutable Dataset Head.
-Market, Financial, and Industry submissions enter one global FIFO. One single-slot Data
-Operator Worker holds the live source capability, renews each claim, dispatches
-the established per-kind pipeline, and reconciles a Head publication whose
-terminal receipt was interrupted before commit.
-Market Refresh collects a bounded overlap plus new completed sessions without
-calling Industry endpoints. Financial and Industry Refresh each build and
-validate their own candidate, recompose it with the latest unaffected Families,
-and atomically move Head only if its target Family is still current. Any
-failure leaves the previous Head readable.
-
-`data/financial_composition.py` owns same-task candidate proof, current-byte
-verification and Financial plus optional Indicator composition against the exact
-Financial predecessor. Before-CAS recovery repeats that verification under the
-mounted Data mutation lock while preserving the persisted manifest identity.
-Refresh modules retain collection, GC protection, Head CAS and receipt recovery.
-
-Industry submission freezes an explicit observation-through Research Session
-and exact idempotency key, then returns `accepted` before source work. Its safe
-receipt distinguishes `published`, `no_change`, terminal `business_rejected`,
-and terminal `infrastructure_failed`; detailed source lineage and storage
-coordinates remain private Worker recovery state.
-
-Dataset Bootstrap and Market Refresh use one Benchmark-first publication
-barrier. The Data Operator obtains Tushare `index_daily` Open Levels for
-`399300.SZ`, initially from 2010-01-04 and later only after the published
-Snapshot terminal Research Session. It validates every required session,
-atomically replaces the complete Snapshot, and only then attempts the Market
-Head compare-and-swap. The Snapshot may lead a failed or concurrent Head move;
-a newly published Market Head may never lead it. Market no-change may still
-append Benchmark Levels. Published historical Levels are fixed and there is no
-alternate index, carry, runtime remote read, compatibility reader, or other
-fallback.
+The personal workspace publishes on Contabo with `thesistrace-market update --through YYYY-MM-DD`. A successful command atomically records the validated market, benchmark, financial and industry inputs in the mounted release catalog. Gateway and research workers read these immutable versions. See the [deployment guide](../../deploy/README.md#在-contabo-更新行情).
 
 An active execution pins one Data Generation. Garbage collection retains the
 current Head, live candidates, and active pins; completed Results and Tracking
@@ -732,7 +673,6 @@ The browser route boundary is:
 /connections/mcp
 /connections/mcp/authorize
 /operator/researchers
-/operator/data
 ```
 
 Root serves the public landing page. `/login` is the public Auth route; there is no separate `/signup`, password-recovery

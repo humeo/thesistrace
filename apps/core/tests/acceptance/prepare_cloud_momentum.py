@@ -1,6 +1,7 @@
 """Write the existing 30-stock acceptance market as a private immutable generation."""
 
 import json
+import shutil
 import sys
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -15,8 +16,8 @@ from thesistrace.benchmark.snapshot import (
     BenchmarkLevel,
     encode_benchmark_snapshot,
 )
-from thesistrace.data.cloud_publication import stage_dataset
 from thesistrace.data.generation_store import MountedGenerationStore
+from thesistrace.entrypoints.market_metadata import mounted_metadata
 
 if __name__ == "__main__":
     output = Path(sys.argv[1])
@@ -41,15 +42,6 @@ if __name__ == "__main__":
         source_lineage={"scenario": "20-day momentum"},
     )
 
-    def put(key, content, _sha256):
-        path = output / "upload" / key
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
-        if key.startswith(("data/versions/", "data/benchmarks/")):
-            local = mount / key.removeprefix("data/")
-            local.parent.mkdir(parents=True, exist_ok=True)
-            local.write_bytes(content)
-
     benchmark = None
     if "benchmark" in sys.argv[3:]:
         sessions = store.open_admission(generation.manifest_sha256).research_calendar
@@ -58,9 +50,7 @@ if __name__ == "__main__":
         benchmark = encode_benchmark_snapshot(
             levels, published_at=datetime(2025, 10, 1, tzinfo=UTC)
         )
-    receipt = stage_dataset(
-        store, generation.manifest_sha256, benchmark, sys.argv[2], put, lambda: None
-    )
+    receipt = mounted_metadata(store, generation.manifest_sha256, benchmark)
     (output / "release-receipt.json").write_text(json.dumps(receipt))
     if "missing-close" in sys.argv[3:]:
         from test_account_handover import _suspend_first_stock
@@ -84,14 +74,7 @@ if __name__ == "__main__":
             market, prepared_at=datetime(2025, 10, 2, tzinfo=UTC),
             source_name="acceptance", source_lineage={"scenario": "revised market"},
         )
-        revised_release = stage_dataset(
-            store,
-            revised.manifest_sha256,
-            benchmark,
-            "revision",
-            put,
-            lambda: None,
-        )
+        revised_release = mounted_metadata(store, revised.manifest_sha256, benchmark)
         (output / "revision.json").write_text(json.dumps(revised_release))
     if "basis-gap" in sys.argv[3:]:
         from test_account_handover import _suspend_first_stock
@@ -108,10 +91,9 @@ if __name__ == "__main__":
             source_name="acceptance",
             source_lineage={"scenario": "missing adjustment basis"},
         )
-        release = stage_dataset(
-            store, missing.manifest_sha256, benchmark, "basis-gap", put, lambda: None
-        )
+        release = mounted_metadata(store, missing.manifest_sha256, benchmark)
         (output / "basis-gap.json").write_text(json.dumps(release))
+    shutil.copytree(mount, output / "upload" / "data")
     version = receipt["data_ref"]
     admission = json.loads(
         (output / "upload" / "data" / "versions" / f"{version}.json").read_bytes()

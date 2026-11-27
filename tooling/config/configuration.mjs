@@ -3,12 +3,13 @@ import { lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { parseEnv } from 'node:util';
 import { fail } from './errors.mjs';
-import { computeDefaults, nodeTokenNames, validateProduction } from './production.mjs';
+import { computeDefaults, nodeTokenNames, validateMount, validateProduction } from './production.mjs';
 
 export const root = resolve(import.meta.dirname, '../..');
 
-function computeFile() {
-  const file = process.env.THESISTRACE_ENV_FILE;
+function computeFile(mode) {
+  const filename = mode === 'qualification' ? 'qualification-compute.env' : 'compute.env';
+  const file = process.env.THESISTRACE_ENV_FILE ?? '/etc/thesistrace/' + filename;
   if (!file || !isAbsolute(file)) fail('PRODUCTION_ENV_FILE_PATH_INVALID');
   return file;
 }
@@ -51,8 +52,8 @@ export function liveTushareEnvironment() {
   return { ...cleanEnvironment(), THESISTRACE_TUSHARE_TOKEN: validateTushareToken(value) };
 }
 
-export function computeEnvironment(mode) {
-  const source = readPrivateFile(computeFile(), true);
+function deploymentValues(mode) {
+  const source = readPrivateFile(computeFile(mode), true);
   const seen = new Set();
   for (const line of source.split('\n')) {
     if (!line.trim() || line.trimStart().startsWith('#')) continue;
@@ -64,10 +65,26 @@ export function computeEnvironment(mode) {
     seen.add(name);
     if (value !== value.trim() || /^["']/.test(value) || /[\r$#\x00]/.test(value)) fail('CONFIG_LITERAL_REQUIRED', name);
   }
-  const values = { ...computeDefaults, ...parseEnv(source) };
-  validateTushareToken(values.THESISTRACE_TUSHARE_TOKEN);
+  return { ...computeDefaults, ...parseEnv(source) };
+}
+
+export function computeEnvironment(mode) {
+  const values = deploymentValues(mode);
+  delete values.THESISTRACE_TUSHARE_TOKEN;
   validateProduction(values, mode);
   return { ...cleanEnvironment(), ...values };
+}
+
+export function marketEnvironment(mode, collect) {
+  const values = deploymentValues(mode);
+  validateMount(values, mode);
+  const environment = {
+    ...cleanEnvironment(),
+    THESISTRACE_COMPUTE_IMAGE: values.THESISTRACE_COMPUTE_IMAGE,
+    THESISTRACE_DATA_VOLUME: values.THESISTRACE_DATA_VOLUME,
+  };
+  if (collect) environment.THESISTRACE_TUSHARE_TOKEN = validateTushareToken(values.THESISTRACE_TUSHARE_TOKEN);
+  return environment;
 }
 
 function writePrivateFile(file, values) {
@@ -92,5 +109,5 @@ export function initializeCompute(mode) {
     values.THESISTRACE_INTERNAL_API_ORIGIN = 'https://qualification.thesistrace.com';
     values.THESISTRACE_S3_BUCKET = 'thesistrace-qualification-research';
   }
-  writePrivateFile(computeFile(), values);
+  writePrivateFile(computeFile(mode), values);
 }

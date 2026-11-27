@@ -28,115 +28,14 @@ import {
   OperatorCodeInvalidError,
   OperatorProofInvalidError,
   OperatorProofNotFoundError,
-  isIsoResearchSession,
-  isMarketRefreshIdempotencyKey,
-  isRefreshActionTarget,
   type OperatorProofConfirmationRequest,
-  type OperatorProofRequest,
 } from "./operator-proof.js";
 import { OperatorSessionTargetProtectedError } from "./operator-session-revocation.js";
-const operatorProofSchema = z.union([
-  z
-    .object({
-      operation: z.literal("researcher.sessions.revoke"),
-      otp: z.string().regex(/^\d{6}$/),
-      researcher_id: z.uuid(),
-    })
-    .strict(),
-  z
-    .object({
-      as_of: z.string().min(1).max(128).refine((value) => value === value.trim()),
-      idempotency_key: z.string().refine(isMarketRefreshIdempotencyKey),
-      operation: z.literal("data.refresh.dataset.submit"),
-    })
-    .strict(),
-  z
-    .object({
-      idempotency_key: z.string().refine(isMarketRefreshIdempotencyKey),
-      observation_through_session: z.string().refine(isIsoResearchSession),
-      operation: z.literal("data.refresh.financial.submit"),
-    })
-    .strict(),
-  z
-    .object({
-      idempotency_key: z.string().refine(isMarketRefreshIdempotencyKey),
-      observation_through_session: z.string().refine(isIsoResearchSession),
-      operation: z.literal("data.refresh.industry.submit"),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.enum(["market", "financial", "industry", "dataset"]),
-      operation: z.literal("data.refresh.cancel"),
-      source_idempotency_key: z.string().refine(isMarketRefreshIdempotencyKey),
-      target: z.string().min(1).max(128),
-    })
-    .strict()
-    .refine((value) => isRefreshActionTarget(value.kind, value.target)),
-  z
-    .object({
-      kind: z.enum(["market", "financial", "industry", "dataset"]),
-      new_idempotency_key: z.string().refine(isMarketRefreshIdempotencyKey),
-      operation: z.literal("data.refresh.retry"),
-      source_idempotency_key: z.string().refine(isMarketRefreshIdempotencyKey),
-      target: z.string().min(1).max(128),
-    })
-    .strict()
-    .refine((value) => (
-      value.new_idempotency_key !== value.source_idempotency_key
-      && isRefreshActionTarget(value.kind, value.target)
-    )),
-]);
-const internalOperatorProofConsumptionSchema = z.union([
-  z
-    .object({
-      as_of: z.string().min(1).max(128).refine((value) => value === value.trim()),
-      idempotency_key: z.string().refine(isMarketRefreshIdempotencyKey),
-      operation: z.literal("data.refresh.dataset.submit"),
-      proof: z.string().length(80),
-    })
-    .strict(),
-  z
-    .object({
-      idempotency_key: z.string().refine(isMarketRefreshIdempotencyKey),
-      observation_through_session: z.string().refine(isIsoResearchSession),
-      operation: z.literal("data.refresh.financial.submit"),
-      proof: z.string().length(80),
-    })
-    .strict(),
-  z
-    .object({
-      idempotency_key: z.string().refine(isMarketRefreshIdempotencyKey),
-      observation_through_session: z.string().refine(isIsoResearchSession),
-      operation: z.literal("data.refresh.industry.submit"),
-      proof: z.string().length(80),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.enum(["market", "financial", "industry", "dataset"]),
-      operation: z.literal("data.refresh.cancel"),
-      proof: z.string().length(80),
-      source_idempotency_key: z.string().refine(isMarketRefreshIdempotencyKey),
-      target: z.string().min(1).max(128),
-    })
-    .strict()
-    .refine((value) => isRefreshActionTarget(value.kind, value.target)),
-  z
-    .object({
-      kind: z.enum(["market", "financial", "industry", "dataset"]),
-      new_idempotency_key: z.string().refine(isMarketRefreshIdempotencyKey),
-      operation: z.literal("data.refresh.retry"),
-      proof: z.string().length(80),
-      source_idempotency_key: z.string().refine(isMarketRefreshIdempotencyKey),
-      target: z.string().min(1).max(128),
-    })
-    .strict()
-    .refine((value) => (
-      value.new_idempotency_key !== value.source_idempotency_key
-      && isRefreshActionTarget(value.kind, value.target)
-    )),
-]);
+const operatorProofSchema = z.object({
+  operation: z.literal("researcher.sessions.revoke"),
+  otp: z.string().regex(/^\d{6}$/),
+  researcher_id: z.uuid(),
+}).strict();
 const operatorSessionRevocationSchema = z
   .object({
     proof: z.string().length(80),
@@ -196,10 +95,6 @@ export type AuthAppDependencies = Readonly<{
     principal: OperatorPrincipal,
     input: OperatorProofConfirmationRequest,
   ) => Promise<Readonly<{ expiresAt: string; proof: string }>>;
-  consumeOperatorProof: (
-    principal: OperatorPrincipal,
-    input: OperatorProofRequest & Readonly<{ proof: string }>,
-  ) => Promise<void>;
   listOperatorResearchers: (
     principal: OperatorPrincipal,
     input: Readonly<{ cursor: string | null; search: string | null }>,
@@ -288,63 +183,6 @@ export function createAuthApp(dependencies: AuthAppDependencies, mcpRoutes?: Ret
     );
     if (principal instanceof Response) return principal;
     return context.body(null, 204);
-  });
-
-  app.post("/internal/operator/proofs/consume", async (context) => {
-    const principal = await requireOperator(
-      dependencies,
-      context.req.raw.headers,
-    );
-    if (principal instanceof Response) return principal;
-    const body = await exactJson(
-      context.req.raw,
-      internalOperatorProofConsumptionSchema,
-    );
-    if (body === null) {
-      return context.json({ code: "OPERATOR_REQUEST_INVALID" }, 400);
-    }
-    try {
-      await dependencies.consumeOperatorProof(
-        principal,
-        body.operation === "data.refresh.dataset.submit"
-          ? {
-              asOf: body.as_of,
-              idempotencyKey: body.idempotency_key,
-              operation: body.operation,
-              proof: body.proof,
-            }
-          : body.operation === "data.refresh.financial.submit"
-            || body.operation === "data.refresh.industry.submit"
-          ? {
-              idempotencyKey: body.idempotency_key,
-              observationThroughSession: body.observation_through_session,
-              operation: body.operation,
-              proof: body.proof,
-            }
-          : body.operation === "data.refresh.cancel"
-            ? {
-                kind: body.kind,
-                operation: body.operation,
-                proof: body.proof,
-                sourceIdempotencyKey: body.source_idempotency_key,
-                target: body.target,
-              }
-            : {
-                kind: body.kind,
-                newIdempotencyKey: body.new_idempotency_key,
-                operation: body.operation,
-                proof: body.proof,
-                sourceIdempotencyKey: body.source_idempotency_key,
-                target: body.target,
-              },
-      );
-      return context.body(null, 204);
-    } catch (error) {
-      if (error instanceof OperatorProofInvalidError) {
-        return context.json({ code: "OPERATOR_PROOF_INVALID" }, 400);
-      }
-      throw error;
-    }
   });
 
   app.get("/api/auth/operator/capability", async (context) => {
@@ -440,39 +278,7 @@ export function createAuthApp(dependencies: AuthAppDependencies, mcpRoutes?: Ret
     try {
       const result = await dependencies.confirmOperatorProof(
         principal,
-        body.operation === "researcher.sessions.revoke"
-          ? {
-              operation: body.operation,
-              otp: body.otp,
-              researcherId: body.researcher_id,
-            }
-          : body.operation === "data.refresh.dataset.submit"
-            ? {
-                asOf: body.as_of,
-                idempotencyKey: body.idempotency_key,
-                operation: body.operation,
-              }
-            : body.operation === "data.refresh.financial.submit"
-              || body.operation === "data.refresh.industry.submit"
-              ? {
-                  idempotencyKey: body.idempotency_key,
-                  observationThroughSession: body.observation_through_session,
-                  operation: body.operation,
-                }
-              : body.operation === "data.refresh.cancel"
-                ? {
-                    kind: body.kind,
-                    operation: body.operation,
-                    sourceIdempotencyKey: body.source_idempotency_key,
-                    target: body.target,
-                  }
-                : {
-                      kind: body.kind,
-                      newIdempotencyKey: body.new_idempotency_key,
-                      operation: body.operation,
-                      sourceIdempotencyKey: body.source_idempotency_key,
-                      target: body.target,
-                    },
+        { operation: body.operation, otp: body.otp, researcherId: body.researcher_id },
       );
       return context.json({
         expires_at: result.expiresAt,

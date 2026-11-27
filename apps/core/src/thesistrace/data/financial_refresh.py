@@ -13,9 +13,7 @@ from thesistrace._postgres import PostgresDatabase
 from thesistrace.data.financial_candidate import (
     FinancialCandidateError,
     FinancialCandidateStore,
-    FinancialDiscoveryPublication,
     FinancialFamilyCandidate,
-    PreparedDailyFinancial,
 )
 from thesistrace.data.financial_collection import (
     FinancialCollectionContract,
@@ -56,7 +54,7 @@ class FinancialRefreshService:
         self,
         database: PostgresDatabase,
         mount_root: Path | str,
-        source: FinancialRawSource | None,
+        source: FinancialRawSource,
         *,
         clock: Callable[[], datetime] | None = None,
         monotonic: Callable[[], float] | None = None,
@@ -69,242 +67,13 @@ class FinancialRefreshService:
             lifecycle_event or (lambda _event: None),
             component="data_operator",
         )
-        self._collection = (
-            None
-            if source is None
-            else FinancialCollectionService(
-                database,
-                mount_root,
-                source,
-                clock=self._clock,
-                monotonic=self._monotonic,
-            )
+        self._collection = FinancialCollectionService(
+            database, mount_root, source, clock=self._clock, monotonic=self._monotonic,
         )
         self._candidates = FinancialCandidateStore(mount_root)
         self._generations = MountedGenerationStore(mount_root)
         self._composition = FinancialComposition(self._generations, self._candidates)
         self._lifecycle = DatasetLifecycle(database, mount_root)
-
-    def reproject(
-        self,
-        *,
-        idempotency_key: str,
-        expected_generation_manifest_sha256: str,
-    ) -> FinancialRefreshOutcome:
-        try:
-            return self._reproject(
-                idempotency_key=idempotency_key,
-                expected_generation_manifest_sha256=expected_generation_manifest_sha256,
-            )
-        finally:
-            self._candidates.close()
-
-    def _reproject(
-        self,
-        *,
-        idempotency_key: str,
-        expected_generation_manifest_sha256: str,
-    ) -> FinancialRefreshOutcome:
-        try:
-            generation = self._generations.inspect_root(
-                expected_generation_manifest_sha256
-            )
-            prior_candidate = generation.financial_candidate_manifest_sha256
-            prior = self._candidates.reopen(prior_candidate)
-        except (FinancialCandidateError, GenerationStoreError) as error:
-            raise FinancialRefreshError("FINANCIAL_DATASET_NOT_READY") from error
-        fingerprint = _reprojection_fingerprint(
-            idempotency_key,
-            expected_generation_manifest_sha256,
-            prior_candidate,
-            prior.observation_through_session,
-        )
-        published = self._published_outcome(idempotency_key, fingerprint)
-        if published is not None:
-            return published
-        pointer = self._lifecycle.current_pointer()
-        if (
-            pointer is None
-            or pointer.generation_manifest_sha256
-            != expected_generation_manifest_sha256
-        ) and not self._current_head_inherits_publication(
-            expected_generation_manifest_sha256,
-            publication_coordinate=fingerprint,
-        ):
-            raise FinancialRefreshError("FINANCIAL_TARGET_CHANGED")
-        with self._database.session_advisory_lock(
-            f"financial-refresh:{idempotency_key}"
-        ):
-            outcome = self._initialize(
-                idempotency_key=idempotency_key,
-                fingerprint=fingerprint,
-                generation_manifest_sha256=expected_generation_manifest_sha256,
-                prior_candidate_manifest_sha256=prior_candidate,
-                observation_through_session=prior.observation_through_session,
-                allow_create=True,
-            )
-            if outcome is None:
-                prepared_at = self._validated_clock()
-                try:
-                    prepared = self._candidates.prepare_reprojection(
-                        prior_candidate_manifest_sha256=prior_candidate,
-                        generation_manifest_sha256=expected_generation_manifest_sha256,
-                        idempotency_key=idempotency_key,
-                        finished_at=prepared_at,
-                    )
-                    discovery = self._reprojection_discovery(prepared, prior_candidate)
-                    candidate = self._candidates.finalize_daily(prepared, discovery=discovery)
-                except FinancialCandidateError as error:
-                    self._fail(idempotency_key, str(error))
-                    raise
-                outcome = FinancialRefreshOutcome(
-                    idempotency_key=idempotency_key,
-                    candidate=candidate,
-                    expected_shard_count=0,
-                    completed_shard_count=0,
-                    resumed_shard_count=0,
-                )
-                self._complete(outcome)
-        with self._database.session_advisory_lock("financial-publication"):
-            self._reconcile_inherited_publication()
-            published = self._published_outcome(idempotency_key, fingerprint)
-            if published is not None:
-                return published
-            reconciled = self._reconcile_publication(idempotency_key, outcome)
-            if reconciled is not None:
-                return reconciled
-            current = self._lifecycle.current_pointer()
-            if (
-                current is None
-                or current.generation_manifest_sha256
-                != expected_generation_manifest_sha256
-            ):
-                raise FinancialRefreshError("FINANCIAL_TARGET_CHANGED")
-            current_generation = self._generations.inspect_root(
-                current.generation_manifest_sha256
-            )
-            if (
-                current_generation.financial_candidate_manifest_sha256
-                != prior_candidate
-            ):
-                raise FinancialRefreshError("FINANCIAL_TARGET_CHANGED")
-            publication_started = self._monotonic()
-            prepared_at = self._validated_clock()
-            operation_id = _publication_operation_id(idempotency_key, 0)
-            with mounted_data_mutation_lock(self._database):
-                composed = self._composition.compose(
-                    current.generation_manifest_sha256,
-                    outcome.candidate.manifest_sha256,
-                    financial_predecessor=prior_candidate,
-                    prepared_at=prepared_at,
-                    publication_coordinate=fingerprint,
-                )
-                self._record_publication_candidate(
-                    idempotency_key,
-                    outcome.candidate.manifest_sha256,
-                    composed.manifest_sha256,
-                    prepared_at,
-                )
-                self._lifecycle.protect_prevalidated_candidate(
-                    operation_id=operation_id,
-                    generation_manifest_sha256=composed.manifest_sha256,
-                    lease_seconds=900,
-                )
-                try:
-                    moved = self._lifecycle.compare_and_swap_head(
-                        expected_generation_manifest_sha256=(
-                            expected_generation_manifest_sha256
-                        ),
-                        candidate_generation_manifest_sha256=composed.manifest_sha256,
-                        operation_id=operation_id,
-                        prepared_at=prepared_at,
-                        financial_publication_key=idempotency_key,
-                    )
-                except DatasetHeadConflict as error:
-                    self._lifecycle.release_candidate(operation_id=operation_id)
-                    raise FinancialRefreshError("FINANCIAL_TARGET_CHANGED") from error
-                except Exception as error:
-                    head_state = self._physical_head_is(composed.manifest_sha256)
-                    if head_state is False:
-                        self._lifecycle.release_candidate(operation_id=operation_id)
-                        raise
-                    raise FinancialRefreshError(
-                        "FINANCIAL_PUBLICATION_COMPLETION_PENDING"
-                    ) from error
-            self._complete_publication(
-                idempotency_key,
-                generation_manifest_sha256=moved.generation_manifest_sha256,
-                completed_at=prepared_at,
-            )
-            return self._publication_completed(
-                replace(
-                    outcome,
-                    generation_manifest_sha256=moved.generation_manifest_sha256,
-                ),
-                operation_id=_financial_refresh_operation_id(idempotency_key),
-                started=publication_started,
-            )
-
-    def _reprojection_discovery(
-        self,
-        prepared: PreparedDailyFinancial,
-        prior_candidate_manifest_sha256: str,
-    ) -> FinancialDiscoveryPublication:
-        coverage = self._candidates.family_reference(prior_candidate_manifest_sha256)[
-            "dataset_coverage"
-        ]
-        inventory = prepared.received_reports
-        with self._database.transaction() as transaction:
-            requirements = transaction.execute(
-                """
-                SELECT instrument_id, endpoint, report_period, actual_date
-                FROM data.financial_report_targets
-                WHERE endpoint <> 'fina_indicator' AND actual_date <= %s
-                """,
-                (prepared.discovery.attempted_through_session,),
-            ).fetchall()
-        missing_since: dict[str, date] = {}
-        for requirement in requirements:
-            endpoint = str(requirement["endpoint"])
-            identity = (
-                str(requirement["instrument_id"]),
-                requirement["report_period"].isoformat(),
-            )
-            if identity in inventory[endpoint]:
-                continue
-            actual_date = requirement["actual_date"]
-            previous = missing_since.get(identity[0])
-            if previous is None or actual_date < previous:
-                missing_since[identity[0]] = actual_date
-        gap_count = int(coverage["discovery_gap_count"])
-        earliest = min(missing_since.values()).isoformat() if missing_since else None
-        if gap_count and coverage["earliest_unresolved_date"] is not None:
-            prior_earliest = str(coverage["earliest_unresolved_date"])
-            earliest = prior_earliest if earliest is None else min(earliest, prior_earliest)
-        pending_ids = sorted(missing_since)
-        return FinancialDiscoveryPublication(
-            baseline_session=str(coverage["discovery_baseline_session"]),
-            attempted_through_session=str(coverage["discovery_attempted_through_session"]),
-            complete_through_session=str(coverage["discovery_complete_through_session"]),
-            source_lineage_sha256=hashlib.sha256(
-                canonical_json_bytes(
-                    {
-                        "reprojected_from": coverage["source_lineage_sha256"],
-                        "pending": pending_ids,
-                    }
-                )
-            ).hexdigest(),
-            readiness_status=(
-                "ready_with_gaps"
-                if gap_count
-                else "ready_with_pending"
-                if pending_ids
-                else "ready"
-            ),
-            pending_instrument_count=len(pending_ids),
-            discovery_gap_count=gap_count,
-            earliest_unresolved_date=earliest,
-        )
 
     def publish(
         self,
@@ -705,8 +474,6 @@ class FinancialRefreshService:
         prior_candidate_manifest_sha256: str | None,
         observation_through_session: str,
     ) -> FinancialRefreshOutcome:
-        if self._collection is None:
-            raise FinancialRefreshError("LIVE_FINANCIAL_COLLECTION_REQUIRED")
         fingerprint = _fingerprint(
             idempotency_key,
             generation_manifest_sha256,
@@ -1231,36 +998,6 @@ def _financial_failure_level(code: str) -> str:
 def _publication_operation_id(idempotency_key: str, attempt: int) -> str:
     identity = hashlib.sha256(f"{idempotency_key}:{attempt}".encode()).hexdigest()[:32]
     return f"financial-refresh:{identity}"
-
-
-def _reprojection_fingerprint(
-    idempotency_key: str,
-    generation_manifest_sha256: str,
-    prior_candidate_manifest_sha256: str,
-    observation_through_session: str,
-) -> str:
-    if not idempotency_key or idempotency_key != idempotency_key.strip():
-        raise FinancialRefreshError("FINANCIAL_REFRESH_REQUEST_INVALID")
-    for value in (generation_manifest_sha256, prior_candidate_manifest_sha256):
-        if len(value) != 64 or any(
-            character not in "0123456789abcdef" for character in value
-        ):
-            raise FinancialRefreshError("FINANCIAL_REFRESH_REQUEST_INVALID")
-    try:
-        through = date.fromisoformat(observation_through_session).isoformat()
-    except ValueError as error:
-        raise FinancialRefreshError("FINANCIAL_REFRESH_REQUEST_INVALID") from error
-    return hashlib.sha256(
-        canonical_json_bytes(
-            {
-                "command": "data-operator/financial-reprojection/v1",
-                "idempotency_key": idempotency_key,
-                "expected_generation_manifest_sha256": generation_manifest_sha256,
-                "prior_candidate_manifest_sha256": prior_candidate_manifest_sha256,
-                "observation_through_session": through,
-            }
-        )
-    ).hexdigest()
 
 
 def _fingerprint(

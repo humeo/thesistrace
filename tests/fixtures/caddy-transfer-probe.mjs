@@ -48,7 +48,7 @@ export async function qualifyTransfers() {
   assert.ok(assets.some(path => path.endsWith(".js")), "Product HTML must reference its JavaScript entry");
   assert.ok(assets.some(path => path.endsWith(".css")), "Product HTML must reference its CSS");
   const staticResults = [];
-  for (const path of ["/data", "/operator/data", ...new Set(assets)]) {
+  for (const path of ["/data", "/operator/researchers", ...new Set(assets)]) {
     const headers = path.startsWith("/operator/") ? { cookie: "session=operator-allowed" } : {};
     const plain = await send(`${origin}${path}`, { ...headers, "accept-encoding": "identity" });
     const cache = path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";

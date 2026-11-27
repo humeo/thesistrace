@@ -47,7 +47,7 @@ const deps: AuthAppDependencies = {
   sendSignInCode: email => delivery.send(email, "sign-in"),
   consumeEmailCodeRateLimit: (email,headers) => limiter.consume(email,headers),
   consumeOperatorProofRateLimit: (key, headers) => limiter.consume(`proof:${key}`,headers), confirmOperatorProof: unavailable,
-  consumeOperatorProof: unavailable, hasOperatorCapability: unavailable, listOperatorResearchers: unavailable,
+  hasOperatorCapability: unavailable, listOperatorResearchers: unavailable,
   revokeOperatorResearcherSessions: unavailable, issueMcpAccessToken: unavailable,
   readiness: async()=>true, publicOrigin: settings.publicOrigin,
   getSession: input => auth.api.getSession(input),

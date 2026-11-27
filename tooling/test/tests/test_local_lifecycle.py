@@ -42,16 +42,11 @@ if "up" in arguments and "auth" in arguments and "api" in arguments:
 if arguments[0] == "inspect":
     if any(argument.startswith('{"status"') for argument in arguments):
         print('{"status":"exited","exit_code":143,"oom_killed":false}')
-    elif any("Config.Cmd" in argument for argument in arguments):
-        print('["thesistrace-data-operator","worker","--replay","fixture.json"]')
     elif any("Config.Env" in argument for argument in arguments):
         failing_target = os.environ.get("FAKE_ENV_INSPECT_FAILURE_TARGET")
         if failing_target and arguments[-1].endswith(f"-{failing_target}-1"):
             raise SystemExit(23)
-        if arguments[-1].endswith("-data-operator-worker-1"):
-            print("THESISTRACE_TUSHARE_TOKEN=worker-only-secret")
-        else:
-            print("PATH=/usr/bin")
+        print("PATH=/usr/bin")
     else:
         print("container inspection")
     raise SystemExit(0)
@@ -74,7 +69,7 @@ if arguments[:2] == ["image", "ls"]:
     project = arguments[-1].removeprefix("reference=").removesuffix("-*")
     for service in (
         "api", "research-worker", "batch-research-worker", "tracking-worker",
-        "data-operator-worker", "initialize", "agent", "auth", "web",
+        "initialize", "agent", "auth", "web",
     ):
         print(f"{project}-{service}")
     raise SystemExit(0)
@@ -161,25 +156,6 @@ if (
     data_mount = Path(os.environ["THESISTRACE_TEST_DATA_MOUNT"])
     data_mount.mkdir(parents=True, exist_ok=True)
     (data_mount / "HEAD.json").write_text("fake Dataset Head")
-if (
-    "run" in arguments
-    and "thesistrace-data-operator" in arguments
-    and "worker" in arguments
-    and "--replay" not in arguments
-    and any(
-        argument == "THESISTRACE_TUSHARE_TOKEN="
-        or argument.startswith("THESISTRACE_TUSHARE_TOKEN=placeholder")
-        for argument in arguments
-    )
-):
-    print('{"code":"WORKER_TUSHARE_TOKEN_INVALID","status":"failed"}')
-    raise SystemExit(2)
-if (
-    "run" in arguments
-    and "thesistrace-data-operator" in arguments
-    and "collect" in arguments
-):
-    print('{"deleted_receipt_count":1,"status":"succeeded"}')
 smoke_script = next(
     (argument for argument in arguments if argument.endswith("production_image_smoke.py")),
     None,
@@ -1104,12 +1080,9 @@ def test_shared_browser_control_fixtures_do_not_depend_on_docker_exec() -> None:
     assert "'auth-exchange-proxy': ['auth_proxy_port', 8250]" in runner
     assert "'mcp-fault-proxy': ['mcp_proxy_port', 8150]" in runner
 
-    shared_auth_fixture = auth_fixture.split("export function stopDataOperatorWorker", maxsplit=1)[
-        0
-    ]
     assert '"docker"' not in fault_proxy
     assert '"curl"' in fault_proxy
-    assert '"docker"' not in shared_auth_fixture
+    assert '"docker"' not in auth_fixture
     assert '"curl"' in auth_fixture
     assert 'THESISTRACE_ENVIRONMENT !== "test"' in auth_control
     assert '"/__test/provision-session"' in auth_control
@@ -1127,8 +1100,6 @@ def test_shared_browser_control_fixtures_do_not_depend_on_docker_exec() -> None:
     assert "${this.auth_fixture_origin}/health/ready" in runner
     assert "Auth fixture control did not become ready" in runner
     assert "fetch('http://127.0.0.1:8260/health/ready')" in overlay
-    assert "`${testProjectName()}-data-operator-worker-1`" in auth_fixture
-    assert "`${testProjectName()}-postgres-1`" in auth_fixture
 
 
 @pytest.mark.parametrize(
@@ -1443,7 +1414,6 @@ def test_e2e_runtime_starts_full_topology_and_runs_only_host_playwright(
         "research-worker",
         "batch-research-worker",
         "tracking-worker",
-        "data-operator-worker",
     ):
         assert (
             f"docker image tag {project_name}-initialize {project_name}-{role}\n"
@@ -1457,7 +1427,7 @@ def test_e2e_runtime_starts_full_topology_and_runs_only_host_playwright(
     assert (
         "up --detach --no-build --wait --wait-timeout 300 "
         "auth auth-fixture-control agent api research-worker "
-        "batch-research-worker tracking-worker data-operator-worker web\n" in commands
+        "batch-research-worker tracking-worker web\n" in commands
     )
     assert "--build" not in commands
     assert "uv run thesistrace-initialize" not in commands
@@ -1480,7 +1450,6 @@ def test_e2e_runtime_starts_full_topology_and_runs_only_host_playwright(
         "research-worker",
         "batch-research-worker",
         "tracking-worker",
-        "data-operator-worker",
         "initialize",
         "agent",
         "auth",
@@ -1766,7 +1735,6 @@ def test_production_image_smoke_builds_once_and_reuses_the_images(
         "batch-research-worker",
         "tracking-worker",
         "publication-maintenance-worker",
-        "data-operator-worker",
     ):
         assert (
             f"docker image tag {project_name}-initialize {project_name}-{role}\n"
@@ -1784,13 +1752,16 @@ def test_production_image_smoke_builds_once_and_reuses_the_images(
     assert (
         "up --detach --no-build --wait --wait-timeout 120 "
         "research-worker batch-research-worker tracking-worker "
-        "publication-maintenance-worker data-operator-worker\n" in commands
+        "publication-maintenance-worker\n" in commands
     )
     assert "production_mcp_image_smoke.py preflight" in commands
     assert "production_mcp_image_smoke.py http-before" in commands
     assert "stop --timeout 30 api" in commands
     assert "production_mcp_image_smoke.py http-after" in commands
     assert "production_mcp_image_smoke.py stdio" in commands
+    assert commands.index("production_image_smoke.py operator-access") < commands.index(
+        "qualify_operator_image_smoke.py transfer"
+    ) < commands.index("production_image_smoke.py operator-transferred")
     assert "production_mcp_image_smoke.py evidence" in commands
     assert "THESISTRACE_TEST_RANDOM_SEED=1401" in commands
     mcp_smoke_commands = [
@@ -1803,7 +1774,7 @@ def test_production_image_smoke_builds_once_and_reuses_the_images(
     assert (
         "up --detach --no-build --wait --wait-timeout 120 "
         "api research-worker batch-research-worker tracking-worker "
-        "publication-maintenance-worker data-operator-worker\n" in commands
+        "publication-maintenance-worker\n" in commands
     )
     provision_lines = [
         line for line in commands.splitlines() if "provision_image_smoke_auth.py" in line
@@ -1822,67 +1793,6 @@ def test_production_image_smoke_builds_once_and_reuses_the_images(
     assert "production_image_smoke.py health" in commands
     assert "production_image_smoke.py readiness-outage" in commands
     assert "--build" not in commands
-
-
-def test_operator_console_release_qualification_runs_inside_final_images(
-    tmp_path: Path,
-) -> None:
-    command_log, environment = _fake_test_runtime_commands(tmp_path)
-    completed = subprocess.run(
-        [ROOT / "tooling/test/cli.mjs", "image-qualification"],
-        cwd=ROOT,
-        env=environment,
-        capture_output=True,
-        text=True,
-    )
-    assert completed.returncode == 0, completed.stderr
-    run_id = completed.stdout.splitlines()[0].removeprefix("Test run: ")
-    metadata = (tmp_path / "runs" / run_id / "run.txt").read_text()
-    runtime = command_log.read_text()
-    smoke = (ROOT / "tests" / "production_image_smoke.py").read_text()
-    fixture = (
-        ROOT / "apps/core" / "tests" / "acceptance" / "qualify_operator_image_smoke.py"
-    ).read_text()
-    retention = (
-        ROOT / "apps/core" / "tests" / "acceptance" / "age_operator_image_smoke_receipt.py"
-    ).read_text()
-
-    for phase in (
-        "operator-unavailable",
-        "operator-processed",
-        "operator-transferred",
-        "operator-receipt-cleaned",
-    ):
-        assert f'"{phase}"' in smoke
-        assert f"production_image_smoke.py {phase}" in runtime
-    assert "phase=image-smoke-data-operator-secret-rejection " in metadata
-    assert "phase=image-smoke-single-data-operator-worker " in metadata
-    assert "qualify_operator_image_smoke.py provision" in runtime
-    assert "qualify_operator_image_smoke.py transfer" in runtime
-    assert "age_operator_image_smoke_receipt.py" in runtime
-    assert "thesistrace-data-operator collect" in runtime
-    assert "phase=image-smoke-operator-browser-reset " in metadata
-    assert "/operator-browser-state" in metadata
-    assert "phase=image-smoke-operator-browser-bootstrap " in metadata
-    assert "python /smoke/tests/e2e/support/prepare_current_data.py" in runtime
-    assert "phase=image-smoke-operator-browser-worker " in metadata
-    # This image phase qualifies Operator submission/recovery. Financial Track
-    # head transitions belong to the separate financial-daily-track E2E group.
-    assert "--grep Operator Dataset submission and response recovery" in runtime
-    assert metadata.index(
-        "phase=image-smoke-operator-browser-auth-fixture-ready "
-    ) < metadata.index("phase=image-smoke-operator-browser ")
-    assert (
-        "playwright test --config tests/playwright.config.ts operator-console.spec.ts"
-        in runtime
-    )
-    assert "create_private_compose_login_session" in fixture
-    assert "run_auth_operator" in fixture
-    assert "operator-sessions.json" in runtime
-    assert "UPDATE data.refresh_operations" in retention
-    assert (
-        "WORKER_TUSHARE_TOKEN_INVALID" in (ROOT / "tests/image-checks.sh").read_text()
-    )
 
 
 def test_image_smoke_mounts_explicit_local_mcp_api_without_changing_production_image() -> (
@@ -1944,7 +1854,6 @@ def test_failed_image_build_stops_smoke_before_runtime_phases(tmp_path: Path) ->
         "research-worker",
         "batch-research-worker",
         "tracking-worker",
-        "data-operator-worker",
     ),
 )
 def test_failed_backend_image_tag_stops_smoke_before_runtime_phases(

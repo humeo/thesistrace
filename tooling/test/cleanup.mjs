@@ -21,7 +21,7 @@ export async function cleanupProject(run) {
     await attempt(() => run.exec(`${run.repo_root}/tooling/dev/product-state-volumes.mjs`, ['erase', run.project_name]));
     if (!composeFailed) await attempt(() => cleanupImages(run));
   }
-  for (const path of ['canonical-data', 'benchmark-data', 'batch-attempt-control', 'operator-browser-state']) await attempt(() => rmSync(`${run.run_root}/${path}`, { recursive: true, force: true }));
+  for (const path of ['canonical-data', 'benchmark-data', 'batch-attempt-control']) await attempt(() => rmSync(`${run.run_root}/${path}`, { recursive: true, force: true }));
   if (!composeFailed) await attempt(() => run.releasePort());
   if (failure) throw failure;
 }

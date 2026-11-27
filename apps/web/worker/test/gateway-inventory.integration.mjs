@@ -7,13 +7,9 @@ import {workspaceClient} from "./workspace-client.mjs";
 const operations=contract["x-acceptance"];
 const ancillary=[
   "GET /api/data","POST /api/researcher/bootstrap","GET /api/billing/usage",
-  "GET /api/operator/data/status","POST /api/operator/data/refreshes/dataset",
-  "GET /api/operator/data/refreshes/dataset","GET /api/operator/data/refreshes/financial",
-  "GET /api/operator/data/refreshes/industry","POST /api/operator/data/refreshes/cancel",
-  "POST /api/operator/data/refreshes/retry",
 ];
 
-test("one Gateway registers all 35 Core operations and publishes the 18 research tools",async t=>{
+test("one Gateway registers all research operations and publishes the 18 research tools",async t=>{
   const shared=Object.values(operations.operations);
   const owner=Object.values(operations.owner_rest_only);
   assert.equal(shared.length,19);
@@ -22,15 +18,14 @@ test("one Gateway registers all 35 Core operations and publishes the 18 research
   const registered=gateway.routes.filter(route=>route.method!=="ALL" && route.path.startsWith("/api/") &&
     !route.path.startsWith("/api/workspace/")).map(route=>route.method+" "+route.path.replace(/:(\w+)/g,"{$1}")).sort();
   assert.deepEqual(registered,expected);
+  assert.ok(!gateway.routes.some(route=>route.path.startsWith("/internal/compute/datasets/")));
 
-  const {env,restFor,subject,clientFor}=await workspaceClient(t);
+  const {rest,subject,clientFor}=await workspaceClient(t);
   const tools=await clientFor(subject,"research:read research:execute research:cancel tracking:read tracking:execute tracking:stop");
   const published=(await tools.listTools()).tools.map(tool=>tool.name).sort();
   assert.deepEqual(published,[...new Set(shared.map(route=>route.mcp))].sort());
   assert.equal(published.length,18);
 
-  env.WORKOS_OPERATOR_ORGANIZATION_ID="org_qualification";
-  const rest=await restFor(subject,{org_id:"org_qualification",permissions:["data:manage"]});
   const reached=[];
   for(const route of registered){
     const [method,template]=route.split(" ");

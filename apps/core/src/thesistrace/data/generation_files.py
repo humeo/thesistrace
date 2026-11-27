@@ -12,6 +12,30 @@ from pathlib import Path
 from thesistrace.data.io_metrics import cold_file_reads_are_active, record_addressed_read
 
 
+def replace_document(root_fd: int, name: str, content: bytes) -> None:
+    temporary_name = f".{name}-{secrets.token_hex(12)}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(temporary_name, flags, 0o600, dir_fd=root_fd)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.rename(
+            temporary_name,
+            name,
+            src_dir_fd=root_fd,
+            dst_dir_fd=root_fd,
+        )
+        os.fsync(root_fd)
+    finally:
+        try:
+            os.unlink(temporary_name, dir_fd=root_fd)
+        except FileNotFoundError:
+            pass
+
+
+
 class AddressedFileError(RuntimeError):
     pass
 

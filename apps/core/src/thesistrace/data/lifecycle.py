@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
@@ -96,13 +96,6 @@ class GenerationPin:
 class PinnedGeneration:
     pin: GenerationPin
     descriptor: MountedFamilyGenerationDescriptor
-
-
-@dataclass(frozen=True)
-class ProtectedRefreshCandidate:
-    operation_id: str
-    generation_manifest_sha256: str
-    resolved_candidate: object
 
 
 class DatasetLifecycle:
@@ -239,14 +232,11 @@ class DatasetLifecycle:
         operation_id: str,
         generation_manifest_sha256: str,
         lease_seconds: float,
-        admission_guard: Callable[[PostgresTransaction], None] | None = None,
     ) -> None:
         _require_identity(operation_id, "candidate operation")
         _require_lease(lease_seconds)
         with self._database.transaction() as transaction:
             lock_data_lifecycle(transaction)
-            if admission_guard is not None:
-                admission_guard(transaction)
             if collection_is_active(transaction):
                 raise DataLifecycleError("Data collection is active")
             row = transaction.execute(
@@ -333,79 +323,6 @@ class DatasetLifecycle:
             (retention_id,),
         )
 
-    @contextmanager
-    def protected_refresh_candidate(
-        self,
-        *,
-        operation_id: str,
-        generation_manifest_sha256: str,
-        lease_seconds: float,
-        admission_guard: Callable[[PostgresTransaction], None] | None = None,
-    ) -> Iterator[ProtectedRefreshCandidate]:
-        self._register_candidate(
-            operation_id=operation_id,
-            generation_manifest_sha256=generation_manifest_sha256,
-            lease_seconds=lease_seconds,
-            admission_guard=admission_guard,
-        )
-        # Market refresh materialization validates the replacement window and preserves
-        # unchanged content-addressed Families. Resolve only the resulting root here so
-        # candidate protection does not revalidate immutable historical objects.
-        with self._heads.resolved_descriptor_candidate(generation_manifest_sha256) as resolved:
-            yield ProtectedRefreshCandidate(
-                operation_id=operation_id,
-                generation_manifest_sha256=generation_manifest_sha256,
-                resolved_candidate=resolved,
-            )
-
-    def compare_and_swap_refresh_head(
-        self,
-        *,
-        expected_generation_manifest_sha256: str | None,
-        candidate: ProtectedRefreshCandidate,
-        prepared_at: datetime | None = None,
-        benchmark_snapshot_sha256: str | None = None,
-        publication_guard: (
-            Callable[[PostgresTransaction], AbstractContextManager[None]] | None
-        ) = None,
-    ) -> DatasetHeadPointer:
-        with self._database.transaction() as transaction:
-            lock_data_lifecycle(transaction)
-            guard = nullcontext() if publication_guard is None else publication_guard(transaction)
-            with guard:
-                protected = transaction.execute(
-                    """
-                    SELECT generation_manifest_sha256, status
-                    FROM data.generation_candidates
-                    WHERE operation_id = %s
-                      AND status = 'live'
-                      AND lease_expires_at > clock_timestamp()
-                    FOR UPDATE
-                    """,
-                    (candidate.operation_id,),
-                ).fetchone()
-                if protected != {
-                    "generation_manifest_sha256": candidate.generation_manifest_sha256,
-                    "status": "live",
-                }:
-                    raise DataLifecycleError("Head candidate is not protected by live work")
-                head = self._heads.compare_and_swap_pointer_resolved(
-                    expected_generation_manifest_sha256=(expected_generation_manifest_sha256),
-                    candidate=candidate.resolved_candidate,  # type: ignore[arg-type]
-                    prepared_at=prepared_at,
-                    benchmark_snapshot_sha256=benchmark_snapshot_sha256,
-                )
-                record_publication(transaction, expected_generation_manifest_sha256, head)
-                transaction.execute(
-                    """
-                    UPDATE data.generation_candidates
-                    SET status = 'released', released_at = now(), updated_at = now()
-                    WHERE operation_id = %s AND status = 'live'
-                    """,
-                    (candidate.operation_id,),
-                )
-                return head
-
     def compare_and_swap_head(
         self,
         *,
@@ -415,11 +332,6 @@ class DatasetLifecycle:
         prepared_at: datetime | None = None,
         benchmark_snapshot_sha256: str | None = None,
         financial_publication_key: str | None = None,
-        daily_financial_publication_key: str | None = None,
-        industry_publication_key: str | None = None,
-        publication_guard: (
-            Callable[[PostgresTransaction], AbstractContextManager[None]] | None
-        ) = None,
     ) -> DatasetHeadPointer:
         # protect_candidate already decoded and validated every immutable object.
         # Re-resolve only the content-addressed descriptor at publication time.
@@ -428,95 +340,55 @@ class DatasetLifecycle:
         ) as resolved:
             with self._database.transaction() as transaction:
                 lock_data_lifecycle(transaction)
-                guard = (
-                    nullcontext() if publication_guard is None else publication_guard(transaction)
+                candidate = transaction.execute(
+                    """
+                    SELECT generation_manifest_sha256, status
+                    FROM data.generation_candidates
+                    WHERE operation_id = %s
+                      AND status = 'live'
+                      AND lease_expires_at > clock_timestamp()
+                    FOR UPDATE
+                    """,
+                    (operation_id,),
+                ).fetchone()
+                if candidate != {
+                    "generation_manifest_sha256": candidate_generation_manifest_sha256,
+                    "status": "live",
+                }:
+                    raise DataLifecycleError("Head candidate is not protected by live work")
+                head = self._heads.compare_and_swap_pointer_resolved(
+                    expected_generation_manifest_sha256=(expected_generation_manifest_sha256),
+                    candidate=resolved,
+                    prepared_at=prepared_at,
+                    benchmark_snapshot_sha256=benchmark_snapshot_sha256,
                 )
-                with guard:
-                    candidate = transaction.execute(
+                record_publication(transaction, expected_generation_manifest_sha256, head)
+                if financial_publication_key is not None:
+                    receipt = transaction.execute(
                         """
-                        SELECT generation_manifest_sha256, status
-                        FROM data.generation_candidates
-                        WHERE operation_id = %s
-                          AND status = 'live'
-                          AND lease_expires_at > clock_timestamp()
-                        FOR UPDATE
+                        UPDATE data.financial_refresh_operations
+                        SET publication_head_moved_at = %s, updated_at = now()
+                        WHERE idempotency_key = %s AND status = 'succeeded'
+                          AND composed_generation_manifest_sha256 = %s
+                          AND publication_head_moved_at IS NULL
                         """,
-                        (operation_id,),
-                    ).fetchone()
-                    if candidate != {
-                        "generation_manifest_sha256": candidate_generation_manifest_sha256,
-                        "status": "live",
-                    }:
-                        raise DataLifecycleError("Head candidate is not protected by live work")
-                    head = self._heads.compare_and_swap_pointer_resolved(
-                        expected_generation_manifest_sha256=(expected_generation_manifest_sha256),
-                        candidate=resolved,
-                        prepared_at=prepared_at,
-                        benchmark_snapshot_sha256=benchmark_snapshot_sha256,
+                        (
+                            prepared_at,
+                            financial_publication_key,
+                            candidate_generation_manifest_sha256,
+                        ),
                     )
-                    record_publication(transaction, expected_generation_manifest_sha256, head)
-                    if financial_publication_key is not None:
-                        receipt = transaction.execute(
-                            """
-                            UPDATE data.financial_refresh_operations
-                            SET publication_head_moved_at = %s, updated_at = now()
-                            WHERE idempotency_key = %s AND status = 'succeeded'
-                              AND composed_generation_manifest_sha256 = %s
-                              AND publication_head_moved_at IS NULL
-                            """,
-                            (
-                                prepared_at,
-                                financial_publication_key,
-                                candidate_generation_manifest_sha256,
-                            ),
-                        )
-                        if receipt.rowcount != 1:
-                            raise DataLifecycleError("Financial publication receipt conflicted")
-                    if daily_financial_publication_key is not None:
-                        receipt = transaction.execute(
-                            """
-                            UPDATE data.financial_daily_refresh_operations
-                            SET publication_head_moved_at = %s, updated_at = now()
-                            WHERE idempotency_key = %s AND status = 'running'
-                              AND composed_generation_manifest_sha256 = %s
-                              AND publication_head_moved_at IS NULL
-                            """,
-                            (
-                                prepared_at,
-                                daily_financial_publication_key,
-                                candidate_generation_manifest_sha256,
-                            ),
-                        )
-                        if receipt.rowcount != 1:
-                            raise DataLifecycleError(
-                                "Daily Financial publication receipt conflicted"
-                            )
-                    if industry_publication_key is not None:
-                        receipt = transaction.execute(
-                            """
-                            UPDATE data.industry_refresh_operations
-                            SET publication_head_moved_at = %s, updated_at = now()
-                            WHERE idempotency_key = %s AND status = 'succeeded'
-                              AND composed_generation_manifest_sha256 = %s
-                              AND publication_head_moved_at IS NULL
-                            """,
-                            (
-                                prepared_at,
-                                industry_publication_key,
-                                candidate_generation_manifest_sha256,
-                            ),
-                        )
-                        if receipt.rowcount != 1:
-                            raise DataLifecycleError("Industry publication receipt conflicted")
-                    transaction.execute(
-                        """
-                        UPDATE data.generation_candidates
-                        SET status = 'released', released_at = now(), updated_at = now()
-                        WHERE operation_id = %s AND status = 'live'
-                        """,
-                        (operation_id,),
-                    )
-                    return head
+                    if receipt.rowcount != 1:
+                        raise DataLifecycleError("Financial publication receipt conflicted")
+                transaction.execute(
+                    """
+                    UPDATE data.generation_candidates
+                    SET status = 'released', released_at = now(), updated_at = now()
+                    WHERE operation_id = %s AND status = 'live'
+                    """,
+                    (operation_id,),
+                )
+                return head
 
     def release_candidate(self, *, operation_id: str) -> None:
         with self._database.transaction() as transaction:

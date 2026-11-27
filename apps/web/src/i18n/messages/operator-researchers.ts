@@ -1,5 +1,4 @@
 export const operatorResearchersEn = {
-  navigation: { sections: "Operator Console sections", researchers: "Researchers", data: "Data" },
   code: {
     label: "Verification code", sending: "Sending…", resend: "Resend code", send: "Send confirmation code",
     sent: "A code was sent to your account email. It expires in 5 minutes.", failed: "Code could not be sent. Please wait and try again.",
@@ -28,7 +27,6 @@ export const operatorResearchersEn = {
 } as const;
 
 export const operatorResearchersZh = {
-  navigation: { sections: "Operator 控制台分区", researchers: "研究员", data: "数据" },
   code: {
     label: "验证码", sending: "发送中…", resend: "重新发送验证码", send: "发送确认验证码",
     sent: "验证码已发送至账户邮箱，5 分钟内有效。", failed: "验证码发送失败。请稍后重试。",

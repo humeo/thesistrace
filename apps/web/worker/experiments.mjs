@@ -8,7 +8,7 @@ import { cancelActiveExperiment, admitExperiment, experimentDetail, previousRece
 import { signalRequirements } from "./factor-expression.mjs";
 import { bootstrap } from "./reports.mjs";
 import { notifyExperiment } from "./completion-events.mjs";
-import { catalogVersion,requireFamilyCoverage,selectResearchData, SnapshotCoverageError } from "./data-versions.mjs";
+import { catalogVersion,requireFamilyCoverage,researchRelease,selectResearchData, SnapshotCoverageError } from "./data-versions.mjs";
 import {portfolioInputs,validateStrategyPrograms} from "./portfolio.mjs";
 
 export {requireScopes};
@@ -115,7 +115,8 @@ async function compileHistorical(env,owner,input,run,useScope) {
   let version,assessment,resolved,evidence,account,resolved_rules={};
   if(task.kind==="factor_evaluation"){
     const subject=await resolve(task.signal);
-    ({row:version,value:assessment}=await selectResearchData(env,run.data_ref,plan.catalog_ref,run.period,
+    const release=await researchRelease(env,run.data_ref,plan.catalog_ref);
+    ({row:version,value:assessment}=await selectResearchData(env,release,run,
       manifest=>validateFactor(task,run,manifest,subject.definition)));
     task.signal={signal_ref:subject.signal_ref};
     resolved={subject};

@@ -9,7 +9,6 @@ import { cancelExperiment, getExperiment, submitExperiment, validatePlan } from 
 import {submitBatch,getBatch,listBatches,cancelBatch} from "./research-batches.mjs";
 import { ownerUsage } from "./experiment-store.mjs";
 import {dataOverview,lookupCatalog} from "./catalog.mjs";
-import {mountDataOperations} from "./operator-data.mjs";
 import {mountOrganization} from "./research-organization.mjs";
 import {validateInput} from "./contract.mjs";
 import { mountCompute } from "./compute.mjs";
@@ -59,11 +58,9 @@ async function authenticate(c, next) {
         (claims.aud !== undefined && !audiences.includes(c.env.WORKOS_CLIENT_ID))) return c.body(null, 401);
     if (refreshedSessionData) applyAuthHeaders(c, (await auth.saveSession(undefined, refreshedSessionData)).headers);
     if (!["GET", "HEAD"].includes(c.req.method) && c.req.header("Origin") !== c.env.THESISTRACE_PUBLIC_ORIGIN) return c.body(null, 403);
-    const dataOperator=Boolean(c.env.WORKOS_OPERATOR_ORGANIZATION_ID) &&
-      session.organizationId===c.env.WORKOS_OPERATOR_ORGANIZATION_ID && session.permissions?.includes("data:manage")===true;
     c.set("actor", {
       subject: session.user.id, sessionId: session.sessionId, expiresAt: claims.exp,
-      owner: true, dataOperator, email: session.user.email,
+      owner: true, email: session.user.email,
       name: [session.user.firstName, session.user.lastName].filter(Boolean).join(" "),
     });
   }
@@ -87,7 +84,6 @@ app.get("/api/workspace/account", async c => {
   return c.json({researcher_id, name, email, plan});
 });
 mountWorkspace(app);
-mountDataOperations(app);
 mountOrganization(app);
 app.get("/api/data",async c=>c.json(await dataOverview(c.env,c.get("actor"),c.req.query("view")==="directory")));
 app.get("/api/catalog/entries",async c=>{

@@ -8,7 +8,7 @@ export async function e2e(run) {
   await run.updatePorts('postgres', 'rustfs');
   await run.phase('e2e-operator-bootstrap', () => run.host(['uv', 'run', 'thesistrace-data-operator', 'bootstrap', '--idempotency-key', 'financial-release-bootstrap', '--as-of', '2026-08-05T18:00:00+08:00', '--start-date', '2010-01-04', '--replay', 'tests/fixtures/tushare-financial-product-replay.json']));
   await run.phase('e2e-prepare-data', () => run.host(['uv', 'run', 'python', 'tests/e2e/support/prepare_current_data.py']));
-  await run.phase('e2e-application', () => run.compose(['up', '--detach', '--no-build', '--wait', '--wait-timeout', '300', 'auth', 'auth-fixture-control', 'agent', 'api', 'research-worker', 'batch-research-worker', 'tracking-worker', 'data-operator-worker', 'web']));
+  await run.phase('e2e-application', () => run.compose(['up', '--detach', '--no-build', '--wait', '--wait-timeout', '300', 'auth', 'auth-fixture-control', 'agent', 'api', 'research-worker', 'batch-research-worker', 'tracking-worker', 'web']));
   await run.phase('e2e-tushare-secret-scope', () => run.check('verify_tushare_secret_scope'));
   await run.updatePorts('resend-fake', 'auth-fixture-control', 'auth-exchange-proxy', 'mcp-fault-proxy');
   for (const [origin, port] of [['resend_test_origin', 'resend_port'], ['auth_fixture_origin', 'auth_fixture_port'], ['auth_proxy_origin', 'auth_proxy_port'], ['mcp_proxy_origin', 'mcp_proxy_port']]) run[origin] = `http://127.0.0.1:${run[port]}`;

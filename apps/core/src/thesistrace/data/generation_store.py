@@ -446,6 +446,39 @@ class MountedGenerationStore:
         reference = _family_reference(root, "equity.financial_indicator")
         return None if reference is None else dict(reference)
 
+    def research_content_sha256(self, manifest_sha256: str) -> str:
+        """Identify research inputs and coverage independently of collection attempts."""
+        from thesistrace.data.financial_candidate import FinancialCandidateStore
+        from thesistrace.data.financial_indicator_candidate import FinancialIndicatorCandidateStore
+
+        root = self._read_family_generation_root(manifest_sha256)
+        families = []
+        for reference in root["families"]:
+            family = reference["family_id"]
+            digest = reference["manifest_sha256"]
+            coverage = dict(reference["dataset_coverage"])
+            if family == "equity.financial_pit":
+                statements = FinancialCandidateStore(self._root)
+                try:
+                    projection = statements.canonical_projection_sha256(digest)
+                finally:
+                    statements.close()
+                coverage.pop("source_lineage_sha256", None)
+            elif family == "equity.financial_indicator":
+                indicators = FinancialIndicatorCandidateStore(self._root)
+                projection = indicators.canonical_projection_sha256(digest)
+            else:
+                spec = _family_spec_for_reference(reference)
+                projection = self._read_family_manifest(spec, reference)["tables"]
+            families.append((family, reference["schema_contract"], coverage, projection))
+        identity = {
+            "schema_contract": root["schema_contract"],
+            "research_sessions": root["research_sessions"],
+            "field_availability": root["field_availability"],
+            "families": families,
+        }
+        return hashlib.sha256(canonical_json_bytes(identity)).hexdigest()
+
     def validate_generation(
         self,
         manifest_sha256: str,

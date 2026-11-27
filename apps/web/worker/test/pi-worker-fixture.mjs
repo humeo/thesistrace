@@ -8,7 +8,7 @@ import {fixtureDatasetBinding} from "./dataset-fixture-binding.mjs";
 
 export class TestWorkspace extends PersonalWorkspace {
   constructor(state,env) {
-    super(state,{...env,DATASETS:fixtureDatasetBinding(()=>env.REPORTS,()=>env.DB)});
+    super(state,{...env,DATASETS:fixtureDatasetBinding(env.REPORTS)});
   }
   instance = crypto.randomUUID();
   async listSessions(subject){

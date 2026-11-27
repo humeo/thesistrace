@@ -47,7 +47,6 @@ test("D1 accepts one frozen experiment and reserves one run even after a respons
   await applyMigrations(db);
   const { researcher_id: owner } = await bootstrap(platform.env, "user_researcher");
   const { researcher_id: other } = await bootstrap(platform.env, "user_other");
-  await db.prepare("INSERT INTO data_versions VALUES (?,?,?,?)").bind("D1","C1","data/D1/manifest","2025-09-10").run();
   const { command, hash } = await experimentIntent(submit);
   const [left, right] = await Promise.all([1, 2].map(() => admitExperiment(db, owner, command, hash, frozen, noSources)));
   assert.equal(left.experiment_id, right.experiment_id);

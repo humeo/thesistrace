@@ -31,6 +31,7 @@ thesistrace-core-diagnose = "thesistrace.entrypoints.diagnose:main"
 thesistrace-core-worker = "thesistrace.entrypoints.worker:main"
 thesistrace-initialize = "thesistrace.entrypoints.initialize:main"
 thesistrace-data-operator = "thesistrace.entrypoints.data_operator:main"
+thesistrace-market = "thesistrace.entrypoints.market:main"
 thesistrace-research-agent-mcp = "thesistrace.entrypoints.research_agent_mcp:main"
 
 [dependency-groups]

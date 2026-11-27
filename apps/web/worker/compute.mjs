@@ -1,6 +1,5 @@
 import { ResearchError } from "./errors.mjs";
 import { notifyExperiment } from "./completion-events.mjs";
-import {mountDatasetCompute} from "./dataset-publication.mjs";
 import {sha256} from "./sha256.mjs";
 import {verifyOutput} from "./attempt-output.mjs";
 import {claimForward,mountForwardCompute} from "./forward-compute.mjs";
@@ -21,10 +20,8 @@ async function machineIdentity(c, next) {
   const token = /^Bearer ([A-Za-z0-9._~-]{32,256})$/.exec(c.req.header("Authorization") ?? "")?.[1];
   if (!token) return c.body(null, 401);
   const hash = await sha256(new TextEncoder().encode(token));
-  const node = await c.env.DB.prepare("SELECT node_id,role FROM compute_nodes WHERE token_sha256=?").bind(hash).first();
+  const node = await c.env.DB.prepare("SELECT node_id FROM compute_nodes WHERE token_sha256=?").bind(hash).first();
   if (!node) return c.body(null, 401);
-  const role = c.req.path.startsWith("/internal/compute/datasets/") ? "dataset" : "research";
-  if (node.role !== role) return c.body(null, 403);
   c.set("node", node.node_id);
   return next();
 }
@@ -83,7 +80,6 @@ async function publish(c) {
 
 export function mountCompute(app) {
   app.use("/internal/compute/*", machineIdentity);
-  mountDatasetCompute(app);
   mountForwardCompute(app,failureMessages);
   app.post("/internal/compute/claim", claim);
   const base = "/internal/compute/experiments/:experiment/leases/:lease";

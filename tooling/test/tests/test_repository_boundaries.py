@@ -95,7 +95,7 @@ def test_console_serves_only_current_workspace_routes() -> None:
     vite = (web / "vite.config.ts").read_text()
     assert 'import("./research/PublishedResearchWorkspace")' in main
     assert set(re.findall(r'<Route path="([^"]+)"', route_source)) == {
-        "/workspace", "/research", "/data", "/daily-tracks", "/operator/data", "*"
+        "/workspace", "/research", "/data", "/daily-tracks", "*"
     }
     assert "THESISTRACE_TEST_WEB_ORIGIN" in browser
     assert "THESISTRACE_TEST_EVIDENCE_DIR" in browser

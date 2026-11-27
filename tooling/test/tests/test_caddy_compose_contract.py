@@ -255,78 +255,25 @@ def test_base_compose_has_independent_agent_auth_and_core_identities() -> None:
     assert "THESISTRACE_API_ORIGIN" not in web
 
 
-def test_base_compose_has_one_single_slot_data_refresh_runtime() -> None:
-    compose = (DEPLOY / "compose.yaml").read_text()
-    test_overlay = (DEPLOY / "compose.test-run.yaml").read_text()
-    runner = "\n".join(
-        (ROOT / "tooling/test" / name).read_text()
-        for name in (
-            "cli.mjs",
-            "environment.mjs",
-            "resources.mjs",
-            "phases/e2e.mjs",
-            "phases/image-smoke.mjs",
-            "phases/image-qualification.mjs",
-        )
-    )
-    worker = _service(compose, "data-operator-worker", "web")
-    core_environment = compose.split("x-core-environment:", 1)[1].split("\nx-backend:", 1)[0]
-    api = _service(compose, "api", "research-worker")
-    auth = _service(compose, "auth", "initialize")
-
-    assert compose.count("  data-operator-worker:\n") == 1
-    assert "deploy:\n      replicas: 1" in worker
-    assert "thesistrace-data-operator\n      - worker" in worker
-    assert "--once" not in worker
-    assert "market-refresh-worker:" not in compose
-    assert "financial-refresh-worker:" not in compose
-    assert "industry-refresh-worker:" not in compose
-    assert "dataset-compute-cache:/var/lib/thesistrace/compute-cache" in worker
-    assert "THESISTRACE_INTERNAL_API_ORIGIN:" in worker
-    assert "THESISTRACE_S3_BUCKET:" in worker
-    assert ":ro" not in "\n".join(line for line in worker.splitlines() if "thesistrace/" in line)
-    assert "THESISTRACE_TUSHARE_TOKEN:" in worker
-    assert "THESISTRACE_TUSHARE_TOKEN" not in core_environment
-    assert "THESISTRACE_TUSHARE_TOKEN" not in api
-    assert "THESISTRACE_TUSHARE_TOKEN" not in auth
-    assert "restart: unless-stopped" in worker
-    assert "data-operator-worker:" in test_overlay
-    assert "worker\n      - --replay" in test_overlay
-    assert "--once" not in _service(test_overlay, "data-operator-worker", "web")
-    assert "tushare-financial-dataset-refresh-replay.json" in test_overlay
-    assert "tushare-operator-console-dataset-refresh-replay.json" in test_overlay
-    assert "tushare-image-smoke-dataset-refresh-replay.json" in test_overlay
-    assert '"THESISTRACE_TUSHARE_TOKEN": "tushare_test_token"' in runner
-    assert "verify_tushare_secret_scope" in runner
-    assert "image-smoke-tushare-secret-scope" in runner
-    assert "e2e-tushare-secret-scope" in runner
-    normalized_runner = " ".join(re.sub(r"[\"',]", "", runner).split())
-    assert (
-        "auth auth-fixture-control agent api research-worker "
-        "batch-research-worker tracking-worker data-operator-worker web" in normalized_runner
-    )
-
-
-def test_production_compute_uses_three_private_identities() -> None:
+def test_only_the_market_command_can_write_the_external_production_dataset() -> None:
     production = (DEPLOY / "compose.production.yaml").read_text()
-    assert "name: thesistrace-compute" in production
+    market = (DEPLOY / "compose.market.yaml").read_text()
+    assert 'entrypoint: ["thesistrace-market"]' in market
+    assert "dataset-cache:/var/lib/thesistrace/data]" in market
+    for config in (market, production):
+        assert "external: true" in config
+        assert "name: ${THESISTRACE_DATA_VOLUME:?set the retained Docker volume name}" in config
+    assert production.count("dataset-cache:/var/lib/thesistrace/data:ro") == 3
+    for config in (production, (DEPLOY / "compose.yaml").read_text()):
+        assert "THESISTRACE_TUSHARE_TOKEN" not in config
+    assert "THESISTRACE_TUSHARE_TOKEN" in market
+    assert "restart:" not in market
+    unrelated_credentials = ("COMPUTE_TOKEN", "S3_", "WORKOS", "INTERNAL_API")
+    assert all(secret not in market for secret in unrelated_credentials)
     assert "ports:" not in production
-    assert 'command: ["thesistrace-core-worker", "--role", "research"]' in production
-    assert 'command: ["thesistrace-data-operator", "worker"]' in production
-    for service, token in (
-        ("research-a", "RESEARCH_NODE_A"),
-        ("research-b", "RESEARCH_NODE_B"),
-        ("dataset", "DATA_NODE"),
-    ):
-        assert f"  {service}:" in production
-        assert (
-            f"THESISTRACE_COMPUTE_TOKEN: ${{THESISTRACE_{token}_TOKEN:?required}}"
-            in production
-        )
-    assert production.index("THESISTRACE_TUSHARE_TOKEN") > production.index(
-        "  dataset:"
-    )
-    assert "WORKOS" not in production and "OPENAI" not in production
+    for node in ("A", "B"):
+        variable = f"THESISTRACE_RESEARCH_NODE_{node}_TOKEN"
+        assert f"THESISTRACE_COMPUTE_TOKEN: ${{{variable}:?required}}" in production
 
 
 def test_single_node_services_have_one_replica_and_restart_unless_stopped() -> None:
@@ -339,8 +286,7 @@ def test_single_node_services_have_one_replica_and_restart_unless_stopped() -> N
         ("api", "research-worker"),
         ("research-worker", "batch-research-worker"),
         ("batch-research-worker", "tracking-worker"),
-        ("tracking-worker", "data-operator-worker"),
-        ("data-operator-worker", "web"),
+        ("tracking-worker", "web"),
         ("web", None),
     )
     for service, next_service in ordered_services:

@@ -2,20 +2,23 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
-import time
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import Event
 
 from prepare_current_data import publish_indicator_fixture
 
 from thesistrace._postgres import PostgresDatabase
+from thesistrace.adapters.tushare_benchmark import TushareBenchmarkSource
+from thesistrace.adapters.tushare_data import TushareDataSource
+from thesistrace.adapters.tushare_replay import ReplayTushareProvider
 from thesistrace.data import (
     DatasetLifecycle,
     FinancialCandidateStore,
     MountedGenerationStore,
 )
+from thesistrace.data.benchmark_snapshot import PreparedBenchmarkSnapshots
+from thesistrace.data.cloud_refresh import prepare_benchmark, prepare_market
+from thesistrace.data.daily_basic_evidence import MARKET_SOURCE_RECEIPT_DIRECTORY
 from thesistrace.data.financial_candidate import FinancialDiscoveryPublication
 from thesistrace.data.financial_collection import CompletedFinancialCollection
 from thesistrace.entrypoints.runtime import CoreSettings
@@ -27,16 +30,7 @@ def main() -> None:
     mode = parser.parse_args().mode
     settings = CoreSettings.from_environment()
     if mode == "lagged":
-        outcome = _run_operator(
-            "refresh",
-            "--idempotency-key",
-            "financial-release-market-refresh",
-            "--as-of",
-            "2026-08-11T18:00:00+08:00",
-        )
-        if outcome.get("status") not in {"accepted", "succeeded"}:
-            raise RuntimeError(f"Market Refresh was not accepted: {outcome}")
-        outcome = _wait_for_market_refresh("financial-release-market-refresh")
+        outcome = _publish_market_fixture(settings)
     else:
         database = PostgresDatabase(settings.database_url)
         database.open()
@@ -55,11 +49,13 @@ def main() -> None:
             generation=root.manifest_sha256,
         )
         outcome["generation_manifest_sha256"] = publish_indicator_fixture(
-            settings, str(outcome["generation_manifest_sha256"]),
-            Path(__file__).resolve().parents[2] / "fixtures"
+            settings,
+            str(outcome["generation_manifest_sha256"]),
+            Path(__file__).resolve().parents[2]
+            / "fixtures"
             / "tushare-financial-dataset-refresh-replay.json",
         )
-    print(json.dumps({"mode": mode, "operator_outcome": outcome}, sort_keys=True))
+    print(json.dumps({"mode": mode, "result": outcome}, sort_keys=True))
 
 
 def _publish_ready_financial_fixture(
@@ -127,40 +123,65 @@ def _publish_ready_financial_fixture(
     }
 
 
-def _run_operator(*arguments: str) -> dict[str, object]:
-    completed = subprocess.run(
-        ["thesistrace-data-operator", *arguments],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    if completed.returncode != 0:
-        raise RuntimeError(
-            f"private Data Operator failed ({completed.returncode}): {completed.stderr}"
+def _publish_market_fixture(settings: CoreSettings) -> dict:
+    """Extend only the market and benchmark in the isolated tracking test fixture."""
+    database = PostgresDatabase(settings.database_url)
+    database.open()
+    try:
+        lifecycle = DatasetLifecycle(database, settings.data_mount)
+        prior = lifecycle.current_pointer()
+        if prior is None or not prior.benchmark_snapshot_sha256:
+            raise RuntimeError(
+                "Tracking fixture requires its initial market and benchmark"
+            )
+        if prior.data_through_session == "2026-08-11":
+            return {"generation_manifest_sha256": prior.generation_manifest_sha256}
+        provider = ReplayTushareProvider(
+            Path(__file__).resolve().parents[2]
+            / "fixtures"
+            / "tushare-financial-dataset-refresh-replay.json"
         )
-    outcome = json.loads(completed.stdout)
-    if not isinstance(outcome, dict):
-        raise TypeError("private Data Operator returned an invalid outcome")
-    return outcome
 
+        def clock():
+            return datetime.now(UTC)
 
-def _wait_for_market_refresh(idempotency_key: str) -> dict[str, object]:
-    deadline = time.monotonic() + 60
-    interval = Event()
-    last: dict[str, object] | None = None
-    while time.monotonic() < deadline:
-        last = _run_operator(
-            "inspect-refresh",
-            "--idempotency-key",
-            idempotency_key,
+        key = "tracking-market-fixture"
+        market = prepare_market(
+            MountedGenerationStore(settings.data_mount),
+            TushareDataSource(
+                provider=provider,
+                checkpoint_root=settings.data_mount / MARKET_SOURCE_RECEIPT_DIRECTORY,
+            ),
+            as_of=datetime.fromisoformat("2026-08-11T18:00:00+08:00"),
+            base=prior.generation_manifest_sha256,
+            key=key,
+            clock=clock,
         )
-        if last.get("status") == "succeeded":
-            return last
-        if last.get("status") == "failed":
-            raise RuntimeError(f"Market Refresh failed: {last}")
-        interval.wait(0.1)
-    raise RuntimeError(f"Market Refresh did not finish: {last}")
+        benchmarks = PreparedBenchmarkSnapshots(settings.benchmark_mount)
+        updated = prepare_benchmark(
+            benchmarks.read(prior.benchmark_snapshot_sha256),
+            TushareBenchmarkSource(provider),
+            market.research_sessions,
+            clock,
+        )
+        snapshot = benchmarks.prepare(
+            updated.levels,
+            published_at=datetime.fromisoformat(updated.published_at),
+        )
+        lifecycle.protect_candidate(
+            operation_id=key,
+            generation_manifest_sha256=market.manifest_sha256,
+            lease_seconds=60,
+        )
+        head = lifecycle.compare_and_swap_head(
+            expected_generation_manifest_sha256=prior.generation_manifest_sha256,
+            candidate_generation_manifest_sha256=market.manifest_sha256,
+            benchmark_snapshot_sha256=snapshot.sha256,
+            operation_id=key,
+        )
+        return {"generation_manifest_sha256": head.generation_manifest_sha256}
+    finally:
+        database.close()
 
 
 if __name__ == "__main__":

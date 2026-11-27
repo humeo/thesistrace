@@ -96,9 +96,7 @@
 
 访问状态只展示，不增加权限切换器。当前 Operator 的会话保护、邀请投递状态、重发和撤销会话流程均保留。撤销会话不能被写成删除账户或禁用研究员。
 
-本图展示研究员分区；数据运维分区沿用同一页头与浅色控件系统，保留行情/财务/行业各自的日期、范围、任务状态与提交前确认。不得把刷新控件变成一个语义模糊的通用按钮。
-
-入口：`/operator/researchers`、`/operator/data`。实现依据：[OperatorResearchersPage.tsx](../../apps/web/src/operator/OperatorResearchersPage.tsx)。
+入口：`/operator/researchers`。实现依据：[OperatorResearchersPage.tsx](../../apps/web/src/operator/OperatorResearchersPage.tsx)。
 
 ## 交互与实现约束
 

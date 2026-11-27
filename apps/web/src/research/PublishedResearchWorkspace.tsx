@@ -25,7 +25,6 @@ import ProjectConversations from "./ProjectConversations";
 import {useExperiment} from "./ExperimentSummary";
 import ResearchRecords from "./ResearchRecords";
 const DataPage=React.lazy(()=>import("./PublishedData").then(({PublishedData})=>({default:PublishedData})));
-const OperatorData=React.lazy(()=>import("../operator/OperatorDataPage").then(({OperatorDataPage})=>({default:OperatorDataPage})));
 
 function Failed({ error, retry }: { error: Error; retry: () => void }) {
   const {t}=useTranslation("projects");
@@ -35,7 +34,6 @@ function Failed({ error, retry }: { error: Error; retry: () => void }) {
     if (window.location.pathname === "/workspace") params.set("page","workspace");
     if (window.location.pathname === "/daily-tracks") params.set("page","daily-tracks");
     if (window.location.pathname === "/data") params.set("page","data");
-    if (window.location.pathname === "/operator/data") params.set("page","operator-data");
     return <a href={"/auth/login" + (params.size ? "?" + params : "")}>{t("login")}</a>;
   }
   if (error instanceof RequestFailure && [403, 404].includes(error.status)) {
@@ -235,7 +233,6 @@ export default function Workspace() {
   if (account.isPending) return <main className="p-8" role="status">正在打开工作区…</main>;
   if (account.isError) return <main className="p-8"><Failed error={account.error} retry={() => void account.refetch()} /></main>;
   return <BrowserRouter><React.Suspense fallback={<p role="status">正在读取…</p>}><Routes>
-    <Route path="/operator/data" element={<main className="mx-auto max-w-5xl p-8"><OperatorData /></main>} />
     <Route element={<I18nextProvider i18n={consoleLanguage}><ConsoleLayout account={account.data} /></I18nextProvider>}>
       <Route path="/workspace" element={<WorkspaceRoute />} />
       <Route path="/research" element={<ResearchRoute />} />

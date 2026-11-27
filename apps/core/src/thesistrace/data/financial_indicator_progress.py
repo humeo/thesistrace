@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import date
 
-from thesistrace._postgres import PostgresDatabase, PostgresTransaction
+from thesistrace._postgres import PostgresDatabase
 
 
 class FinancialIndicatorProgressStore:
@@ -19,9 +19,19 @@ class FinancialIndicatorProgressStore:
         report_period: str,
         announced_on: str,
     ) -> None:
+        period = date.fromisoformat(report_period)
+        actual = date.fromisoformat(announced_on)
+        if period > actual:
+            raise ValueError("Report cannot be disclosed before its period ends")
         with self._database.transaction() as tx:
-            require_indicator_report(
-                tx, instrument_id, report_period=report_period, announced_on=announced_on
+            tx.execute(
+                """INSERT INTO data.financial_report_targets
+                   (instrument_id, endpoint, report_period, actual_date)
+                   VALUES (%s, 'fina_indicator', %s, %s)
+                   ON CONFLICT (instrument_id, endpoint, report_period) DO UPDATE
+                   SET actual_date=LEAST(financial_report_targets.actual_date,
+                                         EXCLUDED.actual_date)""",
+                (instrument_id, period, actual),
             )
 
     def record_reconciliation(
@@ -97,16 +107,3 @@ class FinancialIndicatorProgressStore:
                 (instrument_id,),
             ).fetchone()
         return None if row is None else row["checked_through"].isoformat()
-
-
-def require_indicator_report(
-    transaction: PostgresTransaction,
-    instrument_id: str,
-    *,
-    report_period: str,
-    announced_on: str,
-) -> None:
-    """Persist an actual disclosure's report period, not its announcement text."""
-    from thesistrace.data.financial_report_progress import require_report
-
-    require_report(transaction, instrument_id, "fina_indicator", report_period, announced_on)

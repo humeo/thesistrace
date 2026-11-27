@@ -108,13 +108,11 @@ test("manual progression keeps the closing account, historical reports and deleg
   const wait=await refresh("still-waiting");
   assert.equal(wait.outcome,"waiting_for_data");assert.equal(wait.reason.missing_input.session,wed);
   assert.ok(["open","close"].includes(wait.reason.missing_input.catalog_id));
-  await env.DB.prepare("INSERT INTO data_versions VALUES(?,?,?,?)").bind(market.gap,market.manifest.catalog_ref,"data/versions/"+market.gap+".json","2098-01-01T00:00:00Z").run();
-  await market.certifyForward(market.gap);
+  await market.publishVersion(market.gap,"2098-01-01T00:00:00Z");
   const missingBasis=await refresh("missing-settlement-basis");
   assert.equal(missingBasis.outcome,"waiting_for_data",JSON.stringify(missingBasis));
   assert.deepEqual(missingBasis.reason.missing_input,{session:tue,catalog_id:"equity.adjustment_factor"});
-  await env.DB.prepare("INSERT INTO data_versions VALUES(?,?,?,?)").bind(market.revised,market.manifest.catalog_ref,"data/versions/"+market.revised+".json","2099-01-01T00:00:00Z").run();
-  await market.certifyForward(market.revised);
+  await market.publishVersion(market.revised,"2099-01-01T00:00:00Z");
   for(let i=0;i<2;i++)assert.equal((await read(path)).decision_through,tue);
   if(process.env.THESISTRACE_TEST_DESKTOP==="1"){
     const {checkTrackingDesktop}=await import("./workspace-desktop.mjs");

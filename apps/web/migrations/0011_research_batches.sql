@@ -1,12 +1,3 @@
-CREATE TABLE IF NOT EXISTS membership_upgrade_0010 (
-  data_ref TEXT PRIMARY KEY NOT NULL,manifest_key TEXT NOT NULL,index_sha256 TEXT NOT NULL CHECK(length(index_sha256)=64)
-);
-CREATE TABLE membership_upgrade_guard (all_memberships_certified INTEGER CHECK(all_memberships_certified=1));
-INSERT INTO membership_upgrade_guard VALUES(NOT EXISTS(
-  SELECT 1 FROM data_versions v LEFT JOIN membership_upgrade_0010 u USING(data_ref)
-  WHERE u.data_ref IS NULL OR u.manifest_key<>v.manifest_key OR length(u.index_sha256)<>64
-));
-DROP TABLE membership_upgrade_guard;
 CREATE TABLE research_batches (
   batch_id TEXT PRIMARY KEY NOT NULL,
   researcher_id TEXT NOT NULL REFERENCES researchers(id),

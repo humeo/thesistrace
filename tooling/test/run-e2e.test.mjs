@@ -21,7 +21,7 @@ for (const mode of ['success', 'test-failure', 'cleanup-failure', 'reverse']) te
     `);
     executable('bin/docker', `
       if (${mode === 'cleanup-failure'} && process.argv[3] === 'ls') process.exit(1);
-      if (process.argv[3] === 'ls') console.log(['initialize','api','research-worker','batch-research-worker','tracking-worker','publication-maintenance-worker','data-operator-worker','auth','agent','web'].map(name => 'thesistrace-test-20260907t000000z-1-aaaaaaaa-' + name).join('\\n'));
+      if (process.argv[3] === 'ls') console.log(['initialize','api','research-worker','batch-research-worker','tracking-worker','publication-maintenance-worker','auth','agent','web'].map(name => 'thesistrace-test-20260907t000000z-1-aaaaaaaa-' + name).join('\\n'));
       require('node:fs').appendFileSync('docker.log', process.argv.slice(2).join(' ') + '\\n');
     `);
     executable('tooling/test/cli.mjs', `

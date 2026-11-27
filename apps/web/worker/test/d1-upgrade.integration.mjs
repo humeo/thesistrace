@@ -66,28 +66,6 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   assert.equal((await query("SELECT name FROM d1_migrations")).length,5);
   assert.deepEqual(await query("SELECT workos_subject,manifest_key FROM researchers JOIN published_results ON id=researcher_id"),
     [{workos_subject:"test-user",manifest_key:"fixture/report.json"}]);
-  const refreshes="0006_dataset_refreshes.sql";
-  await invoke("export","DB","--output","before-refreshes.sql");
-  assert.match(await readFile(path.join(dir,"before-refreshes.sql"),"utf8"),/fixture\/report\.json/);
-  await writeFile(path.join(migrations,refreshes),(await readFile(new URL(refreshes,source),"utf8"))+"\nDROP TABLE deliberately_missing;");
-  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("deliberately_missing"));
-  assert.equal((await query("SELECT 1 FROM sqlite_master WHERE name='dataset_refreshes'")).length,0);
-  await install(refreshes);
-  await apply();
-  await apply();
-  assert.equal((await query("SELECT name FROM d1_migrations")).length,6);
-  assert.equal((await query("SELECT manifest_key FROM published_results"))[0].manifest_key,"fixture/report.json");
-  const inventory="0007_dataset_inventory.sql";
-  await invoke("export","DB","--output","before-inventory.sql");
-  assert.match(await readFile(path.join(dir,"before-inventory.sql"),"utf8"),/fixture\/report\.json/);
-  await writeFile(path.join(migrations,inventory),(await readFile(new URL(inventory,source),"utf8"))+"\nDROP TABLE deliberately_missing;");
-  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("deliberately_missing"));
-  assert.equal((await query("SELECT 1 FROM sqlite_master WHERE name='dataset_inventories'")).length,0);
-  await install(inventory);
-  await apply();
-  await apply();
-  assert.equal((await query("SELECT name FROM d1_migrations")).length,7);
-  assert.equal((await query("SELECT manifest_key FROM published_results"))[0].manifest_key,"fixture/report.json");
   const organization="0008_research_organization.sql";
   await query("INSERT INTO published_results VALUES ('older','owner','experiment','exp','Earlier','2025-01-01','fixture/earlier.json')");
   await query("UPDATE published_results SET published_at='2025-09-01T03:00:00.000002Z' WHERE result_ref='result'");
@@ -101,10 +79,9 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   await apply();
   await apply();
   await query("INSERT INTO published_results VALUES ('backfill','owner','experiment','exp','Backfill','2025-09-01T10:30:00+08:00','fixture/backfill.json')");
-  assert.equal((await query("SELECT name FROM d1_migrations")).length,8);
+  assert.equal((await query("SELECT name FROM d1_migrations")).length,6);
   assert.deepEqual(await query("SELECT id,json_extract(fields,'$.result_ref') AS ref FROM research_list_revisions WHERE resource='experiment'"),
     [{id:"exp",ref:"result"}]);
-  await query("INSERT INTO data_versions VALUES('D1','catalog','fixture/data.json','2025-09-01')");
   await query("INSERT INTO research_folders VALUES('owner','folder_default','Default','default')");
   await query(`INSERT INTO experiments(experiment_id,researcher_id,request_id,request_hash,data_ref,folder_id,kind,name,plan_ref,
     frozen_json,state,result_ref,total_sessions,quota_day,created_at,lease_id) VALUES('exp','owner','req','intent','D1','folder_default',
@@ -135,55 +112,35 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   assert.deepEqual(await query("SELECT json_extract(fields,'$.result_ref') ref FROM research_list_revisions WHERE id='retained' ORDER BY seq"),[
     {ref:"v1"},{ref:"v2"}]);
   assert.deepEqual(await query("SELECT result_ref FROM published_results WHERE owner_id='retained' AND published_sort_time<'2025-01-02T00:00:00.' ORDER BY published_sort_time DESC"),[{result_ref:"v1"}]);
-  assert.equal((await query("SELECT name FROM d1_migrations")).length,9);
-  const settlement="0010_settlement_coverage.sql";
-  await invoke("export","DB","--output","before-settlement.sql");
-  assert.match(await readFile(path.join(dir,"before-settlement.sql"),"utf8"),/data_versions/);
-  const retained=await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref");
-  assert.ok(retained.length);
-  await install(settlement);
-  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("all_settlements_certified"));
-  assert.equal((await query("SELECT name FROM d1_migrations")).length,9);
-  await query("CREATE TABLE settlement_upgrade_0009(data_ref TEXT PRIMARY KEY,manifest_key TEXT NOT NULL,index_sha256 TEXT NOT NULL)");
-  await query("INSERT INTO settlement_upgrade_0009 SELECT data_ref,manifest_key,printf('%064x',1) FROM data_versions");
-  await apply();await apply();
-  assert.deepEqual(await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref"),retained);
-  assert.equal((await query("SELECT name FROM d1_migrations")).length,10);
+  assert.equal((await query("SELECT name FROM d1_migrations")).length,7);
   const batches="0011_research_batches.sql";
   await query("INSERT INTO research_events VALUES('pending-0011','experiment.finished','owner','request-11','experiment-11','failed',NULL,123,NULL)");
   const eventsBefore=await query("SELECT event_id,experiment_id,state,next_delivery,delivered_at FROM research_events ORDER BY event_id");
   await invoke("export","DB","--output","before-batches.sql");
   assert.match(await readFile(path.join(dir,"before-batches.sql"),"utf8"),/pending-0011/);
   await install(batches);
-  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("all_memberships_certified"));
-  await query("CREATE TABLE membership_upgrade_0010(data_ref TEXT PRIMARY KEY,manifest_key TEXT NOT NULL,index_sha256 TEXT NOT NULL)");
-  await query("INSERT INTO membership_upgrade_0010 SELECT data_ref,manifest_key,printf('%064x',1) FROM data_versions");
   await writeFile(path.join(migrations,batches),(await readFile(new URL(batches,source),"utf8"))+"\nDROP TABLE deliberately_missing;\n");
   await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("deliberately_missing"));
   assert.deepEqual(await query("SELECT event_id,experiment_id,state,next_delivery,delivered_at FROM research_events ORDER BY event_id"),eventsBefore);
   assert.equal((await query("SELECT name FROM pragma_table_info('research_events') WHERE name='batch_id'")).length,0);
   await install(batches);
   await apply();await apply();
-  assert.equal((await query("SELECT name FROM d1_migrations")).length,11);
+  assert.equal((await query("SELECT name FROM d1_migrations")).length,8);
   assert.deepEqual(await query("SELECT event_id,experiment_id,state,next_delivery,delivered_at FROM research_events ORDER BY event_id"),eventsBefore);
 
   const tracking="0012_forward_tests.sql";
   await query("INSERT INTO published_results VALUES ('prior-track','owner','forward_test','prior','Tracked','2025-01-01','prior/manifest.json')");
   await query("INSERT INTO report_evidence(evidence_ref,result_ref,table_name,availability,object_key) VALUES ('old-event','prior-track','execution_events','available','prior/events')");
   await invoke("export","DB","--output","before-tracking.sql");
-  assert.match(await readFile(path.join(dir,"before-tracking.sql"),"utf8"),/data_versions/);
+  assert.match(await readFile(path.join(dir,"before-tracking.sql"),"utf8"),/prior-track/);
   await install(tracking);
-  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("all_forward_inputs_certified"));
-  await query("CREATE TABLE forward_upgrade_0011(data_ref TEXT PRIMARY KEY,manifest_key TEXT NOT NULL,index_sha256 TEXT NOT NULL)");
-  await query("INSERT INTO forward_upgrade_0011 SELECT data_ref,manifest_key,printf('%064x',1) FROM data_versions");
   await writeFile(path.join(migrations,tracking),(await readFile(new URL(tracking,source),"utf8"))+"\nDROP TABLE deliberately_missing;\n");
   await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("deliberately_missing"));
   assert.equal((await query("SELECT name FROM sqlite_master WHERE name='forward_tests'")).length,0);
   await install(tracking);await apply();await apply();
-  assert.equal((await query("SELECT name FROM d1_migrations")).length,12);
+  assert.equal((await query("SELECT name FROM d1_migrations")).length,9);
   assert.deepEqual(await query("SELECT series FROM tracking_report_segments WHERE result_ref=\u0027prior-track\u0027"),[{series:"report/prior-track"}]);
   assert.deepEqual(await query("SELECT expires_at FROM report_evidence WHERE evidence_ref=\u0027old-event\u0027"),[{expires_at:null}]);
-  assert.deepEqual(await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref"),retained);
 
   const recovery="0013_storage_recovery.sql";
   await invoke("export","DB","--output","before-reconciliation.sql");
@@ -192,8 +149,7 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("deliberately_missing"));
   assert.equal((await query("SELECT name FROM sqlite_master WHERE name='restored_requests'")).length,0);
   await install(recovery);await apply();await apply();
-  assert.equal((await query("SELECT name FROM d1_migrations")).length,13);
-  assert.deepEqual(await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref"),retained);
+  assert.equal((await query("SELECT name FROM d1_migrations")).length,10);
   const imported="0014_retained_research.sql";
   await invoke("export","DB","--output","before-retained.sql");
   await writeFile(path.join(migrations,imported),(await readFile(new URL(imported,source),"utf8"))+"\nDROP TABLE deliberately_missing;\n");
@@ -201,61 +157,6 @@ test("Wrangler upgrades a populated D1, rolls back a failed version and applies 
   assert.equal((await query("SELECT name FROM sqlite_master WHERE name='retained_workspace_import'")).length,0);
   await install(imported);await apply();await apply();
   assert.equal((await query("SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1"))[0].name,imported);
-  assert.deepEqual(await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref"),retained);
-  const roles = "0015_compute_node_roles.sql";
-  const digest = "a".repeat(64);
-  await query(`INSERT INTO compute_nodes(node_id,token_sha256) VALUES ('retained-node','${digest}')`);
-  await invoke("export", "DB", "--output", "before-node-roles.sql");
-  assert.ok((await readFile(path.join(dir, "before-node-roles.sql"), "utf8")).includes(digest));
-  await writeFile(path.join(migrations, roles), (await readFile(new URL(roles, source), "utf8")) + "\nDROP TABLE deliberately_missing;\n");
-  await assert.rejects(apply, error => (error.stdout + error.stderr).includes("deliberately_missing"));
-  assert.equal((await query("SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1"))[0].name, imported);
-  assert.deepEqual(await query("SELECT name FROM pragma_table_info('compute_nodes') WHERE name='role'"), []);
-  await install(roles);
-  await apply();
-  await apply();
-  assert.deepEqual(await query("SELECT token_sha256,role FROM compute_nodes WHERE node_id='retained-node'"), [{token_sha256: digest, role: null}]);
-  assert.equal((await query("SELECT count(*) n FROM d1_migrations WHERE name='0015_compute_node_roles.sql'"))[0].n, 1);
-  assert.deepEqual(await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref"), retained);
-});
-
-test("receipt migration preserves published inventories and queued requests and rejects active legacy leases",async t=>{
-  const {dir,invoke,apply,query,install}=await migrationHarness(t);
-  const roles="0015_compute_node_roles.sql";
-  const receipts="0016_dataset_publication_receipts.sql";
-  const digest="a".repeat(64);
-  for(const name of (await readdir(source)).sort()){
-    if(name.endsWith(".sql") && name<=roles) await install(name);
-  }
-  await apply();
-  await query("INSERT INTO data_versions VALUES('D1','catalog','fixture/data.json','2025-09-01')");
-  const retained=await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref");
-  await query(`INSERT INTO dataset_refreshes(idempotency_key,as_of,requested_by,status,lease_id,lease_expires,verified_pages)
-    VALUES ('old-running','2025-09-01T10:00:00Z','test-user','running','old-lease',unixepoch()+600,1),
-           ('queued','2025-09-01T10:00:00Z','test-user','accepted',NULL,NULL,0),
-           ('published','2025-09-01T10:00:00Z','test-user','running','published-lease',0,1)`);
-  await query(`UPDATE dataset_refreshes SET status='succeeded',outcome='published',
-    published_ref=(SELECT data_ref FROM data_versions ORDER BY data_ref LIMIT 1),release_sha256='${digest}'
-    WHERE idempotency_key='published'`);
-  await query("INSERT INTO dataset_inventory_members VALUES ('old-lease','data/old',1)");
-  const inventories=await query("SELECT * FROM dataset_inventories ORDER BY data_ref");
-  assert.ok(inventories.some(row=>row.lease_id==="published-lease"&&row.release_sha256===digest));
-  await invoke("export","DB","--output","before-publication-receipts.sql");
-  assert.match(await readFile(path.join(dir,"before-publication-receipts.sql"),"utf8"),/old-lease/);
-  await install(receipts);
-  await assert.rejects(apply,error=>(error.stdout+error.stderr).includes("no_active_legacy_leases"));
-  assert.equal((await query("SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1"))[0].name,roles);
-  assert.equal((await query("SELECT object_key FROM dataset_inventory_members WHERE lease_id='old-lease'"))[0].object_key,"data/old");
-  assert.deepEqual(await query("SELECT name FROM sqlite_master WHERE name='dataset_publication_upgrade_guard'"),[]);
-  await query("UPDATE dataset_refreshes SET lease_expires=0 WHERE idempotency_key='old-running'");
-  await apply();
-  await apply();
-  assert.equal((await query("SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 1"))[0].name,receipts);
-  assert.deepEqual(await query("SELECT name FROM sqlite_master WHERE name='dataset_inventory_members'"),[]);
-  assert.deepEqual(await query("SELECT name FROM pragma_table_info('dataset_refreshes') WHERE name='verified_pages'"),[]);
-  assert.deepEqual(await query("SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref"),retained);
-  assert.deepEqual(await query("SELECT * FROM dataset_inventories ORDER BY data_ref"),inventories);
-  assert.deepEqual(await query("SELECT status FROM dataset_refreshes WHERE idempotency_key='queued'"),[{status:"accepted"}]);
 });
 
 test("historical report deadline upgrade leaves daily tracking alone and requires drained experiments",async t=>{
@@ -267,7 +168,6 @@ test("historical report deadline upgrade leaves daily tracking alone and require
   await apply();
   await query("INSERT INTO researchers(id,workos_subject) VALUES ('owner','retention-user')");
   await query("INSERT INTO research_folders(researcher_id,id,name,kind) VALUES ('owner','folder_default','Default','default')");
-  await query("INSERT INTO data_versions VALUES ('data','catalog','fixture/data.json','2025-09-01')");
   await query(`INSERT INTO experiments (experiment_id,researcher_id,request_id,request_hash,data_ref,folder_id,
     kind,name,plan_ref,frozen_json,total_sessions,quota_day,created_at)
     VALUES ('pending','owner','request','hash','data','folder_default','factor_evaluation',
@@ -305,7 +205,6 @@ test("tracking directory upgrade freezes existing and future names and preserves
   await apply();
   await query("INSERT INTO researchers(id,workos_subject) VALUES('owner','researcher')");
   await query("INSERT INTO research_folders(researcher_id,id,name,kind) VALUES('owner','folder_default','默认','default')");
-  await query("INSERT INTO data_versions VALUES('D1','catalog','fixture/data.json','2025-01-01')");
   await query("INSERT INTO published_results VALUES('R','owner','experiment','E','低波动组合','2025-01-02','fixture/r.json')");
   await query(`INSERT INTO experiments(experiment_id,researcher_id,request_id,request_hash,data_ref,folder_id,kind,name,plan_ref,frozen_json,total_sessions,quota_day,created_at,state,result_ref)
     VALUES('E','owner','start-e','hash','D1','folder_default','strategy_backtest','低波动组合','P','{}',1,'2025-01-02','2025-01-02','succeeded','R')`);

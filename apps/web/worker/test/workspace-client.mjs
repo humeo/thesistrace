@@ -29,7 +29,7 @@ export async function workspaceClient(t,bindings,initialize = env => applyMigrat
     WORKOS_CONNECT_CLIENT_SECRET: "test-introspection",
     WORKOS_COOKIE_PASSWORD: crypto.randomUUID(),
   };
-  env.DATASETS=fixtureDatasetBinding(()=>env.REPORTS,()=>env.DB);
+  env.DATASETS=fixtureDatasetBinding(env.REPORTS);
   await initialize(env);
 
   const { privateKey, publicKey } = await generateKeyPair("RS256");

@@ -1,18 +1,11 @@
 ALTER TABLE researchers ADD COLUMN plan_tier TEXT NOT NULL DEFAULT 'free' CHECK (plan_tier IN ('free','pro','max'));
 
-CREATE TABLE data_versions (
-    data_ref TEXT PRIMARY KEY NOT NULL,
-    catalog_ref TEXT NOT NULL,
-    manifest_key TEXT UNIQUE NOT NULL,
-    published_at TEXT NOT NULL
-);
-
 CREATE TABLE experiments (
     experiment_id TEXT PRIMARY KEY NOT NULL,
     researcher_id TEXT NOT NULL REFERENCES researchers(id),
     request_id TEXT NOT NULL,
     request_hash TEXT NOT NULL,
-    data_ref TEXT NOT NULL REFERENCES data_versions(data_ref),
+    data_ref TEXT NOT NULL,
     folder_id TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('factor_evaluation', 'strategy_backtest')),
     name TEXT NOT NULL,

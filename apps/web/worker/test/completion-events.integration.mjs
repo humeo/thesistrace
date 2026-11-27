@@ -62,7 +62,7 @@ test("a Pi research tool returns its receipt immediately and admits each termina
     return row.experiment_id;
   }
   const machineToken=crypto.randomUUID();
-  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'research')")
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256) VALUES(?,?)")
     .bind("test-node",createHash("sha256").update(machineToken).digest("hex")).run();
   const machine=(path,value)=>app.fetch(new Request("https://product.example/internal/compute/"+path,{
     method:"POST",headers:{Authorization:"Bearer "+machineToken},...(value && {body:JSON.stringify(value)})}),env);

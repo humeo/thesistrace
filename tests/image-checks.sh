@@ -282,60 +282,10 @@ verify_tushare_secret_scope() {
       return 1
     fi
   done
-  worker_id="$project_name-data-operator-worker-1"
-  worker_environment=$(docker inspect \
-    --format '{{range .Config.Env}}{{println .}}{{end}}' "$worker_id") \
-    || return 1
-  printf '%s\n' "$worker_environment" \
-    | grep -q '^THESISTRACE_TUSHARE_TOKEN=' \
-    || return 1
   browser_html=$(curl --fail --silent --show-error "$public_origin/data") \
     || return 1
   if printf '%s' "$browser_html" | grep -Fq "$tushare_test_token"; then
     echo "Tushare Secret escaped into browser state" >&2
-    return 1
-  fi
-}
-
-verify_data_operator_worker_secret_rejection() {
-  for scenario in missing placeholder; do
-    case "$scenario" in
-      missing) token= ;;
-      placeholder) token=placeholder-image-smoke-token ;;
-    esac
-    stdout="$evidence_dir/data-operator-worker-$scenario-token.stdout.json"
-    stderr="$evidence_dir/data-operator-worker-$scenario-token.stderr.log"
-    if compose_run \
-      -e "THESISTRACE_TUSHARE_TOKEN=$token" \
-      data-operator-worker thesistrace-data-operator worker \
-      >"$stdout" 2>"$stderr"; then
-      echo "Data Operator Worker accepted a $scenario Tushare credential" >&2
-      return 1
-    fi
-    if ! grep -E '"code"[[:space:]]*:[[:space:]]*"WORKER_TUSHARE_TOKEN_INVALID"' \
-      "$stdout" "$stderr" >/dev/null; then
-      echo "Data Operator Worker did not report the $scenario credential failure" >&2
-      return 1
-    fi
-  done
-  verify_image_health data-operator-secret-rejected
-}
-
-verify_single_data_operator_worker() {
-  worker_ids=$(compose ps --status running --quiet data-operator-worker)
-  worker_count=$(printf '%s\n' "$worker_ids" | sed '/^$/d' | wc -l | tr -d ' ')
-  test "$worker_count" = 1 || {
-    echo "expected exactly one running Data Operator Worker, found $worker_count" >&2
-    return 1
-  }
-  worker_id=$(printf '%s\n' "$worker_ids" | sed -n '1p')
-  docker inspect --format '{{json .Config.Cmd}}' "$worker_id" \
-    >"$evidence_dir/data-operator-worker-command.json"
-  grep -F 'thesistrace-data-operator' \
-    "$evidence_dir/data-operator-worker-command.json" >/dev/null
-  grep -F 'worker' "$evidence_dir/data-operator-worker-command.json" >/dev/null
-  if grep -F -- '--once' "$evidence_dir/data-operator-worker-command.json" >/dev/null; then
-    echo "Production Data Operator Worker is running as a one-shot command" >&2
     return 1
   fi
 }
@@ -434,6 +384,6 @@ print(json.dumps({
 }
 
 case "${1:-}" in
-  verify_image_health | verify_caddy_single_origin | verify_caddy_backend_independence | run_mcp_image_smoke | capture_stopped_api_state | verify_service_readiness_outage | verify_dataset_readiness_outage | verify_worker_capacity_rejection | verify_tushare_secret_scope | verify_data_operator_worker_secret_rejection | verify_single_data_operator_worker | verify_research_child_cgroup_oom_detection) "$@" ;;
+  verify_image_health | verify_caddy_single_origin | verify_caddy_backend_independence | run_mcp_image_smoke | capture_stopped_api_state | verify_service_readiness_outage | verify_dataset_readiness_outage | verify_worker_capacity_rejection | verify_tushare_secret_scope | verify_research_child_cgroup_oom_detection) "$@" ;;
   *) echo "unknown final-image check" >&2; exit 2 ;;
 esac

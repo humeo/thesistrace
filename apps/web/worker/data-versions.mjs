@@ -1,5 +1,5 @@
 import {ResearchError} from "./errors.mjs";
-import {datasetDocument,selectDatasetCoverage} from "./dataset-documents.mjs";
+import {queryReleases,resolveRelease,selectDatasetCoverage,verifiedDatasetJson} from "./dataset-documents.mjs";
 import {contentHash} from "./experiment-intent.mjs";
 
 export class SnapshotCoverageError extends ResearchError {
@@ -22,19 +22,16 @@ export function requireFamilyCoverage(manifest,family,first,history,end) {
   }
 }
 
-export async function readLanguageCatalog(env,catalogRef){
-  const file=await datasetDocument(env,"data/catalogs/"+catalogRef+".json");
-  const catalog=file && await file.json();
-  if(catalog?.catalog_ref!==catalogRef || !Array.isArray(catalog.entries))
+export async function readLanguageCatalog(env,row){
+  const catalog=await verifiedDatasetJson(env,"data/catalogs/"+row.catalog_ref+".json",row.catalog_sha256);
+  if(catalog?.catalog_ref!==row.catalog_ref || !Array.isArray(catalog.entries))
     throw new ResearchError("TEMPORARILY_UNAVAILABLE","Published field catalog is unavailable");
   return catalog;
 }
 
 export async function readPublishedData(env,row) {
-  const object=await datasetDocument(env,row.manifest_key);
-  if (!object) throw new ResearchError("TEMPORARILY_UNAVAILABLE","Published data manifest is unavailable");
-  const manifest=await object.json();
-  if (manifest.data_ref!==row.data_ref || manifest.catalog_ref!==row.catalog_ref) {
+  const manifest=await verifiedDatasetJson(env,row.manifest_key,row.admission_sha256);
+  if (manifest?.data_ref!==row.data_ref || manifest.catalog_ref!==row.catalog_ref) {
     throw new ResearchError("TEMPORARILY_UNAVAILABLE","Published data manifest differs from its index");
   }
   if(/^data_[0-9a-f]{64}$/.test(row.data_ref)){
@@ -47,22 +44,22 @@ export async function readPublishedData(env,row) {
 }
 
 export async function catalogVersion(env,dataRef,catalogRef) {
-  const db=env.DB;
-  const row=dataRef ? await db.prepare("SELECT * FROM data_versions WHERE data_ref=?").bind(dataRef).first() :
-    catalogRef ? await db.prepare("SELECT * FROM data_versions WHERE catalog_ref=? ORDER BY published_at DESC,data_ref DESC LIMIT 1").bind(catalogRef).first() :
-      await db.prepare("SELECT * FROM data_versions ORDER BY published_at DESC,data_ref DESC LIMIT 1").first();
+  const row=await resolveRelease(env,dataRef,catalogRef);
   if (!row) throw new ResearchError(dataRef || !catalogRef ? "DATA_REF_UNAVAILABLE" : "NOT_FOUND","Published data or catalog was not found");
   if (catalogRef && catalogRef!==row.catalog_ref) throw new ResearchError("INVALID_INPUT","Requested catalog differs from the data version","/catalog_ref");
   return {row,manifest:await readPublishedData(env,row)};
 }
 
-// Published rows are immutable. Seek backwards only when an input is missing from a newer snapshot.
-export async function selectResearchData(env,dataRef,catalogRef,period,inspect,verify) {
-  const db=env.DB;
-  let row=dataRef ? await db.prepare("SELECT * FROM data_versions WHERE data_ref=?").bind(dataRef).first() :
-    await db.prepare("SELECT * FROM data_versions WHERE catalog_ref=? ORDER BY published_at DESC,data_ref DESC LIMIT 1").bind(catalogRef).first();
+export async function researchRelease(env,dataRef,catalogRef) {
+  const row=await resolveRelease(env,dataRef,catalogRef);
   if(!row) throw new ResearchError("DATA_REF_UNAVAILABLE","No published data version is available","/run/data_ref");
   if(row.catalog_ref!==catalogRef) throw new ResearchError("INVALID_PLAN","Catalog does not match the selected data","/plan/catalog_ref");
+  return row;
+}
+
+// Published rows are immutable. Seek backwards only when an input is missing from a newer snapshot.
+export async function selectResearchData(env,row,run,inspect,verify) {
+  const catalogRef=row.catalog_ref;
   let firstError;
   const missingFields=new Set();
   const missingCoverage=new Map();
@@ -77,7 +74,7 @@ export async function selectResearchData(env,dataRef,catalogRef,period,inspect,v
       return {row,manifest,value};
     }
     catch(error){
-      if(dataRef || !(error instanceof SnapshotCoverageError)) throw error;
+      if(run.data_ref || !(error instanceof SnapshotCoverageError)) throw error;
       firstError??=error;
       const newField=error.field && !missingFields.has(error.field);
       const predicate=error.coverage && JSON.stringify(error.coverage);
@@ -90,13 +87,11 @@ export async function selectResearchData(env,dataRef,catalogRef,period,inspect,v
       }
     }
     while(!candidates.length){
-      const matches=await db.prepare(`SELECT * FROM data_versions WHERE catalog_ref=? AND (published_at,data_ref)<(?,?)
-        ORDER BY published_at DESC,data_ref DESC LIMIT 256`)
-        .bind(catalogRef,cursor.published_at,cursor.data_ref).all();
-      const page=matches.results;
+      const page=await queryReleases(env,{mode:"history",catalog_ref:catalogRef,
+        before:{published_at:cursor.published_at,data_ref:cursor.data_ref},limit:256});
       if(!page.length)throw firstError;
       cursor=page.at(-1);
-      const {eligible,incomplete}=await selectDatasetCoverage(env,page.map(item=>item.data_ref),period,
+      const {eligible,incomplete}=await selectDatasetCoverage(env,page.map(item=>item.data_ref),run.period,
         [...missingFields],[...missingCoverage.values()]);
       candidates=page.filter(item=>eligible.has(item.data_ref));
       if(incomplete)candidates.push(null);

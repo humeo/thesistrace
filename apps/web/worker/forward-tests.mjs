@@ -51,8 +51,8 @@ export async function startForward(env,actor,raw){
   const old=await previous(db,actor,owner,"start",command,hash);
   if(old)return old;
   const scopes=new Set(),useScope=scope=>{requireScopes(actor,[scope]);scopes.add(scope);};
-  const {manifest,frozen}=await forwardInputs(env,owner,plan,{mode:"forward",initial_state,data_source_ref},useScope);
-  const {days}=await trackingCalendar(env,manifest),now=new Date(),id=crypto.randomUUID(),first=firstSession(days,now);
+  const {row,manifest,frozen}=await forwardInputs(env,owner,plan,{mode:"forward",initial_state,data_source_ref},useScope);
+  const {days}=await trackingCalendar(env,manifest,row),now=new Date(),id=crypto.randomUUID(),first=firstSession(days,now);
   const receipt={forward_test_id:id,request_id,replayed:false,state:"active",registered_at:now.toISOString(),first_session:first,
     plan_ref:frozen.plan_ref,signals:frozen.signals,evidence_policy:frozen.evidence_policy};
   const [insert]=await db.batch([
@@ -133,7 +133,7 @@ export async function refreshForward(env,actor,raw){
     const {row:version,manifest}=await catalogVersion(env,existing?JSON.parse(existing.target_json).data_ref:undefined,frozen.plan.catalog_ref);
     const now=new Date(),stamp=now.toISOString();
     let {target,reason,through}=existing?{target:JSON.parse(existing.target_json),reason:JSON.parse(existing.after_target_gap),through:row.data_through}:
-      readyInterval(row,frozen,manifest,await trackingCalendar(env,manifest),now);
+      readyInterval(row,frozen,manifest,await trackingCalendar(env,manifest,version),now);
     if(!existing && target && row.result_ref){
       const gap=await trackingBasisGap(env,row,manifest);
       if(gap){target=null;reason=gap;}

@@ -19,7 +19,7 @@ THESISTRACE_S3_SECRET_ACCESS_KEY=fixture-secret
 THESISTRACE_TUSHARE_TOKEN=fixture-vendor-key
 THESISTRACE_RESEARCH_NODE_A_TOKEN=distinct-fixture-research-node-a-0001
 THESISTRACE_RESEARCH_NODE_B_TOKEN=distinct-fixture-research-node-b-0002
-THESISTRACE_DATA_NODE_TOKEN=distinct-fixture-dataset-node-c-0003
+THESISTRACE_DATA_VOLUME=retained-production-data
 """
 
 

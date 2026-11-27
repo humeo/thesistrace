@@ -6,7 +6,6 @@ import { OperatorAssignmentService } from "./operator-assignment.js";
 import {
   OperatorCodeInvalidError,
   OperatorProofInvalidError,
-  OperatorProofNotFoundError,
   OperatorProofService,
   type OperatorProofClaim,
 } from "./operator-proof.js";
@@ -71,34 +70,6 @@ describe.sequential("Auth Operator Proof", () => {
     await runtimePool.end();
     await owner.query("DROP SCHEMA IF EXISTS auth CASCADE");
     await owner.end();
-  });
-
-  it("authorizes every Data Refresh proof without email while rejecting a revoked Operator", async () => {
-    const proofService = new OperatorProofService({
-      clock: () => now,
-      pool: runtimePool,
-      verifyCode: async () => { throw new OperatorCodeInvalidError(); },
-    });
-    const requests = [
-      { operation: "data.refresh.dataset.submit", asOf: "2026-08-11T18:00:00+08:00", idempotencyKey: "market-no-email" },
-      { operation: "data.refresh.financial.submit", observationThroughSession: "2026-08-11", idempotencyKey: "financial-no-email" },
-      { operation: "data.refresh.industry.submit", observationThroughSession: "2026-08-11", idempotencyKey: "industry-no-email" },
-      { operation: "data.refresh.cancel", kind: "market", sourceIdempotencyKey: "market-cancel-no-email", target: "2026-08-11T10:00:00+00:00" },
-      { operation: "data.refresh.retry", kind: "financial", newIdempotencyKey: "financial-retry-no-email", sourceIdempotencyKey: "financial-failed-no-email", target: "2026-08-11" },
-    ] as const;
-    for (const request of requests) {
-      const confirmed = await proofService.confirm(principal(), request);
-      await expect(proofService.consumeExternal(principal(), {
-        ...request, proof: confirmed.proof,
-      })).resolves.toBe("consumed");
-    }
-    await expect(proofService.confirm(principal(), {
-      operation: "researcher.sessions.revoke", researcherId: targetResearcherId, otp: "000000",
-    })).rejects.toBeInstanceOf(OperatorCodeInvalidError);
-    await owner.query("DELETE FROM auth.operator_assignment");
-    for (const request of requests) {
-      await expect(proofService.confirm(principal(), request)).rejects.toBeInstanceOf(OperatorProofNotFoundError);
-    }
   });
 
   it("binds a 60-second opaque proof to exact request, operation, and Login Session", async () => {
@@ -172,221 +143,6 @@ describe.sequential("Auth Operator Proof", () => {
     ).toMatchObject({
       rows: [{ operation: "researcher.sessions.revoke", state: "consumed" }],
     });
-  });
-
-  it("consumes one exact Market submission proof and admits only duplicate delivery", async () => {
-    const proofService = service();
-    const request = {
-      asOf: "2026-08-11T18:00:00+08:00",
-      idempotencyKey: "market-20260811T180000+0800",
-      operation: "data.refresh.dataset.submit" as const,
-    };
-    const confirmed = await proofService.confirm(principal(), {
-      ...request,
-    });
-
-    await expect(
-      proofService.consumeExternal(principal(), {
-        ...request,
-        proof: confirmed.proof,
-      }),
-    ).resolves.toBe("consumed");
-    await expect(
-      proofService.consumeExternal(principal(), {
-        ...request,
-        proof: confirmed.proof,
-      }),
-    ).resolves.toBe("duplicate");
-    await expect(
-      proofService.consumeExternal(principal(), {
-        ...request,
-        asOf: "2026-08-11T19:00:00+08:00",
-        proof: confirmed.proof,
-      }),
-    ).rejects.toEqual(new OperatorProofInvalidError());
-    await expect(
-      proofService.consumeExternal(principal(), {
-        ...request,
-        idempotencyKey: "different-market-key",
-        proof: confirmed.proof,
-      }),
-    ).rejects.toEqual(new OperatorProofInvalidError());
-    expect(
-      await owner.query<{ operation: string; state: string }>(
-        "SELECT operation, state FROM auth.operator_proof",
-      ),
-    ).toMatchObject({
-      rows: [{ operation: "data.refresh.dataset.submit", state: "consumed" }],
-    });
-
-    now = new Date("2026-08-29T06:01:00.000Z");
-    await expect(
-      proofService.consumeExternal(principal(), {
-        ...request,
-        proof: confirmed.proof,
-      }),
-    ).rejects.toEqual(new OperatorProofInvalidError());
-  });
-
-  it("binds one Financial submission proof to the exact Session and key", async () => {
-    const proofService = service();
-    const request = {
-      idempotencyKey: "financial-20260814-custom",
-      observationThroughSession: "2026-08-14",
-      operation: "data.refresh.financial.submit" as const,
-    };
-    const confirmed = await proofService.confirm(principal(), {
-      ...request,
-    });
-
-    await expect(
-      proofService.consumeExternal(principal(), {
-        ...request,
-        observationThroughSession: "2026-08-13",
-        proof: confirmed.proof,
-      }),
-    ).rejects.toEqual(new OperatorProofInvalidError());
-    await expect(
-      proofService.consumeExternal(principal(), {
-        ...request,
-        proof: confirmed.proof,
-      }),
-    ).resolves.toBe("consumed");
-    await expect(
-      proofService.consumeExternal(principal(), {
-        ...request,
-        proof: confirmed.proof,
-      }),
-    ).resolves.toBe("duplicate");
-
-    const earliestPythonDate = {
-      idempotencyKey: "financial-python-date-boundary",
-      observationThroughSession: "0001-01-01",
-      operation: "data.refresh.financial.submit" as const,
-    };
-    const earliestConfirmed = await proofService.confirm(principal(), {
-      ...earliestPythonDate,
-    });
-    await expect(
-      proofService.consumeExternal(principal(), {
-        ...earliestPythonDate,
-        proof: earliestConfirmed.proof,
-      }),
-    ).resolves.toBe("consumed");
-
-    await expect(
-      proofService.confirm(principal(), {
-        ...earliestPythonDate,
-        idempotencyKey: "financial-year-zero",
-        observationThroughSession: "0000-01-01",
-      }),
-    ).rejects.toEqual(new OperatorProofInvalidError());
-  });
-
-  it("binds one Industry submission proof to the exact Session and key", async () => {
-    const proofService = service();
-    const request = {
-      idempotencyKey: "industry-20260814-custom",
-      observationThroughSession: "2026-08-14",
-      operation: "data.refresh.industry.submit" as const,
-    };
-    const confirmed = await proofService.confirm(principal(), {
-      ...request,
-    });
-
-    await expect(
-      proofService.consumeExternal(principal(), {
-        ...request,
-        observationThroughSession: "2026-08-13",
-        proof: confirmed.proof,
-      }),
-    ).rejects.toEqual(new OperatorProofInvalidError());
-    await expect(
-      proofService.consumeExternal(principal(), {
-        ...request,
-        proof: confirmed.proof,
-      }),
-    ).resolves.toBe("consumed");
-    await expect(
-      proofService.consumeExternal(principal(), {
-        ...request,
-        proof: confirmed.proof,
-      }),
-    ).resolves.toBe("duplicate");
-  });
-
-  it("binds one Cancel proof to the exact source receipt, kind, and target", async () => {
-    const proofService = service();
-    const request = {
-      kind: "market" as const,
-      operation: "data.refresh.cancel" as const,
-      sourceIdempotencyKey: "market-cancel-source",
-      target: "2026-08-11T10:00:00+00:00",
-    };
-    const confirmed = await proofService.confirm(principal(), request);
-
-    for (const mismatch of [
-      { ...request, sourceIdempotencyKey: "different-source" },
-      { ...request, kind: "financial" as const },
-      { ...request, target: "2026-08-11T11:00:00+00:00" },
-    ]) {
-      await expect(
-        proofService.consumeExternal(principal(), {
-          ...mismatch,
-          proof: confirmed.proof,
-        }),
-      ).rejects.toEqual(new OperatorProofInvalidError());
-    }
-    await expect(
-      proofService.consumeExternal(principal(), {
-        ...request,
-        proof: confirmed.proof,
-      }),
-    ).resolves.toBe("consumed");
-    await expect(
-      proofService.consumeExternal(principal(), {
-        ...request,
-        proof: confirmed.proof,
-      }),
-    ).resolves.toBe("duplicate");
-  });
-
-  it("binds one Retry proof to the exact source, target, and new key", async () => {
-    const proofService = service();
-    const request = {
-      kind: "industry" as const,
-      newIdempotencyKey: "industry-retry-new",
-      operation: "data.refresh.retry" as const,
-      sourceIdempotencyKey: "industry-failed-source",
-      target: "2026-08-14",
-    };
-    const confirmed = await proofService.confirm(principal(), request);
-
-    for (const mismatch of [
-      { ...request, sourceIdempotencyKey: "different-source" },
-      { ...request, newIdempotencyKey: "different-new-key" },
-      { ...request, kind: "financial" as const },
-      { ...request, target: "2026-08-13" },
-    ]) {
-      await expect(
-        proofService.consumeExternal(principal(), {
-          ...mismatch,
-          proof: confirmed.proof,
-        }),
-      ).rejects.toEqual(new OperatorProofInvalidError());
-    }
-    await expect(
-      proofService.consumeExternal(principal(), {
-        ...request,
-        proof: confirmed.proof,
-      }),
-    ).resolves.toBe("consumed");
-    await expect(
-      proofService.consumeExternal(principal(), {
-        ...request,
-        proof: confirmed.proof,
-      }),
-    ).resolves.toBe("duplicate");
   });
 
   it("starts the lifetime after session locking and rejects expiry reached behind a proof lock", async () => {
@@ -483,14 +239,6 @@ describe.sequential("Auth Operator Proof", () => {
         input: {
           researcherId: "00000000-0000-4000-8000-000000000099",
           operation: "researcher.sessions.revoke" as const,
-          proof: confirmed.proof,
-        },
-      },
-      {
-        ...principal(),
-        input: {
-          asOf: "2026-08-11T10:00:00Z", idempotencyKey: "wrong-operation",
-          operation: "data.refresh.dataset.submit" as const,
           proof: confirmed.proof,
         },
       },

@@ -3,7 +3,7 @@
 ## Identity and Access
 
 **Operator**:
-The Researcher entrusted with managing Researcher access and the shared Canonical Data used for research.
+The Researcher entrusted with managing Researcher access and Login Sessions.
 _避免混用_: Research Ownership, ordinary Researcher access
 
 **Operator Capability**:
@@ -775,16 +775,8 @@ The initial preparation of Canonical Data that establishes the first Data Genera
 _避免混用_: Data Refresh, research admission
 
 **Data Refresh**:
-An Operator-requested update that prepares Market, Financial and Industry data, validates changed business data against the exact accepted predecessor, and publishes one complete validated Data Generation with its Benchmark Snapshot, confirms no change, or leaves the accepted version unchanged on failure. Unchanged immutable historical partitions reuse their accepted validation; a full stored-history audit is separate from Refresh.
+A server-side update through a specified market date that prepares Market, Financial and Industry data, validates changed business data against the exact accepted predecessor, and publishes one complete validated Data Generation with its Benchmark Snapshot, confirms no change, or leaves the accepted version unchanged on failure. Unchanged immutable historical partitions reuse their accepted validation; a full stored-history audit is separate from Refresh.
 _避免混用_: DailyTrack Refresh, ResearchRun, completed publication on submission
-
-**Data Refresh Operation**:
-The accepted fixed-date request, preparation progress, attempts and eventual publication outcome of one complete Data Refresh.
-_避免混用_: Published Data Generation, an automatic recurring update
-
-**Data Refresh Retry**:
-A new attempt to complete a failed Data Refresh Operation with the same request, reusing only valid preparation from the same source Data Generation.
-_避免混用_: A changed target date, reopening published data, partial publication
 
 **Market Refresh**:
 The Data Refresh preparation stage that advances end-of-day market families and the required Benchmark Snapshot.

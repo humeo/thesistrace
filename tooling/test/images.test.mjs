@@ -7,7 +7,7 @@ const source = 'thesistrace-test-20260930t000000z-2-bbbbbbbb';
 
 test('image reuse and release cover every isolated runtime role, preserving other owners', async () => {
   const commands = [];
-  const owned = ['initialize', 'api', 'research-worker', 'batch-research-worker', 'tracking-worker', 'publication-maintenance-worker', 'data-operator-worker', 'auth', 'agent', 'web'].map(role => `${project}-${role}`);
+  const owned = ['initialize', 'api', 'research-worker', 'batch-research-worker', 'tracking-worker', 'publication-maintenance-worker', 'auth', 'agent', 'web'].map(role => `${project}-${role}`);
   const images = new TestImages(project, async (_, args) => {
     commands.push(args);
     return args[1] === 'ls' ? [...owned, `${source}-api`, `${project}-unrelated`].join('\n') : '';

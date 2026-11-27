@@ -1,7 +1,6 @@
-import {sha256} from "./sha256.mjs";
 import {dataSource} from "./catalog.mjs";
 import {catalogVersion} from "./data-versions.mjs";
-import {datasetDocument} from "./dataset-documents.mjs";
+import {verifiedDatasetJson} from "./dataset-documents.mjs";
 import {ResearchError} from "./errors.mjs";
 import {contentHash} from "./experiment-intent.mjs";
 import {resolvePlan,resolveSignal} from "./experiments.mjs";
@@ -17,27 +16,22 @@ export async function forwardInputs(env,owner,input,context,useScope){
   if(plan.task.kind!=="strategy_backtest")throw invalid("Only strategies support forward testing","/plan/task/kind");
   if(Number(context.initial_state.amount)>1_000_000_000)throw invalid("Initial cash exceeds the supported limit","/context/initial_state/amount");
   plan.task.strategy.execution.unfilled??="cancel_remainder";
-  const {manifest}=await catalogVersion(env,undefined,plan.catalog_ref);
+  const {row,manifest}=await catalogVersion(env,undefined,plan.catalog_ref);
   const {resolved,resolved_rules}=await resolvePortfolio(env,owner,plan,
-    (value,field)=>resolveSignal(env.DB,owner,plan.catalog_ref,value,useScope,field),useScope);
+    (value,field)=>resolveSignal(env.DB,owner,plan.catalog_ref,value,useScope,field),useScope,row);
   const {warmup,families,dependencies}=portfolioDependencies(plan,resolved,{...manifest,fields:manifest.catalog_fields});
   const compile_hash=await contentHash({plan,context,resolved_signals:resolved});
   const signals=Object.fromEntries(Object.entries(resolved).map(([name,s])=>[name,s.signal_ref]));
-  return {manifest,preview:{valid:true,scope:"complete",issues:[],compile_hash,dependencies,warmup_sessions:warmup,
+  return {row,manifest,preview:{valid:true,scope:"complete",issues:[],compile_hash,dependencies,warmup_sessions:warmup,
     last_label_matures_at:null,estimate:{sessions:null,max_assets:null,evidence_rows:null,evidence_bytes:null}},
     frozen:{plan,plan_ref:"plan_"+await contentHash(plan),compile_hash,resolved_signals:resolved,signals,resolved_rules,
       initial_state:context.initial_state,calculation_initial_state:context.initial_state,evidence_policy:evidencePolicy,dependencies,families:Object.fromEntries(families),warmup}};
 }
 
-export async function trackingCalendar(env,manifest){
+export async function trackingCalendar(env,manifest,row){
   const generation=manifest.generation_sha256;
-  const object=await datasetDocument(env,"data/forward-coverage/"+generation+".json");
-  if(!object)throw new ResearchError("TEMPORARILY_UNAVAILABLE","Published tracking coverage is unavailable");
-  const digest=await env.DB.prepare("SELECT index_sha256 FROM forward_coverage_index WHERE data_ref=?").bind(manifest.data_ref).first("index_sha256");
-  const raw=await object.arrayBuffer();
-  if(!digest || await sha256(raw)!==digest)throw new ResearchError("TEMPORARILY_UNAVAILABLE","Published tracking coverage could not be verified");
-  const coverage=JSON.parse(new TextDecoder().decode(raw));
-  if(coverage.generation_sha256!==generation)throw new ResearchError("TEMPORARILY_UNAVAILABLE","Tracking coverage differs from its data version");
+  const coverage=await verifiedDatasetJson(env,"data/forward-coverage/"+generation+".json",row.forward_coverage_sha256);
+  if(coverage?.generation_sha256!==generation)throw new ResearchError("TEMPORARILY_UNAVAILABLE","Tracking coverage differs from its data version");
   return {days:[...manifest.research_sessions,...coverage.missing_sessions,...manifest.calendar_tail].sort(),coverage};
 }
 

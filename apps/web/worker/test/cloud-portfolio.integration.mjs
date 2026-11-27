@@ -17,9 +17,6 @@ function cashBacktest(catalog,data,first,last){
 test("cash strategy is admitted offline through MCP and retrieved unchanged through REST",async t=>{
   const {env,rest,subject,clientFor}=await workspaceClient(t);
   const {manifest}=await publishRunFixture(env);
-  await env.REPORTS.put("data/catalogs/"+manifest.catalog_ref+".json",JSON.stringify({catalog_ref:manifest.catalog_ref,entries:[
-    {kind:"market_rules",id:"market",detail:{definition_ref:"cn_a_daily_lots_v1"}},
-    {kind:"cost_model",id:"commission",detail:{definition_ref:"cn_a_commission_3bp_v1"}}]}));
   const args=cashBacktest(manifest.catalog_ref,manifest.data_ref,"2025-09-01","2025-09-02");
   const actor=await clientFor(subject,"research:execute research:read");
   const preview=(await actor.callTool({name:"validate_plan",arguments:{plan:args.plan,context:{mode:"historical",run:args.run}}})).structuredContent;
@@ -41,9 +38,6 @@ test("cash strategy is admitted offline through MCP and retrieved unchanged thro
   const invalid=structuredClone(args);
   invalid.plan.task.strategy.policy={kind:"direct_python",universe_ref:"top3000",
     program:{runtime_ref:"python.daily.v5",source:"def missing(:"}};
-  const canonical=await (await env.REPORTS.get("data/catalogs/"+manifest.catalog_ref+".json")).json();
-  canonical.entries.push({kind:"runtime",id:"python",detail:{definition_ref:"python.daily.v5"}});
-  await env.REPORTS.put("data/catalogs/"+manifest.catalog_ref+".json",JSON.stringify(canonical));
   const diagnosed=(await actor.callTool({name:"validate_plan",arguments:{plan:invalid.plan,context:{mode:"historical",run:invalid.run}}})).structuredContent;
   assert.equal(diagnosed.valid,false);
   assert.equal(diagnosed.issues[0].path,"/plan/task/strategy/policy/program/source");
@@ -196,8 +190,7 @@ test("cash settlement and consecutive strategy handover on the real research nod
   const readonly=await clientFor(subject,"research:read");
   assert.equal((await readonly.callTool({name:"run_experiment",arguments:b})).structuredContent.error.code,"FORBIDDEN");
   assert.equal((await noRead.callTool({name:"run_experiment",arguments:b})).structuredContent.error.code,"FORBIDDEN");
-  await env.DB.prepare("INSERT INTO data_versions(data_ref,catalog_ref,manifest_key,published_at) VALUES(?,?,?,?)")
-    .bind(market.revised,catalog_ref,"data/versions/"+market.revised+".json","2099-01-01").run();
+  await market.publishVersion(market.revised,"2099-01-01");
   const revision=structuredClone(b);revision.request_id="missing-close";revision.run.data_ref=market.revised;
   const rejected=await post(revision);
   assert.equal(rejected.status,422,await rejected.clone().text());

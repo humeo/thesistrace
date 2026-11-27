@@ -8,6 +8,45 @@ import app from "../index.mjs";
 import {workspaceClient} from "./workspace-client.mjs";
 import {publishRunFixture} from "./admission-fixture.mjs";
 import {mountedDatasetBinding} from "./mounted-dataset-server.mjs";
+import {addFixtureReleases,registerFixtureRelease} from "./dataset-fixture-binding.mjs";
+
+test("catalog paging stays on its published snapshot while a new release becomes visible",async t=>{
+  const {env,rest}=await workspaceClient(t);
+  const {manifest}=await publishRunFixture(env);
+  async function publish(ref,date) {
+    const key="data/versions/"+ref+".json";
+    await env.REPORTS.put(key,JSON.stringify({...manifest,data_ref:ref}));
+    await registerFixtureRelease(env.REPORTS,key,date);
+  }
+  async function catalog(query) {
+    const response=await rest("/api/catalog/entries?"+new URLSearchParams({kinds:"dataset",limit:"1",...query}));
+    assert.equal(response.status,200,await response.clone().text());
+    return response.json();
+  }
+  await publish("D3","2099-01-01");
+  const first=await catalog({q:"snapshot"});
+  assert.deepEqual(first.items.map(row=>row.id),["D1"]);
+  assert.equal(first.data_ref,"D3");
+  await publish("D2","2099-01-02");
+  const second=await catalog({q:"snapshot",cursor:first.next_cursor});
+  assert.deepEqual(second.items.map(row=>row.id),["D3"]);
+  assert.equal(second.next_cursor,null);
+  assert.deepEqual((await catalog({ids:"D2"})).items.map(row=>row.id),["D2"]);
+  const mixed=await rest("/api/catalog/entries?kinds=dataset&ids=D2&ids=unlisted%2Fsymbol");
+  assert.equal(mixed.status,200);
+  assert.deepEqual((await mixed.json()).items.map(row=>row.id),["D2"]);
+});
+
+test("admission and language catalog documents must match the committed checksums",async t=>{
+  const {env,rest}=await workspaceClient(t);
+  const {manifest,key}=await publishRunFixture(env);
+  await env.REPORTS.put(key,JSON.stringify({...manifest,research_sessions:[]}));
+  assert.equal((await rest("/api/data")).status,503);
+  await env.REPORTS.put(key,JSON.stringify(manifest));
+  assert.equal((await rest("/api/data")).status,200);
+  await env.REPORTS.put("data/catalogs/"+manifest.catalog_ref+".json",JSON.stringify({catalog_ref:manifest.catalog_ref,entries:[]}));
+  assert.equal((await rest("/api/catalog/entries")).status,503);
+});
 
 test("a new experiment selects current data while a replay and a leased job keep the original snapshot",async t=>{
   const {env,rest,clientFor,subject}=await workspaceClient(t);
@@ -28,7 +67,7 @@ test("a new experiment selects current data while a replay and a leased job keep
   const first=await viaRest(input);
   assert.equal(await idFor(first),"D1");
   const nodeToken=crypto.randomUUID();
-  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'research')").bind("test-node",createHash("sha256").update(nodeToken).digest("hex")).run();
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256) VALUES(?,?)").bind("test-node",createHash("sha256").update(nodeToken).digest("hex")).run();
   const claim=async ()=>(await app.fetch(new Request("https://product.example/internal/compute/claim",{
     method:"POST",headers:{Authorization:"Bearer "+nodeToken}}),env)).json();
   const original=await claim();
@@ -36,8 +75,7 @@ test("a new experiment selects current data while a replay and a leased job keep
   const version={...manifest,data_ref:"D2"};
   const key="data/D2/admission.json";
   await env.REPORTS.put(key,JSON.stringify(version));
-  await env.DB.prepare("INSERT INTO data_versions VALUES(?,?,?,?)")
-    .bind(version.data_ref,version.catalog_ref,key,new Date().toISOString()).run();
+  await registerFixtureRelease(env.REPORTS,key);
   assert.deepEqual(await call("run_experiment",input),{...first,replayed:true});
   const newRun={...input,request_id:"run-with-latest"};
   const second=await call("run_experiment",newRun);
@@ -56,17 +94,17 @@ test("a new experiment selects current data while a replay and a leased job keep
   const partial={...version,data_ref:"D3",research_sessions:version.research_sessions.slice(-5)};
   const partialKey="data/D3/admission.json";
   await env.REPORTS.put(partialKey,JSON.stringify(partial));
-  await env.DB.prepare("INSERT INTO data_versions VALUES(?,?,?,?)")
-    .bind("D3",version.catalog_ref,partialKey,new Date().toISOString()).run();
+  await registerFixtureRelease(env.REPORTS,partialKey);
   assert.equal(await idFor(await viaRest({...input,request_id:"newest-eligible"})),"D2");
 });
 
 test("a non-trading decision day is rejected without requesting each historical version over the network",async t=>{
   const {env,rest}=await workspaceClient(t);
-  const {input,manifest}=await publishRunFixture(env);
+  const {input,release}=await publishRunFixture(env);
   // Older versions have no matches in the mounted coverage service.
-  await env.DB.prepare(`WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<1000)
-    INSERT INTO data_versions SELECT 'historical-'||i,?,'archives/'||i,'2023-01-01' FROM ids`).bind(manifest.catalog_ref).run();
+  await addFixtureReleases(env.REPORTS,Array.from({length:1000},(_,i)=>({
+    ...release,data_ref:"historical-"+i,manifest_key:"archives/"+i,published_at:"2023-01-01",
+  })));
   const original=env.DATASETS;
   const groups=[];
   env.DATASETS={async fetch(url,options){
@@ -102,14 +140,13 @@ test("historical candidates with the same fields but stale coverage are filtered
   for(const [ref,stamp] of [["D2","2099-01-01"],["D3","2099-01-02"]]){
     const objectKey="data/versions/"+ref+".json";
     await env.REPORTS.put(objectKey,JSON.stringify({...stale,data_ref:ref}));
-    await env.DB.prepare("INSERT INTO data_versions VALUES(?,?,?,?)")
-      .bind(ref,manifest.catalog_ref,objectKey,stamp).run();
+    await registerFixtureRelease(env.REPORTS,objectKey,stamp);
   }
   const original=env.DATASETS;
   const reads=[];
   env.DATASETS={fetch(url,options){
     reads.push(new URL(url).pathname);
-    if(options?.method==="POST")assert.equal(JSON.parse(options.body).coverage[0].family,family);
+    if(new URL(url).pathname==="/coverage")assert.equal(JSON.parse(options.body).coverage[0].family,family);
     return original.fetch(url,options);
   }};
   const response=await rest("/api/experiments",{method:"POST",body:JSON.stringify(input)});
@@ -131,26 +168,32 @@ test("historical warmup uses the candidate calendar and ignores missing records 
   const first=manifest.research_sessions.indexOf(input.run.period.decision_from);
   manifest.family_coverage["equity.eod_price"].start=manifest.research_sessions[first-2];
   const candidate=ref=>join(mount,"versions",ref+".json");
-  await writeFile(candidate("D1"),JSON.stringify({...manifest,generation_sha256:"1".repeat(64)}));
-  await writeFile(candidate("D2"),JSON.stringify({...manifest,data_ref:"D2",generation_sha256:"2".repeat(64),
-    research_sessions:manifest.research_sessions.filter((_,i)=>i!==first-2)}));
-  await env.DB.prepare("UPDATE data_versions SET manifest_key='data/versions/D1.json' WHERE data_ref='D1'").run();
-  for(const [ref,stamp] of [["D0","2000-01-01"],["D2","2099-01-01"]]){
-    await env.DB.prepare("INSERT INTO data_versions VALUES(?,?,?,?)")
-      .bind(ref,manifest.catalog_ref,`data/versions/${ref}.json`,stamp).run();
+  const hash=value=>createHash("sha256").update(value).digest("hex");
+  const rows=[];
+  for(const i of [2,1,0]){
+    const identity={benchmark_sha256:"b".repeat(64),catalog_ref:manifest.catalog_ref,generation_sha256:String(i).repeat(64)};
+    const ref="data_"+hash(JSON.stringify(identity));
+    const body=JSON.stringify({...manifest,...identity,data_ref:ref,research_sessions:i===2?
+      manifest.research_sessions.filter((_,day)=>day!==first-2):manifest.research_sessions});
+    rows.push({...identity,data_ref:ref,manifest_key:`data/versions/${ref}.json`,published_at:`2025-01-0${i+1}T00:00:00.000Z`,
+      admission_sha256:hash(body),catalog_sha256:"c".repeat(64),forward_coverage_sha256:"f".repeat(64),
+      settlement_sha256:"a".repeat(64),membership_sha256:"d".repeat(64)});
+    if(i>0)await writeFile(candidate(ref),body);
   }
+  await writeFile(join(mount,"market-catalog.json"),JSON.stringify({versions:rows}));
+  const acceptedRef=rows[1].data_ref;
   async function submit(request_id,data_ref){
     return rest("/api/experiments",{method:"POST",body:JSON.stringify({
       ...input,request_id,run:{...input.run,data_ref},
     })});
   }
-  for(const [key,ref] of [["calendar-explicit","D1"],["calendar-automatic",undefined]]){
+  for(const [key,ref] of [["calendar-explicit",acceptedRef],["calendar-automatic",undefined]]){
     const accepted=await submit(key,ref);
     assert.equal(accepted.status,202,await accepted.clone().text());
     const detail=await (await rest("/api/experiments/"+(await accepted.json()).experiment_id)).json();
-    assert.equal(detail.run.data_ref,"D1");
+    assert.equal(detail.run.data_ref,acceptedRef);
   }
-  await rm(candidate("D1"));
+  await rm(candidate(acceptedRef));
   const rejected=await submit("calendar-unavailable");
   assert.equal(rejected.status,503,await rejected.clone().text());
 });

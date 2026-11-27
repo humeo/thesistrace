@@ -19,7 +19,7 @@ test("two timing probes race for a real lease and the winner publishes a measura
   assert.equal(receipt.status,202);
   const experiment = (await receipt.json()).experiment_id;
   const otherToken = randomBytes(32).toString("hex");
-  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'research')")
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256) VALUES(?,?)")
     .bind("test-other-node",createHash("sha256").update(otherToken).digest("hex")).run();
   const contenders = Promise.withResolvers();
   let claims = 0;

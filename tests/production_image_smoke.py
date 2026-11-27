@@ -71,9 +71,6 @@ UNAVAILABLE_DEPENDENCY_CODES = {
     "auth": "AUTH_UNAVAILABLE",
 }
 HTTP_REQUEST_TIMEOUT_SECONDS = 10
-OPERATOR_IMAGE_SMOKE_DATASET_KEY = "image-smoke-operator-dataset-refresh"
-OPERATOR_IMAGE_SMOKE_DATASET_AS_OF = "2026-08-06T15:00:00+08:00"
-
 BATCH_PERFORMANCE_WARMUP_SAMPLES = 1
 BATCH_PERFORMANCE_MEASURED_SAMPLES = 4
 BATCH_PERFORMANCE_MAXIMUM_MEDIAN_RATIO = 0.8
@@ -93,10 +90,8 @@ def main() -> None:
         "health",
         "readiness-outage",
         "observability",
-        "operator-processed",
-        "operator-receipt-cleaned",
+        "operator-access",
         "operator-transferred",
-        "operator-unavailable",
         "reset",
     }
     if len(sys.argv) != 2 or sys.argv[1] not in phases:
@@ -133,17 +128,10 @@ def main() -> None:
             caddy_events=Path(_required_environment("THESISTRACE_TEST_CADDY_EVENTS")),
             worker_events=Path(_required_environment("THESISTRACE_TEST_WORKER_EVENTS")),
         )
-    elif phase == "operator-unavailable":
-        result = _qualify_operator_while_worker_unavailable(web_origin)
-    elif phase == "operator-processed":
-        result = _qualify_operator_refresh_processed(web_origin)
+    elif phase == "operator-access":
+        result = _qualify_operator_access(web_origin)
     elif phase == "operator-transferred":
         result = _qualify_operator_transfer(web_origin)
-    elif phase == "operator-receipt-cleaned":
-        result = _qualify_operator_receipt_cleanup(
-            web_origin,
-            Path(_required_environment("THESISTRACE_TEST_OPERATOR_STATE")),
-        )
     elif phase == "before":
         result = _before_restart(
             api_origin,
@@ -181,7 +169,7 @@ def main() -> None:
     print(json.dumps(result, sort_keys=True))
 
 
-def _qualify_operator_while_worker_unavailable(
+def _qualify_operator_access(
     gateway_origin: str,
 ) -> dict[str, object]:
     sessions = _operator_sessions()
@@ -201,7 +189,6 @@ def _qualify_operator_while_worker_unavailable(
     for denied_cookie, path in (
         (ordinary["cookie"], "/api/auth/operator/capability"),
         (successor["cookie"], "/api/auth/operator/researchers"),
-        (ordinary["cookie"], "/api/operator/data/status"),
         (ordinary["cookie"], "/operator/researchers"),
     ):
         denied_status, denied_body, _ = _gateway_json(
@@ -306,120 +293,10 @@ def _qualify_operator_while_worker_unavailable(
     assert preserved_status == 200
     assert preserved_capability == {"operator": True}
 
-    dataset_proof = _operator_proof(
-        gateway_origin,
-        operator["cookie"],
-        {
-            "as_of": OPERATOR_IMAGE_SMOKE_DATASET_AS_OF,
-            "idempotency_key": OPERATOR_IMAGE_SMOKE_DATASET_KEY,
-            "operation": "data.refresh.dataset.submit",
-        },
-    )
-    submit_status, submitted, submit_request_id = _gateway_json(
-        gateway_origin,
-        "POST",
-        "/api/operator/data/refreshes/dataset",
-        cookie=operator["cookie"],
-        body={
-            "as_of": OPERATOR_IMAGE_SMOKE_DATASET_AS_OF,
-            "idempotency_key": OPERATOR_IMAGE_SMOKE_DATASET_KEY,
-            "proof": dataset_proof,
-        },
-    )
-    assert submit_status == 202
-    assert isinstance(submitted, dict)
-    assert submitted.get("idempotency_key") == OPERATOR_IMAGE_SMOKE_DATASET_KEY
-    assert submitted.get("status") == "accepted"
-    data_status_code, data_status, status_request_id = _gateway_json(
-        gateway_origin,
-        "GET",
-        "/api/operator/data/status",
-        cookie=operator["cookie"],
-    )
-    assert data_status_code == 200
-    assert isinstance(data_status, dict)
-    assert data_status.get("worker") == {
-        "available": False,
-        "last_heartbeat_at": None,
-    }
-    operations = data_status.get("operations")
-    assert isinstance(operations, list)
-    accepted = next(
-        item
-        for item in operations
-        if isinstance(item, dict)
-        and item.get("idempotency_key") == OPERATOR_IMAGE_SMOKE_DATASET_KEY
-    )
-    assert accepted.get("status") == "accepted"
     return {
-        "accepted_operation": OPERATOR_IMAGE_SMOKE_DATASET_KEY,
-        "assignment_researcher_id": operator["researcher_id"],
-        "retired_endpoints_404_verified": True,
-        "ordinary_404_verified": True,
-        "operator_access_preserved": True,
-        "proof_consumed_once": True,
-        "request_ids": _request_ids(
-            capability_request_id,
-            directory_request_id,
-            revoke_request_id,
-            submit_request_id,
-            status_request_id,
-        ),
-        "revoked_researcher_id": revocation_target["researcher_id"],
-        "worker_available": False,
-    }
-
-
-def _qualify_operator_refresh_processed(gateway_origin: str) -> dict[str, object]:
-    operator = _operator_sessions()["initial_operator"]
-    query = urlencode(
-        {
-            "as_of": OPERATOR_IMAGE_SMOKE_DATASET_AS_OF,
-            "idempotency_key": OPERATOR_IMAGE_SMOKE_DATASET_KEY,
-        }
-    )
-    deadline = time.monotonic() + 60
-    interval = Event()
-    receipt: dict[str, object] | None = None
-    request_id: str | None = None
-    while time.monotonic() < deadline:
-        status, candidate, request_id = _gateway_json(
-            gateway_origin,
-            "GET",
-            f"/api/operator/data/refreshes/dataset?{query}",
-            cookie=operator["cookie"],
-        )
-        assert status == 200
-        assert isinstance(candidate, dict)
-        receipt = candidate
-        if receipt.get("status") == "succeeded":
-            break
-        if receipt.get("status") == "failed":
-            raise AssertionError(receipt)
-        interval.wait(0.1)
-    else:
-        raise AssertionError({"operator_refresh_timeout": True, "last": receipt})
-    assert receipt is not None
-    assert receipt.get("outcome") == "published"
-    status_code, data_status, status_request_id = _gateway_json(
-        gateway_origin,
-        "GET",
-        "/api/operator/data/status",
-        cookie=operator["cookie"],
-    )
-    assert status_code == 200
-    assert isinstance(data_status, dict)
-    worker = data_status.get("worker")
-    assert isinstance(worker, dict)
-    assert worker.get("available") is True
-    head = data_status.get("head")
-    assert isinstance(head, dict)
-    assert isinstance(head.get("data_identity"), str)
-    return {
-        "head": head,
-        "receipt": receipt,
-        "request_ids": _request_ids(request_id, status_request_id),
-        "worker_available": True,
+        "operator_researcher_id": operator["researcher_id"],
+        "revoked_session_count": revoked["revoked_session_count"],
+        "request_ids": _request_ids(capability_request_id, directory_request_id, revoke_request_id),
     }
 
 
@@ -454,7 +331,7 @@ def _qualify_operator_transfer(gateway_origin: str) -> dict[str, object]:
     page_status, page_body, page_request_id = _gateway_bytes(
         gateway_origin,
         "GET",
-        "/operator/data",
+        "/operator/researchers",
         cookie=successor["cookie"],
     )
     assert page_status == 200
@@ -488,52 +365,6 @@ def _qualify_operator_transfer(gateway_origin: str) -> dict[str, object]:
     }
 
 
-def _qualify_operator_receipt_cleanup(
-    gateway_origin: str,
-    processed_state_path: Path,
-) -> dict[str, object]:
-    successor = _operator_sessions()["successor_operator"]
-    processed = json.loads(processed_state_path.read_text())
-    assert isinstance(processed, dict)
-    expected_head = processed.get("head")
-    assert isinstance(expected_head, dict)
-    query = urlencode(
-        {
-            "as_of": OPERATOR_IMAGE_SMOKE_DATASET_AS_OF,
-            "idempotency_key": OPERATOR_IMAGE_SMOKE_DATASET_KEY,
-        }
-    )
-    receipt_status, receipt, receipt_request_id = _gateway_json(
-        gateway_origin,
-        "GET",
-        f"/api/operator/data/refreshes/dataset?{query}",
-        cookie=successor["cookie"],
-    )
-    assert receipt_status == 404
-    assert receipt is None
-    status_code, data_status, status_request_id = _gateway_json(
-        gateway_origin,
-        "GET",
-        "/api/operator/data/status",
-        cookie=successor["cookie"],
-    )
-    assert status_code == 200
-    assert isinstance(data_status, dict)
-    assert data_status.get("head") == expected_head
-    operations = data_status.get("operations")
-    assert isinstance(operations, list)
-    assert not any(
-        isinstance(item, dict)
-        and item.get("idempotency_key") == OPERATOR_IMAGE_SMOKE_DATASET_KEY
-        for item in operations
-    )
-    return {
-        "dataset_head_preserved": True,
-        "receipt_removed": True,
-        "request_ids": _request_ids(receipt_request_id, status_request_id),
-    }
-
-
 def _before_restart(
     api_origin: str,
     settings: CoreSettings,
@@ -541,7 +372,6 @@ def _before_restart(
     image_identity: str,
     evidence_dir: Path,
 ) -> dict[str, object]:
-    refresh_evidence = _verify_data_refresh_events(evidence_dir)
     mounted_data_sha256 = _directory_sha256(settings.data_mount)
     overview = _request_json(api_origin, "GET", "/api/data")
     _assert_expected_overview(overview)
@@ -573,7 +403,7 @@ def _before_restart(
     assert expected_identifiers <= fields
     assert aliases.isdisjoint(item["id"] for item in catalog["items"])
     assert operators == {item["id"] for item in catalog["items"] if item["kind"] == "operator"}
-    _assert_private_operator_installed()
+    _assert_market_command_installed()
     folders = _request_json(api_origin, "GET", "/api/research-folders")
     assert folders["items"] == [
         {
@@ -899,7 +729,6 @@ def _before_restart(
         "overview": overview,
         "mounted_data_sha256": mounted_data_sha256,
         **diagnostic_evidence,
-        **refresh_evidence,
     }
 
 
@@ -2582,63 +2411,6 @@ def _request_health(
     return status, payload, elapsed
 
 
-def _verify_data_refresh_events(evidence_dir: Path) -> dict[str, object]:
-    submitted = subprocess.run(
-        [
-            "thesistrace-data-operator",
-            "refresh",
-            "--idempotency-key",
-            "image-smoke-observability-refresh",
-            "--as-of",
-            "2026-08-06T15:00:00+08:00",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    (evidence_dir / "data-refresh-submit.stdout.json").write_text(submitted.stdout)
-    (evidence_dir / "data-refresh-submit.stderr.log").write_text(submitted.stderr)
-    assert submitted.returncode == 0, submitted.stderr
-    assert json.loads(submitted.stdout)["status"] == "accepted"
-    assert submitted.stderr == ""
-
-    deadline = time.monotonic() + 60
-    interval = Event()
-    inspected: subprocess.CompletedProcess[str] | None = None
-    outcome: dict[str, object] | None = None
-    while time.monotonic() < deadline:
-        inspected = subprocess.run(
-            [
-                "thesistrace-data-operator",
-                "inspect-refresh",
-                "--idempotency-key",
-                "image-smoke-observability-refresh",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-        assert inspected.returncode == 0, inspected.stderr
-        outcome = json.loads(inspected.stdout)
-        if outcome.get("status") == "succeeded":
-            break
-        if outcome.get("status") == "failed":
-            raise AssertionError(outcome)
-        interval.wait(0.1)
-    else:
-        raise AssertionError({"data_refresh_timeout": True, "last": outcome})
-    assert inspected is not None
-    (evidence_dir / "data-refresh.stdout.json").write_text(inspected.stdout)
-    (evidence_dir / "data-refresh.stderr.log").write_text(inspected.stderr)
-    assert outcome is not None
-    return {
-        "data_refresh_outcome": outcome["outcome"],
-        "data_refresh_stdout_verified": True,
-    }
-
-
 def _verify_packaged_diagnostics(
     researcher_id: str,
     run_id: str,
@@ -2760,15 +2532,9 @@ def _verify_observability_evidence(
         }
         for event in caddy_access
     )
-    refresh_events = [
-        event for event in workers if event.get("component") == "data_operator"
-    ]
-    assert any(event.get("event") == "data_refresh_phase_completed" for event in refresh_events)
-    assert any(event.get("event") == "data_refresh_succeeded" for event in refresh_events)
     for path in (
         evidence_dir / "diagnose-research-run.stdout.json",
         evidence_dir / "diagnose-daily-track.stdout.json",
-        evidence_dir / "data-refresh.stdout.json",
     ):
         assert isinstance(json.loads(path.read_text()), dict)
     canaries = {
@@ -3054,21 +2820,11 @@ def _wait_for_track_status(
     raise AssertionError({"timeout": True, "last_track": last})
 
 
-def _assert_private_operator_installed() -> None:
+def _assert_market_command_installed() -> None:
     result = subprocess.run(
-        ["thesistrace-data-operator", "--help"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
+        ["thesistrace-market", "--help"], check=True, capture_output=True, text=True, timeout=10,
     )
-    assert result.returncode == 0, result.stderr
-    assert "bootstrap" in result.stdout
-    assert "bootstrap-financial" in result.stdout
-    assert "inspect-refresh" in result.stdout
-    assert "refresh-financial" not in result.stdout
-    assert "refresh-industry" not in result.stdout
-    assert "inspect-financial-refresh" in result.stdout
+    assert "update" in result.stdout and "adopt" in result.stdout
 
 
 def _assert_expected_overview(overview: dict[str, object]) -> None:
@@ -3087,10 +2843,6 @@ def _assert_expected_overview(overview: dict[str, object]) -> None:
     assert isinstance(snapshot_sha256, str)
     assert len(snapshot_sha256) == 64
     assert all(character in "0123456789abcdef" for character in snapshot_sha256)
-    for field in ("last_market_refresh_at", "last_financial_refresh_at"):
-        refreshed_at = overview.get(field)
-        assert isinstance(refreshed_at, str)
-        assert refreshed_at.endswith(("+00:00", "Z"))
     benchmark_published_at = overview.get("benchmark_last_published_at")
     assert isinstance(benchmark_published_at, str)
     assert benchmark_published_at.endswith(("+00:00", "Z"))
@@ -3439,29 +3191,27 @@ def _operator_proof(
     cookie: str,
     request_body: dict[str, object],
 ) -> str:
-    body = request_body
-    if request_body["operation"] != "data.refresh.dataset.submit":
-        mailbox_url = "http://resend-fake:8300/__test/emails"
-        with urllib.request.urlopen(
-            mailbox_url, timeout=HTTP_REQUEST_TIMEOUT_SECONDS
-        ) as response:
-            before = len(json.load(response)["emails"])
-        code_status, _, _ = _gateway_json(
-            gateway_origin,
-            "POST",
-            "/api/auth/operator/proofs/send-code",
-            cookie=cookie,
-            body={},
-        )
-        assert code_status == 200
-        with urllib.request.urlopen(
-            mailbox_url, timeout=HTTP_REQUEST_TIMEOUT_SECONDS
-        ) as response:
-            messages = json.load(response)["emails"]
-        assert len(messages) == before + 1
-        match = re.search(r"\b([0-9]{6})\b", messages[-1]["text"])
-        assert match is not None
-        body = {**request_body, "otp": match.group(1)}
+    mailbox_url = "http://resend-fake:8300/__test/emails"
+    with urllib.request.urlopen(
+        mailbox_url, timeout=HTTP_REQUEST_TIMEOUT_SECONDS
+    ) as response:
+        before = len(json.load(response)["emails"])
+    code_status, _, _ = _gateway_json(
+        gateway_origin,
+        "POST",
+        "/api/auth/operator/proofs/send-code",
+        cookie=cookie,
+        body={},
+    )
+    assert code_status == 200
+    with urllib.request.urlopen(
+        mailbox_url, timeout=HTTP_REQUEST_TIMEOUT_SECONDS
+    ) as response:
+        messages = json.load(response)["emails"]
+    assert len(messages) == before + 1
+    match = re.search(r"\b([0-9]{6})\b", messages[-1]["text"])
+    assert match is not None
+    body = {**request_body, "otp": match.group(1)}
     status, value, _ = _gateway_json(
         gateway_origin,
         "POST",

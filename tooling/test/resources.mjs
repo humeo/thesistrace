@@ -154,7 +154,7 @@ export class TestRun {
     await this.provisionAuth();
   }
   async resetProductState() {
-    const services = ['auth', 'auth-fixture-control', 'api', 'research-worker', 'batch-research-worker', 'tracking-worker', 'publication-maintenance-worker', 'data-operator-worker', 'postgres', 'rustfs'];
+    const services = ['auth', 'auth-fixture-control', 'api', 'research-worker', 'batch-research-worker', 'tracking-worker', 'publication-maintenance-worker', 'postgres', 'rustfs'];
     await this.compose(['stop', ...services], { quiet: true });
     await this.compose(['rm', '--force', ...services, 'auth-initialize', 'initialize'], { quiet: true });
     await this.exec(`${root}/tooling/dev/product-state-volumes.mjs`, ['reset', this.project_name]);

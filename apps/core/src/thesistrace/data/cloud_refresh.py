@@ -28,13 +28,11 @@ def prepare_market(
     base: str | None,
     key: str,
     clock: Callable[[], datetime],
-    check: Callable[[], None],
     start_date: date | None = None,
 ):
     if base is None:
         plan = bootstrap_collection_plan(as_of, collection_key=key, start_date=start_date)
         batch = source.collect_bootstrap(plan)
-        check()
         if isinstance(batch, CanonicalBootstrapStream):
             return store.materialize_bootstrap_stream(batch, prepared_at=clock())
         expanded = expand_bootstrap_batch(batch)
@@ -48,7 +46,6 @@ def prepare_market(
     previous = store.open_refresh_base(base)
     plan = refresh_collection_plan(as_of, previous.canonical, collection_key=key)
     batch = source.collect(plan)
-    check()
     validate_release_batch(batch, predecessor_session=previous.generation.data_through_session)
     if batch.canonical == previous.canonical:
         return previous.generation
@@ -75,10 +72,9 @@ def prepare_benchmark(previous, source, sessions, clock):
     )
 
 
-def prepare_industry(store, generation, source, clock, check):
+def prepare_industry(store, generation, source, clock):
     identities = store.read_historical_ordinary_a_share_lifecycles(generation.manifest_sha256)
     snapshot = source.collect(allowed_codes={item.ts_code for item in identities})
-    check()
     through = generation.data_through_session
     digest = snapshot.source_lineage_sha256
     evidence = industry_source_payload_bytes(snapshot.raw_payload())

@@ -20,12 +20,12 @@ flowchart TB
     subgraph Cloud["Cloudflare"]
         Gateway["Gateway Worker + Static Assets<br/>Web、Chat、REST、MCP、共用研究服务"]
         Workspace["每位研究者一个 Durable Object<br/>pi-durable · 项目、对话和工具收据"]
-        DB[("D1 · 研究记录、任务、摘要和发布索引")]
+        DB[("D1 · 研究记录、任务、摘要和报告索引")]
         Files[("R2 · 研究报告、限期执行事件和续算检查点")]
     end
     subgraph Contabo["Contabo"]
         Compute["研究执行器"]
-        Publish["数据更新与发布"]
+        Publish["本机行情命令"]
         Data[("本地数据版本与索引")]
         Metadata["只读数据入口"]
     end
@@ -47,11 +47,11 @@ flowchart TB
     Source["行情、财务、行业和指数数据源"] --> Publish
 ```
 
-团队发布 Cloudflare 工作区应用和 Contabo 研究执行器。Web 的新建研究、研究记录、每日追踪和数据入口共用产品域名，浏览器通过同源 WebSocket 接收 Pi Durable 的会话更新，用 json-render 展示研究回执、结果摘要、比较表和来源。Core 的 35 项 REST 中有 25 项研究操作，另外 10 项处理数据概览、账户初始化、用量和运营数据操作。18 个研究 MCP 工具与 REST 的共同操作复用资源权限、方案校验和受理规则。第三方 Agent 直接使用 MCP。[工作区对象边界](../adr/0263-scope-chat-workspace-durable-objects-to-researchers.md)
+团队发布 Cloudflare 工作区应用和 Contabo 研究执行器。Web 的新建研究、研究记录、每日追踪和数据入口共用产品域名，浏览器通过同源 WebSocket 接收 Pi Durable 的会话更新，用 json-render 展示研究回执、结果摘要、比较表和来源。工作区 REST 提供研究、数据概览、账户初始化和用量查询。18 个研究 MCP 工具与 REST 的共同操作复用资源权限、方案校验和受理规则。第三方 Agent 直接使用 MCP。[工作区对象边界](../adr/0263-scope-chat-workspace-durable-objects-to-researchers.md)
 
 WorkOS 管网页登录和 MCP 的标准 OAuth 授权。Gateway 提供 MCP 受保护资源元数据，验证令牌签名、签发方、有效期和接收方。工具按实际授权范围核对操作，按业务记录核对资源归属。权限不足时返回授权错误。本轮在 WorkOS Staging 手动注册公共 PKCE 客户端，用同一研究者分别验收只读和可执行授权。只读客户端能打开本人报告，提交实验会被拒绝；撤权后，已有游标的下一页同样需要重新授权。自动注册客户端的验收延期。[WorkOS MCP 授权](https://workos.com/docs/authkit/mcp) · [客户端可申请的权限](https://workos.com/docs/authkit/connect/token-claims#configure-client-scopes)
 
-D1 保存研究方案、实验和批次、所用数据版本引用、任务、可排序的摘要、报告版本和待投递事件。Contabo 在本地保存行情、财务、行业、指数及其索引。数据节点完成本地发布后，Gateway 核对发布回执并在 D1 登记版本。Gateway 通过私有只读入口读取该版本的字段目录、可用区间和受理所需的索引。研究执行器按冻结版本读取本地数据，通过内部 API 领取任务、回报状态。R2 保存正式报告分片、自回测完成起保留七天的执行事件（查看不续期），以及跟踪继续计算所需的账户和策略状态。每位研究者的 Durable Object 在自己的 SQLite 中保存项目、对话和 Pi 工具收据。[R2 的 S3 接口](https://developers.cloudflare.com/r2/api/s3/api/)
+D1 保存研究方案、实验和批次、所用数据版本引用、任务、可排序的摘要、报告版本和待投递事件。Contabo 在本地保存行情、财务、行业、指数及其索引。服务器命令将完整行情版本登记在挂载卷的发布目录。Gateway 通过私有只读入口读取该版本的字段目录、可用区间和受理所需的索引。研究执行器按冻结版本读取本地数据，通过内部 API 领取任务、回报状态。R2 保存正式报告分片、自回测完成起保留七天的执行事件（查看不续期），以及跟踪继续计算所需的账户和策略状态。每位研究者的 Durable Object 在自己的 SQLite 中保存项目、对话和 Pi 工具收据。[R2 的 S3 接口](https://developers.cloudflare.com/r2/api/s3/api/)
 
 ## 一、在项目里找回研究
 
@@ -172,21 +172,6 @@ D1 批处理会在 SQL 报错时整体回滚，条件更新命中零行本身是
 - 新对话仅给出简称时，查找候选实验的默认范围。有歧义时通过 `ask_user` 选择。
 - 主对话忙碌时普通发送的默认方式，以及首版是否提供独立的 Side chat 入口。
 
-### 历史部署的清单迁移 0006 → 0007
-
-本节及下文 0009 → 0010、0010 → 0011 记录历史 R2 数据源环境的升级过程。当前部署直接从 Contabo 本地行情代发布。
-
-升级前用 Wrangler 导出 D1，保留 R2 原始对象和原行情代的挂载备份。应用 0007 时，数据库从已成功发布的更新回执建立快照与文件清单的对应关系。对于 0006 以前已经登记、尚无清单回执的版本，用下列查询找出原引用和原清单路径。
-
-```sql
-SELECT v.data_ref, v.manifest_key FROM data_versions v
-LEFT JOIN dataset_inventories i USING (data_ref)
-LEFT JOIN dataset_search_bounds b USING (data_ref)
-WHERE i.data_ref IS NULL OR b.data_ref IS NULL;
-```
-
-在带有原行情代备份的计算节点上执行 `python -m thesistrace.migrations.cloud_dataset_inventory --data-ref <原引用> --manifest-key <原清单路径> --output-sql <登记文件>`。工具读取指定版本，核对旧对象的原始字节，为缺少元数据的同一对象补记校验值，并在空目录从 R2 恢复整个数据代。它保留原文件，为同一数据引用创建当前目录和可用区间清单，核验成功后才生成 SQL。用 Wrangler 对已备份的同一 D1 执行该文件。登记语句核对原引用、目录和清单路径，可重复执行。遇到文件哈希错误或坐标冲突时，修复备份后重试。重新查询确认待登记列表为空，再开放运营更新。
-
 ### D1 0008 升级到 0009 的报告保留
 
 在切换窗口停止写入，使用 Wrangler 导出 D1，保留原 R2 文件的备份。新环境直接应用迁移。已有环境按 `SELECT result_ref, owner_kind, owner_id, manifest_key, published_at FROM published_results` 枚举**每一个报告版本**，将每行保存为 JSON。在具有原 R2 桶访问权的计算节点运行以下命令。
@@ -199,19 +184,7 @@ python -m thesistrace.migrations.cloud_report_evidence --record <一行报告记
 
 依次用 Wrangler 在同一份已备份 D1 执行各版本的登记文件，再应用 0009。任一原始清单没有完成登记时，迁移整体回滚。成功后检查 `d1_migrations` 的版本记录，从旧报告链接翻页，并核对 `report_evidence.expires_at` 与原实验成功时间相隔七天。再次应用相同版本不会延长保留期。遇到缺少原始文件或成功时间的记录时先核实该版本，再切换流量。
 
-### 0009 升级到 0010 的账户接手预检
-
-升级前导出完整 D1，保留私有 R2 行情对象。在 0009 暂停数据发布，用 Wrangler 的 `--json` 导出 `SELECT data_ref,manifest_key FROM data_versions ORDER BY data_ref` 到 `versions.json`。这条查询包含已经完成清单认证的历史快照。在能读取私有 R2 的计算节点运行：
-
-```sh
-python -m thesistrace.migrations.cloud_settlement_0010 --versions versions.json --output-sql settlement-0009.sql
-```
-
-工具从原始行情生成持仓收盘价、复权基准及首笔成交时间的可用性索引，逐个回读 R2 校验摘要，全部成功后输出收据 SQL。将收据 SQL 应用到备份对应的 D1，再通过 Wrangler 执行 0010 迁移。迁移会逐条核对快照和原清单路径，缺少收据则事务回滚。修复缺失的原始对象后可以重复认证及升级。原始行情与已发布报告继续使用原引用。
-
-### 0010 升级到 0011 的批次与成员预检
-
-升级前备份 D1，并导出该备份对应的全部 `data_ref,manifest_key`。在有私有 R2 读写权限的计算节点运行 `python -m thesistrace.migrations.cloud_membership_0011 --versions versions.json --output-sql membership-0010.sql`。该命令从每份原有快照的股票池数据生成按证券分片的入池区间，回读并核实每个对象后输出收据。把收据应用到对应 D1 后运行 Wrangler 的 0011 迁移。Wrangler 在同一事务中核对所有快照、增加批次存储并迁移原有完成事件，保留已确认、待投递及投递中的状态。
+### 批次完成通知
 
 通过 Chat 提交的批次在原对话给出一个批次编号。成员实验沿用单实验的计算和发布流程，成员报告一经发布就能读取。全部成员终结时，D1 在最后一次有效状态变更中登记唯一的 `batch.finished`。Pi 从原对话调用 `get_research_batch` 查看各项，批次卡从同一个业务入口读取进度、成员失败原因与各自的报告链接。
 

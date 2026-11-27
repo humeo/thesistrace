@@ -37,7 +37,6 @@ describe("browser auth routing", () => {
     "/research-runs/batches/batch_feedface",
     "/daily-tracks/track_feedface",
     "/operator/researchers",
-    "/operator/data",
   ])("recognizes the product route %s", (pathname) => {
     expect(isProductPath(pathname)).toBe(true);
     expect(isAuthPath(pathname)).toBe(false);
@@ -50,7 +49,7 @@ describe("browser auth routing", () => {
     ["/research-runs/batches", "/research-runs/batches"],
     ["/research-runs/batches/batch_feedface", "/research-runs/batches/batch_feedface"],
     ["/operator/researchers", "/operator/researchers"],
-    ["/operator/data", "/operator/data"],
+    ["/operator/data", null],
     ["//attacker.test/data", null],
     ["https://attacker.test/data", null],
     ["/login?returnTo=%2Fdata", null],

@@ -1,6 +1,6 @@
 # ThesisTrace 开发期部署
 
-`https://thesistrace.com` 是网页、Chat、本人 REST 与第三方 MCP 的共同入口。Cloudflare Worker 提供网关和网页，每位研究者的 Durable Object 保存对话。D1 保存业务记录、任务、租约和已发布的数据版本引用。行情、财务、行业、指数和数据索引留在 Contabo。私有 R2 保存研究报告、证据和跟踪检查点。[部署决策](../docs/adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
+`https://thesistrace.com` 是网页、Chat、本人 REST 与第三方 MCP 的共同入口。Cloudflare Worker 提供网关和网页，每位研究者的 Durable Object 保存对话。D1 保存研究记录、研究任务及其冻结的数据版本引用。Contabo 的本地卷保存行情、财务、行业、指数和已发布版本目录。私有 R2 保存研究报告、证据和跟踪检查点。[部署决策](../docs/adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
 
 ## Cloudflare 和 WorkOS
 
@@ -12,11 +12,11 @@
 |---|---|
 | WorkOS Staging AuthKit | 网页回调为 `https://thesistrace.com/auth/callback`，退出返回 `https://thesistrace.com`。资格环境单独登记自己的回调和返回地址。 |
 | WorkOS Connect | 手动注册两个公共 PKCE 客户端，分别授予 `research:read` 和 `research:read research:execute`。回调地址按客户端登记。Gateway 使用另一个机密客户端实时内省令牌。 |
-| Worker 变量 | 核对 `WORKOS_CLIENT_ID`、`WORKOS_SESSION_ISSUER`、`WORKOS_CONNECT_ISSUER`、`WORKOS_CONNECT_CLIENT_ID`、`THESISTRACE_PUBLIC_ORIGIN` 和 `THESISTRACE_CHAT_MODEL`。在选定的 WorkOS 数据运营组织授予运营人员 `data:manage`。 |
-| Worker secrets | 在选定环境写入 `WORKOS_API_KEY`、`WORKOS_CONNECT_CLIENT_SECRET`、`WORKOS_COOKIE_PASSWORD`、`THESISTRACE_AGENT_OPENAI_API_KEY` 、`WORKOS_OPERATOR_ORGANIZATION_ID`、`RESEND_API_KEY` 和已验证的发件地址 `RESEND_FROM_EMAIL`。发布时从当前环境的私有 JSON 文件一并提供这些值，保留组织绑定。其中 cookie 密钥也用于签署列表游标，发布新版本时沿用。 |
-| Contabo | 使用仅限研究桶的 R2 Object Read & Write 凭据，R2 endpoint 取自建桶账号。TuShare 密钥只注入数据执行器。[R2 凭据](https://developers.cloudflare.com/r2/api/tokens/) |
+| Worker 变量 | 核对 `WORKOS_CLIENT_ID`、`WORKOS_SESSION_ISSUER`、`WORKOS_CONNECT_ISSUER`、`WORKOS_CONNECT_CLIENT_ID`、`THESISTRACE_PUBLIC_ORIGIN` 和 `THESISTRACE_CHAT_MODEL`。 |
+| Worker secrets | 在选定环境写入 `WORKOS_API_KEY`、`WORKOS_CONNECT_CLIENT_SECRET`、`WORKOS_COOKIE_PASSWORD`、`THESISTRACE_AGENT_OPENAI_API_KEY`、`RESEND_API_KEY` 和已验证的发件地址 `RESEND_FROM_EMAIL`。发布时从当前环境的私有 JSON 文件一并提供这些值。其中 cookie 密钥也用于签署列表游标，发布新版本时沿用。 |
+| Contabo | 研究节点使用仅限研究桶的 R2 Object Read & Write 凭据，R2 endpoint 取自建桶账号。TuShare 密钥只注入一次性行情更新命令。[R2 凭据](https://developers.cloudflare.com/r2/api/tokens/) |
 
-资格环境使用 `qualification.thesistrace.com`、名为 `thesistrace-qualification` 的独立 Worker 和 D1，以及私有桶 `thesistrace-qualification-research`、`thesistrace-qualification-recovery`。在 WorkOS 添加该域名的回调和退出地址。从已核对的内测 D1 UUID 生成专用配置。新环境以空工作区启动，账号首次登录时创建。已有的行情卷及其 D1 版本索引可以原地使用。
+资格环境使用 `qualification.thesistrace.com`、名为 `thesistrace-qualification` 的独立 Worker 和 D1，以及私有桶 `thesistrace-qualification-research`、`thesistrace-qualification-recovery`。在 WorkOS 添加该域名的回调和退出地址。从已核对的内测 D1 UUID 生成专用配置。新环境以空工作区启动，账号首次登录时创建。已有的行情卷按下文接入。
 
 ```sh
 pnpm --dir apps/web build
@@ -34,7 +34,7 @@ node apps/web/scripts/cloud-release.mjs deploy qualification /etc/thesistrace/qu
 
 ## Contabo 计算节点
 
-从同一发布提交构建镜像，使用 Git 提交标签或镜像摘要。资格环境的 Compose 项目名为 `thesistrace-qualification-compute`，正式项目为 `thesistrace-compute`，两者各自使用独立的数据卷。每个项目由数据节点读写该卷，两个研究节点及 `dataset-documents` 只读挂载。计算节点使用各自的身份主动连接网关。只有研究节点需要读写报告桶。
+从同一发布提交构建镜像，使用 Git 提交标签或镜像摘要。资格环境的 Compose 项目名为 `thesistrace-qualification-compute`，正式项目为 `thesistrace-compute`，两者各自使用独立的数据卷。两套环境分别将 `THESISTRACE_DATA_VOLUME` 指定为各自已有的 Docker 卷名。两个研究节点和 `dataset-documents` 只读挂载该卷。研究节点使用各自的身份主动连接网关和研究桶。一次性行情命令独占卷的写入权。
 
 `dataset-documents` 仅供 Gateway 的 `DATASETS` 私有网络绑定读取发布清单、目录、准入和覆盖索引。它在 Compose 内部监听，无公开端口映射。配置各环境的已确认私有连接后，再验证绑定身份和目标服务。
 
@@ -45,21 +45,21 @@ export THESISTRACE_ENV_FILE=/etc/thesistrace/qualification-compute.env
 pnpm config:init --qualification
 ```
 
-由 root 在此文件填写镜像、网关地址、R2 endpoint、桶和凭据以及 TuShare token。验收时填写资格网关、资格桶和该桶的凭据，文件单独保存为 `/etc/thesistrace/qualification-compute.env`。初始化命令生成三个独立节点令牌。文件位于代码目录外，所有者为 root、权限为 0600。确认网关配置和节点指向同一环境后，在 Contabo 生成注册 SQL；该文件只含节点 ID 和 SHA-256 指纹。
+由 root 在此文件填写镜像及实际数据卷名。在服务器上使用 `docker volume ls` 和 `docker volume inspect <卷名>` 核对保留卷。发行配置使用外部卷，找不到所选卷时命令会失败。启动研究节点还需填写网关地址、R2 endpoint、桶和凭据。采集行情需填写 TuShare token。验收时填写资格网关、资格桶和该桶的凭据，文件单独保存为 `/etc/thesistrace/qualification-compute.env`。初始化命令生成两个研究节点令牌。文件位于代码目录外，所有者为 root、权限为 0600。确认网关配置和节点指向同一环境后，在 Contabo 生成注册 SQL；该文件只含节点 ID 和 SHA-256 指纹。
 
 ```sh
 pnpm qualification validate
 node tooling/dev/runtime.mjs qualification node-identities > /etc/thesistrace/qualification-identities.sql
 ```
 
-将指纹文件交给运行 Wrangler 的发布机，再向目标数据库登记。相同指纹可重复登记；同名节点的指纹改变时整条登记失败。旧指纹在分配角色后重新启用。研究节点只领取研究与跟踪任务，数据节点只领取数据更新。随后在 Contabo 启动并检查节点；容器健康状态取决于最近一次获网关确认的领取或续租。
+将指纹文件交给运行 Wrangler 的发布机，再向目标数据库登记。相同指纹可重复登记；同名节点的指纹改变时整条登记失败。研究节点领取研究与跟踪任务。随后在 Contabo 启动并检查节点；容器健康状态取决于最近一次获网关确认的领取或续租。
 
 ```sh
 QA_CONFIG=$(node apps/web/scripts/cloud-release.mjs check qualification) &&
 pnpm --dir apps/web exec wrangler d1 execute thesistrace-qualification --env="" --config "$QA_CONFIG" --remote --file /path/to/qualification-identities.sql
 ```
 
-需要接入保留数据时，先执行[首次接入保留的回测输入](#首次接入保留的回测输入)。资格数据执行器此时应处于停止状态。
+需要接入保留数据时，先执行[首次接入保留的回测输入](#首次接入保留的回测输入)。
 
 ```sh
 pnpm qualification up
@@ -77,21 +77,39 @@ pnpm qualification status
 
 ### 首次接入保留的回测输入
 
-可用 Contabo 上已冻结的挂载数据生成新环境的首个数据版本。先核对选定数据卷原 Head 的数据代摘要、所绑定的指数快照摘要，以及匹配已发布行业表的原件摘要。启动同一项目的 `dataset-documents` 并确认 Gateway 能通过私有连接调用它。通过数据运营入口提交对应收盘日的数据任务，记下请求键。在启动常驻数据执行器之前，从同一发布镜像运行一次导入。将旧指数快照文件只读挂载到导入容器。
+本次切换使用按当前仓库初始化的空 D1。若目标 D1 曾经应用旧行情表结构，即使表内记录已经清空，也要为新 Gateway 绑定按当前结构初始化的数据库。原结构中的外键会拒绝只发布在 Contabo 的新版本引用。行情原件和版本文件始终在原有 Docker 卷上。
+
+切换前停止上一版本的常驻数据节点。记录持有研究历史的环境原先已发布的快照引用。在对应环境的私有配置文件设置 `THESISTRACE_DATA_VOLUME`，核对挂载卷上该版本的清单和基准文件。旧配置移除 `THESISTRACE_DATA_NODE_TOKEN`，Worker 的 secrets 文件移除仅供旧数据管理入口使用的组织凭据。研究节点和网关继续使用原有身份。
+
+在 Contabo 选择正式环境文件，将已有发布版本接入本地目录。资格环境使用自己的配置文件，并把环境参数换成 `qualification`。
 
 ```sh
-pnpm qualification run --volume "$RETAINED_BENCHMARK_FILE:/retained-index.json:ro" dataset \
-  python -m thesistrace.migrations.retained_dataset \
-  --request-key "$DATA_REQUEST_KEY" \
-  --generation-sha256 "$RETAINED_GENERATION_SHA256" \
-  --industry-source-sha256 "$RETAINED_INDUSTRY_SHA256" \
-  --benchmark-sha256 "$RETAINED_BENCHMARK_SHA256" \
-  --benchmark-file /retained-index.json
+export THESISTRACE_ENV_FILE=/etc/thesistrace/compute.env
+node tooling/dev/runtime.mjs production adopt-data "$PUBLISHED_DATA_REF"
 ```
 
-导入只领取指定任务，且要求目标尚无数据版本。它复核交易日、现金回测所用数据家族及指数快照来源。数据节点在原地写完版本和索引后提交发布回执，网关从私有服务读取版本元数据、核对租约并原子登记数据版本。旧指数快照中的开盘值按原样保留，缺失的收盘值保持为空。失败时用运营入口检查任务状态并按失败原因修复，再使用新的重试请求键。成功后核对数据版本、截止日和新进程对同一只读数据卷的访问，然后启动常驻数据执行器。正式环境使用对应的生产配置和 `pnpm prod run`。
+本次已核对的资格卷为 `thesistrace-qualification-compute_dataset-cache`，保留版本为 `data_8cd3cfa13a8a122b0a3dd4c706f473b7dd0e171d52d04bb11d599d3206ad60b5`，覆盖到 2026-11-05。该卷的接入命令如下。
 
-从 D1 0015 升级到 0016 时，先停止旧数据执行器、备份数据库，再应用迁移。迁移在旧租约仍有效时会失败并回滚。更新网关与执行器到同一发布版本后再恢复数据任务。
+```sh
+export THESISTRACE_ENV_FILE=/etc/thesistrace/qualification-compute.env
+node tooling/dev/runtime.mjs qualification adopt-data data_8cd3cfa13a8a122b0a3dd4c706f473b7dd0e171d52d04bb11d599d3206ad60b5
+```
+
+接入成功后，用同一提交的镜像启动私有行情读取服务及研究节点，再发布使用该服务的 Gateway。登录后访问 `/api/data`，确认返回的 `data_ref` 与接入命令的输出一致。
+
+该命令运行镜像内的 `thesistrace-market adopt --data-ref REF`，从原卷校验并登记已发布版本。失败时核对卷名、版本引用和原始文件后重试。明确要从零采集时，显式创建独立的空卷并将其名称写入当前环境的配置文件。
+
+### 在 Contabo 更新行情
+
+正式环境默认读取 `/etc/thesistrace/compute.env`，资格环境默认读取 `/etc/thesistrace/qualification-compute.env`。`THESISTRACE_ENV_FILE` 可指定其他私有配置。在服务器仓库目录执行一次，日期按上海市场日历计算。
+
+```sh
+node tooling/dev/runtime.mjs production update-data 2026-11-20
+```
+
+资格环境把配置文件换成 `/etc/thesistrace/qualification-compute.env`，执行 `node tooling/dev/runtime.mjs qualification update-data 2026-11-20`。命令直接运行指定镜像内的 `thesistrace-market update --through YYYY-MM-DD`，通过 TuShare 采集和校验，按卷串行写入。服务器使用 Node 和 Docker Compose 执行此命令，读取指定镜像、已有卷及 TuShare token。研究节点和网关停止时也可以运行，干净检出无需安装前端依赖。
+
+标准输出给出 `outcome`、`data_ref` 和 `published_through`。`published` 表示完整版本已写入，`no_change` 表示沿用已有发布。命令失败时退出码非零，诊断见标准错误，已有版本继续可读。修复原因后重新执行同一日期。研究页面的刷新按钮重新读取已发布的目录和字段覆盖范围。
 
 从 D1 0016 升级到 0017 时，暂停提交历史研究任务，等候已受理任务结束，再备份数据库。迁移把历史回测执行事件的截止时间校准为发布后 7 天。存在排队、执行或取消中的历史任务时，迁移会失败并回滚。切换同一版本的网关和研究节点后再恢复提交。
 
@@ -99,7 +117,7 @@ pnpm qualification run --volume "$RETAINED_BENCHMARK_FILE:/retained-index.json:r
 
 首次对外开放前，在内测域名完成真实授权、双节点争领和接手、跨云耗时、研究发布、通知及恢复验收，记录镜像摘要、Worker 版本和测量样本。核对正式计算节点读取的行情版本、交易截止日和指数快照。研究者从空工作区开始使用。[工作区验收](../docs/design/personal-research-workspace.md#开发期切换与部署验收)
 
-结束验收计算任务后，在 Contabo 用 `pnpm qualification down` 停止资格节点。为正式环境选择 `/etc/thesistrace/compute.env` 并执行 `pnpm config:init --production`，填写正式网关及存储凭据。用 `node tooling/dev/runtime.mjs production node-identities` 生成正式节点指纹。进入切换窗口后从通过验收的部署分支执行下列命令。需要接入保留数据时，先用 `pnpm prod run` 完成[首次接入保留的回测输入](#首次接入保留的回测输入)，再用 `pnpm prod validate` 和 `pnpm prod up` 启动正式计算节点。
+结束验收计算任务后，在 Contabo 用 `pnpm qualification down` 停止资格节点。为正式环境选择 `/etc/thesistrace/compute.env` 并执行 `pnpm config:init --production`，填写正式网关及存储凭据。用 `node tooling/dev/runtime.mjs production node-identities` 生成正式节点指纹。进入切换窗口后从通过验收的部署分支执行下列命令。需要接入保留数据时，先用 `node tooling/dev/runtime.mjs production adopt-data` 完成[首次接入保留的回测输入](#首次接入保留的回测输入)，再用 `pnpm prod validate` 和 `pnpm prod up` 启动正式计算节点。
 
 进入正式切换前，先在 `apps/web/wrangler.jsonc` 配置并核对正式环境的 `DATASETS` 绑定。配置检查通过后再执行 D1 迁移及节点登记。
 

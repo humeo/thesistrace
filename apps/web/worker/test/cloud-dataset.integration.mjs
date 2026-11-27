@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,84 +19,61 @@ const fixtures=path.join(root,"tests/fixtures");
 const inputPrefixes=["data/","data-refresh/"];
 const isDatasetInput=key=>inputPrefixes.some(prefix=>key.startsWith(prefix));
 
-test("operator publishes mounted datasets and a restarted research node uses its frozen version",async t=>{
-  const {env,rest,restFor,subject,clientFor}=await workspaceClient(t);
-  env.WORKOS_OPERATOR_ORGANIZATION_ID="org_operations";
-  const operator=await restFor(subject,{org_id:"org_operations",permissions:["data:manage"]});
-  const token=crypto.randomUUID();
-  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'dataset')").bind("collector",createHash("sha256").update(token).digest("hex")).run();
+test("offline market publication and adoption preserve frozen research inputs",async t=>{
+  const {env,rest,subject,clientFor}=await workspaceClient(t);
   const researchToken=crypto.randomUUID();
-  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256,role) VALUES(?,?,'research')")
+  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256) VALUES(?,?)")
     .bind("research",createHash("sha256").update(researchToken).digest("hex")).run();
   const dir=await mkdtemp(path.join(tmpdir(),"dataset-node-"));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const mount=path.join(dir,"node-a");
   env.DATASETS=await mountedDatasetBinding(t,mount);
-  const publicationReads=[];
-  const publicationWrites=[];
-  const origin=await nodeBridge(t,env,{rejectRead:isDatasetInput,rejectUpload:isDatasetInput,beforeGateway(route){
-    if(!/^\/internal\/compute\/datasets\/leases\/[^/]+\/publish$/.test(route)) return;
-    const reads=[];
-    publicationReads.push(reads);
-    return {...env,
-      DATASETS:{fetch(url){reads.push(new URL(url).pathname.slice(1));return env.DATASETS.fetch(url);}},
-      DB:{
-        prepare:env.DB.prepare.bind(env.DB),
-        async batch(statements){
-          const results=await env.DB.batch(statements);
-          publicationWrites.push(results.reduce((sum,row)=>sum+row.meta.rows_written,0));
-          return results;
-        },
-      },
-    };
-  }});
-  const post=async (suffix,body)=>operator("/api/operator/data/refreshes/"+suffix,{method:"POST",body:JSON.stringify(body)});
-  const detail=async command=>{
-    const response=await operator("/api/operator/data/refreshes/dataset?"+new URLSearchParams(command));
-    assert.equal(response.status,200,await response.clone().text());
-    return response.json();
-  };
-  function python(cache,args,nodeToken=token,nodeOrigin=origin) {
-    const machine={
-      AWS_EC2_METADATA_DISABLED:"true",THESISTRACE_INTERNAL_API_ORIGIN:nodeOrigin,
-      THESISTRACE_COMPUTE_TOKEN:nodeToken,THESISTRACE_DATA_MOUNT:path.join(dir,cache),
-      THESISTRACE_S3_ENDPOINT_URL:nodeOrigin,THESISTRACE_S3_BUCKET:"test-bucket",THESISTRACE_S3_REGION:"auto",
-      THESISTRACE_S3_ACCESS_KEY_ID:"fixture",THESISTRACE_S3_SECRET_ACCESS_KEY:"not-an-external-key"};
+  const origin=await nodeBridge(t,env,{rejectRead:isDatasetInput,rejectUpload:isDatasetInput});
+  function python(market,args) {
+    const module=market?"thesistrace.entrypoints.market":"thesistrace.entrypoints.worker";
     const image=process.env.THESISTRACE_TEST_COMPUTE_IMAGE;
-    const pythonArgs=args[0]==="-c" ? args : ["-m",...args];
-    if(!image) return run("uv",["run","--project","apps/core","python",...pythonArgs],{
-      cwd:root,env:{...process.env,...machine,PYTHONPATH:path.join(root,"apps/core/src")}});
-    const host=nodeOrigin.replace("127.0.0.1","host.docker.internal");
-    const bindings={...machine,THESISTRACE_INTERNAL_API_ORIGIN:host,THESISTRACE_S3_ENDPOINT_URL:host,
-      THESISTRACE_DATA_MOUNT:"/case/"+cache};
-    const paths=args.slice(1).map(arg=>arg.replace(fixtures,"/fixtures").replace(dir,"/case"));
-    const binary=args[0]==="thesistrace.entrypoints.data_operator" ? ["thesistrace-data-operator"] :
-      args[0]==="thesistrace.entrypoints.worker" ? ["thesistrace-core-worker"] :
-      args[0]==="-c" ? ["python","-c"] : ["python","-m",args[0]];
-    return run("docker",["run","--rm","--cpus=2","--memory=2g","-v",dir+":/case","-v",fixtures+":/fixtures:ro",
-      ...Object.keys(bindings).flatMap(key=>["--env",key]),image,...binary,...paths],{cwd:root,env:{...process.env,...bindings}});
+    const host=image?origin.replace("127.0.0.1","host.docker.internal"):origin;
+    const machine={THESISTRACE_DATA_MOUNT:image?"/case/node-a":mount};
+    if(!market) Object.assign(machine,{
+      THESISTRACE_INTERNAL_API_ORIGIN:host,THESISTRACE_COMPUTE_TOKEN:researchToken,
+      THESISTRACE_S3_ENDPOINT_URL:host,THESISTRACE_S3_BUCKET:"test-bucket",THESISTRACE_S3_REGION:"auto",
+      THESISTRACE_S3_ACCESS_KEY_ID:"fixture",THESISTRACE_S3_SECRET_ACCESS_KEY:"not-an-external-key",
+    });
+    const env={...process.env,...machine};
+    if(!image) return run("uv",["run","--project","apps/core","python","-m",module,...args],{cwd:root,env});
+    const paths=args.map(arg=>arg.replace(fixtures,"/fixtures").replace(dir,"/case"));
+    return run("docker",["run","--rm","--cpus=2","--memory=2g",...(market?["--network=none"]:[]),
+      "-v",dir+":/case"+(market?"":":ro"),"-v",fixtures+":/fixtures:ro",
+      ...Object.keys(machine).flatMap(key=>["--env",key]),image,
+      market?"thesistrace-market":"thesistrace-core-worker",...paths],{cwd:root,env});
   }
-  async function collect(cache,replay) {
-    const {stdout}=await python(cache,["thesistrace.entrypoints.data_operator","worker","--once","--replay",replay,
+  async function collect(through,replay) {
+    const {stdout}=await python(true,["update","--through",through,"--replay",replay,
       "--capability-report",path.join(fixtures,"tushare-financial-capability.json")]);
     return JSON.parse(stdout);
   }
-  const compute=()=>python("node-a",["thesistrace.entrypoints.worker","--role","research","--once"],researchToken);
+  const compute=()=>python(false,["--role","research","--once"]);
   const bootstrap=JSON.parse(await readFile(path.join(fixtures,"tushare-financial-product-replay.json")));
   const updatePath=path.join(fixtures,"tushare-financial-dataset-refresh-replay.json");
   const update=JSON.parse(await readFile(updatePath));
   bootstrap.snapshot.industry_classification=update.snapshot.industry_classification;
   const firstPath=path.join(dir,"recorded-bootstrap.json");
   await writeFile(firstPath,JSON.stringify(bootstrap));
-  const first={idempotency_key:"initial",as_of:"2026-08-05T10:00:00Z"};
-  assert.equal((await post("dataset",first)).status,202);
-  assert.equal((await collect("node-a",firstPath)).status,"processed");
-  const v1=(await detail(first)).data_ref;
-  assert.ok(v1);
+  const first=await collect("2026-08-05",firstPath);
+  assert.equal(first.outcome,"published");
+  assert.equal(first.published_through,"2026-08-05");
+  const v1=first.data_ref;
   const head=async()=>(await (await rest("/api/data")).json()).data_ref;
   assert.equal(await head(),v1);
   const localJson=async key=>JSON.parse(await readFile(path.join(mount,key)));
-  const admission=await localJson("versions/"+v1+".json");
+  // A retained volume already contains immutable research inputs but no local publication index.
+  await unlink(path.join(mount,"market-catalog.json"));
+  assert.equal(await head(),null);
+  assert.equal((await env.DATASETS.fetch("http://dataset.internal/data/versions/"+v1+".json")).status,404);
+  const adopt=async()=>JSON.parse((await python(true,["adopt","--data-ref",v1])).stdout);
+  assert.equal((await adopt()).data_ref,v1);
+  assert.equal((await adopt()).outcome,"no_change");
+  assert.equal(await head(),v1);
   const fieldPage=await rest("/api/catalog/entries?ids=close&data_ref="+v1);
   assert.equal(fieldPage.status,200,await fieldPage.clone().text());
   assert.ok((await fieldPage.json()).items[0].detail.coverage.published_through);
@@ -120,44 +97,20 @@ test("operator publishes mounted datasets and a restarted research node uses its
   const stranded=await submit({...experiment,request_id:"interrupted-research"});
   const claim=await gateway.fetch(new Request("https://product.example/internal/compute/claim",{method:"POST",headers:{Authorization:"Bearer "+researchToken}}),env);
   assert.equal((await claim.json()).experiment_id,stranded.experiment_id);
-  const next={idempotency_key:"interrupted",as_of:"2026-08-11T10:00:00Z"};
-  assert.equal((await post("dataset",next)).status,202);
   const brokenPath=path.join(dir,"failed-source.json");
   update.snapshot.industry_classification=[];
   await writeFile(brokenPath,JSON.stringify(update));
-  await assert.rejects(collect("node-a",brokenPath),error=>error.code===2);
-  const failed=await detail(next);
-  assert.equal(failed.status,"failed",JSON.stringify(failed));
-  assert.deepEqual(failed.completed_stages.sort(),["benchmark","financial","market"]);
+  await assert.rejects(collect("2026-08-11", brokenPath), error => {
+    assert.equal(error.code, 2);
+    assert.equal(JSON.parse(error.stderr.trim().split("\n").at(-1)).phase, "industry");
+    return true;
+  });
   assert.equal(await head(),v1);
-  assert.equal((await post("retry",{source_idempotency_key:next.idempotency_key,new_idempotency_key:"recovered",kind:"dataset",target:next.as_of})).status,202);
-  assert.equal((await collect("node-a",updatePath)).status,"processed");
-  const final=await detail({...next,idempotency_key:"recovered"});
-  assert.equal(final.status,"succeeded",JSON.stringify(final));
-  assert.deepEqual(final.completed_stages.sort(),["benchmark","financial","industry","market"]);
-  assert.equal(final.base_ref,v1);
+  const final=await collect("2026-08-11",updatePath);
+  assert.equal(final.outcome,"published");
+  assert.equal(final.published_through,"2026-08-11");
   assert.notEqual(final.data_ref,v1);
   assert.equal(await head(),final.data_ref);
-  const published=await env.DB.prepare("SELECT lease_id,release_sha256 FROM dataset_refreshes WHERE idempotency_key='recovered'").first();
-  const publishUrl="https://product.example/internal/compute/datasets/leases/"+published.lease_id+"/publish";
-  const replayPublication=release_sha256=>gateway.fetch(new Request(publishUrl,{method:"POST",
-    headers:{Authorization:"Bearer "+token},body:JSON.stringify({release_sha256})}),env);
-  for(let i=0;i<2;i++){
-    const response=await replayPublication(published.release_sha256);
-    assert.equal(response.status,200);
-    assert.deepEqual(await response.json(),{data_ref:final.data_ref,outcome:"published"});
-  }
-  assert.equal((await replayPublication(createHash("sha256").update("different receipt").digest("hex"))).status,409);
-  assert.equal(publicationReads.length,2);
-  assert.equal(publicationWrites.length,2);
-  assert.ok(publicationWrites.every(count=>count>0 && count<32),JSON.stringify(publicationWrites));
-  t.diagnostic(JSON.stringify({publication_reads:publicationReads.map(keys=>keys.length),
-    publication_rows_written:publicationWrites}));
-  assert.deepEqual(publicationReads[1],[
-    "data-refresh/"+published.lease_id+"/release.json","data/versions/"+final.data_ref+".json",
-    "data/catalogs/"+catalog+".json","data/forward-coverage/"+
-      (await localJson("versions/"+final.data_ref+".json")).generation_sha256+".json",
-  ]);
   const newCommand={...experiment,request_id:"new-data"};
   const fresh=await submit(newCommand);
   const client=await clientFor(subject,"research:read research:execute");
@@ -173,117 +126,7 @@ test("operator publishes mounted datasets and a restarted research node uses its
   assert.equal(latest.state,"succeeded");
   assert.equal((await read(latest.result_ref)).data_ref,final.data_ref);
   assert.deepEqual(await read(original.result_ref),report);
-  for(const family of ["financial","industry"]) {
-    const res=await operator("/api/operator/data/refreshes/"+family+"?idempotency_key=recovered&observation_through_session=2026-08-11");
-    assert.equal(res.status,200);
-    assert.equal((await res.json()).status,"succeeded");
-  }
   assert.equal((await localJson("versions/"+v1+".json")).data_ref,v1);
   for(const prefix of inputPrefixes)assert.deepEqual((await env.REPORTS.list({prefix})).objects,[]);
   assert.equal((await env.DATASETS.fetch("http://dataset.internal/data/objects/sha256/sample.parquet")).status,404);
-  if(process.env.THESISTRACE_TEST_DESKTOP==="1") {
-    const {checkOperatorDataDesktop}=await import("./workspace-desktop.mjs");
-    await checkOperatorDataDesktop(t,operator);
-  }
-  await t.test("initial import publishes retained inputs and a fresh research node reads them",async t=>{
-    const index=await localJson("benchmarks/"+admission.benchmark_sha256+".json");
-    const legacyIndex=JSON.stringify({...index,version:1,contract_version:"tushare-csi300-price-index-open-v1",
-      source:{provider:index.source.provider,api_name:index.source.api_name,field:"open"},
-      levels:index.levels.map(({session,open_level})=>({session,open_level}))});
-    const benchmarkDigest=createHash("sha256").update(legacyIndex).digest("hex");
-    const legacyPath=path.join(dir,"retained-index.json");
-    await writeFile(legacyPath,legacyIndex);
-    const prepareLegacyHead=`
-import json
-import os
-import sys
-from datetime import datetime
-from thesistrace.data.generation_store import MountedGenerationStore
-from thesistrace.data.head_store import MountedDatasetHeadStore
-
-root = os.environ["THESISTRACE_DATA_MOUNT"]
-store = MountedGenerationStore(root)
-heads = MountedDatasetHeadStore(root)
-generation, benchmark, at = sys.argv[1:]
-source = store.inspect_root(generation)
-industry = next(f for f in source.families if f.family_id == "equity.industry_membership")
-clock = datetime.fromisoformat(at)
-legacy = store.compose_industry_candidate(
-    generation, industry.manifest_sha256, prepared_at=clock, publication_coordinate="0" * 64
-)
-with heads.resolved_descriptor_candidate(legacy.manifest_sha256) as head:
-    heads.compare_and_swap_pointer_resolved(
-        expected_generation_manifest_sha256=None, candidate=head, prepared_at=clock,
-        benchmark_snapshot_sha256=benchmark,
-    )
-print(json.dumps({
-    "generation": legacy.manifest_sha256,
-    "industry": source.industry_publication_coordinate,
-    "data_identity": source.data_identity,
-}))
-`;
-    const {stdout}=await python("node-a",["-c",prepareLegacyHead,admission.generation_sha256,benchmarkDigest,index.published_at]);
-    const source=JSON.parse(stdout);
-    const target=await workspaceClient(t);
-    const targetEnv=target.env;
-    targetEnv.WORKOS_OPERATOR_ORGANIZATION_ID="org_operations";
-    const targetOperator=await target.restFor(target.subject,{org_id:"org_operations",permissions:["data:manage"]});
-    let rejectReceipt=false;
-    targetEnv.DATASETS={fetch(url){
-      return rejectReceipt && new URL(url).pathname.startsWith("/data-refresh/")
-        ? new Response(null,{status:404}) : env.DATASETS.fetch(url);
-    }};
-    const targetOrigin=await nodeBridge(t,targetEnv,{rejectRead:isDatasetInput,rejectUpload:isDatasetInput});
-    for(const [id,role,credential] of [["collector","dataset",token],["research","research",researchToken]]) {
-      await targetEnv.DB.prepare("INSERT INTO compute_nodes(node_id,role,token_sha256) VALUES(?,?,?)")
-        .bind(id,role,createHash("sha256").update(credential).digest("hex")).run();
-    }
-    const send=(suffix,body)=>targetOperator("/api/operator/data/refreshes/"+suffix,{method:"POST",body:JSON.stringify(body)});
-    const targetDetail=async command=>(await targetOperator("/api/operator/data/refreshes/dataset?"+new URLSearchParams(command))).json();
-    const original={...first,idempotency_key:"retained-import"};
-    const ordinary={...first,idempotency_key:"ordinary-update"};
-    const importOnce=(key,file)=>python("node-a",["thesistrace.migrations.retained_dataset","--request-key",key,
-      "--generation-sha256",source.generation,"--industry-source-sha256",source.industry,
-      "--benchmark-sha256",benchmarkDigest,"--benchmark-file",file],token,targetOrigin);
-    assert.equal((await send("dataset",ordinary)).status,202);
-    assert.equal((await send("dataset",original)).status,202);
-    await assert.rejects(importOnce(original.idempotency_key,path.join(dir,"missing-index.json")),error=>error.code===1);
-    assert.equal((await targetDetail(original)).status,"failed");
-    assert.equal(await targetEnv.DB.prepare("SELECT COUNT(*) AS n FROM data_versions").first("n"),0);
-
-    const retry={kind:"dataset",target:original.as_of,source_idempotency_key:original.idempotency_key,
-      new_idempotency_key:"retry-retained"};
-    assert.equal((await send("retry",retry)).status,202);
-    rejectReceipt=true;
-    await assert.rejects(importOnce(retry.new_idempotency_key,legacyPath),error=>error.code===1);
-    assert.equal(await targetEnv.DB.prepare("SELECT COUNT(*) AS n FROM data_versions").first("n"),0);
-    await targetEnv.DB.prepare("UPDATE dataset_refreshes SET lease_expires=0 WHERE idempotency_key=?")
-      .bind(retry.new_idempotency_key).run();
-    rejectReceipt=false;
-    await importOnce(retry.new_idempotency_key,legacyPath);
-    const imported=await targetDetail({...original,idempotency_key:retry.new_idempotency_key});
-    assert.equal(imported.status,"succeeded",JSON.stringify(imported));
-    assert.equal((await send("retry",retry)).status,202);
-    assert.equal((await targetDetail({...original,idempotency_key:retry.new_idempotency_key})).data_ref,imported.data_ref);
-    assert.equal(await targetEnv.DB.prepare("SELECT COUNT(*) AS n FROM data_versions").first("n"),1);
-    assert.equal((await targetDetail(ordinary)).status,"accepted");
-    assert.notEqual(imported.data_ref,v1);
-    const importedAdmission=await localJson("versions/"+imported.data_ref+".json");
-    const importedGeneration=importedAdmission.generation_sha256;
-    const importedRootKey="manifests/sha256/"+importedGeneration.slice(0,2)+"/"+importedGeneration+".json";
-    const importedRoot=await localJson(importedRootKey);
-    assert.equal(importedRoot.data_identity,source.data_identity);
-    const importedIndex=await localJson("benchmarks/"+importedAdmission.benchmark_sha256+".json");
-    assert.deepEqual(importedIndex.levels,JSON.parse(legacyIndex).levels.map(level=>({...level,close_level:null})));
-
-    const submitted=await target.rest("/api/experiments",{method:"POST",body:JSON.stringify({...experiment,request_id:"read-retained"})});
-    assert.equal(submitted.status,202,await submitted.clone().text());
-    const receipt=await submitted.json();
-    await python("node-a",["thesistrace.entrypoints.worker","--role","research","--once"],researchToken,targetOrigin);
-    const detail=await (await target.rest("/api/experiments/"+receipt.experiment_id)).json();
-    assert.equal(detail.state,"succeeded",JSON.stringify(detail));
-    const result=await (await target.rest("/api/results/"+detail.result_ref)).json();
-    assert.equal(result.data_ref,imported.data_ref);
-    for(const prefix of inputPrefixes)assert.deepEqual((await targetEnv.REPORTS.list({prefix})).objects,[]);
-  });
 });

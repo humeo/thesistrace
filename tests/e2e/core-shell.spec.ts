@@ -1,7 +1,7 @@
 import { type Locator, type Page, type Route, type TestInfo } from "@playwright/test";
 import { execFileSync, type ChildProcess } from "node:child_process";
 
-import { expect, openDataOverview, runDataOperator, sameOriginHeaders, test } from "./auth-fixture";
+import { expect, openDataOverview, sameOriginHeaders, test } from "./auth-fixture";
 import {
   controlledWorkerExit,
   controlWorker,
@@ -19,20 +19,6 @@ function factValue(container: Locator, label: string): Locator {
 
 function lastObservation(page: Page): Locator {
   return page.getByRole("main").locator("header span").filter({ hasText: /^Last observation / }).locator("time");
-}
-
-async function publishCurrentDataset(): Promise<void> {
-  const key = "browser-current-dataset";
-  expect(runDataOperator("refresh", "--idempotency-key", key, "--as-of", "2026-08-11T18:00:00+08:00"))
-    .toMatchObject({ status: "accepted" });
-  let receipt: unknown;
-  await expect.poll(() => {
-    receipt = runDataOperator("inspect-refresh", "--idempotency-key", key);
-    return (receipt as { status: string }).status;
-  }, {
-    timeout: 90_000,
-  }).toMatch(/^(succeeded|failed)$/);
-  expect(receipt).toMatchObject({ status: "succeeded", data_through_session: "2026-08-11" });
 }
 
 async function renameDraft(page: Page, name: string): Promise<void> {
@@ -249,7 +235,7 @@ test("Direct Python authoring executes, reuses frozen source and explicitly adva
   // Framework journey. Each guest retains its own product execution deadline.
   test.setTimeout(600_000);
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await publishCurrentDataset();
+  publishFinancialTrackHead("lagged");
   await page.goto("/research?new");
   await page.getByRole("button", { name: "Strategy Backtest", exact: true }).click();
   await renameDraft(page, "Daily Python");
@@ -1300,7 +1286,7 @@ test("Default and custom Folder Drafts run once, retain edits, reject safely, an
   });
 
   try {
-    await publishCurrentDataset();
+    publishFinancialTrackHead("lagged");
     const currentData = await page.request.get("/api/data");
     expect(currentData.status()).toBe(200);
     expect(await currentData.json()).toMatchObject({

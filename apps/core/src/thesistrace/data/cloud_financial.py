@@ -1,4 +1,4 @@
-"""Build the statement and indicator families from immutable source evidence on a dataset worker."""
+"""Build the statement and indicator families from immutable source evidence."""
 
 import hashlib
 from collections.abc import Callable
@@ -6,7 +6,6 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import date, datetime
 
-from thesistrace.data.daily_financial_refresh import financial_discovery_window
 from thesistrace.data.financial_candidate import (
     FinancialCandidateStore,
     FinancialDiscoveryPublication,
@@ -22,6 +21,7 @@ from thesistrace.data.financial_collection import (
     validated_raw_batch_content,
 )
 from thesistrace.data.financial_composition import FinancialComposition
+from thesistrace.data.financial_disclosures import financial_discovery_window
 from thesistrace.data.financial_indicator_candidate import FinancialIndicatorCandidateStore
 from thesistrace.data.financial_indicator_collection import collect_indicator_evidence
 from thesistrace.data.generation_store import HistoricalInstrumentIdentity, MountedGenerationStore
@@ -42,14 +42,13 @@ def _initial_contract(source, reference, clock):
     return FinancialCollectionContract.from_capability(proof)
 
 
-def _statements(store, source, identities, contract, first_seen, generation, key, clock, check):
+def _statements(store, source, identities, contract, first_seen, generation, key, clock):
     raw = RawFinancialBatchStore(store.root)
     shards = []
     limits = dict(contract.suspected_truncation_row_counts)
     for identity in identities:
         for endpoint, fields in contract.endpoint_fields:
             for shard in contract.shards:
-                check()
                 params = {"ts_code": identity.ts_code, **shard.parameters()}
                 point = FinancialShardCheckpoint(
                     len(shards),
@@ -96,7 +95,6 @@ def _indicators(
     provider,
     key,
     clock,
-    check,
 ):
     reference = store.published_indicator_reference(generation.manifest_sha256)
     prior = indicators.reopen(reference["manifest_sha256"]) if reference else {}
@@ -125,7 +123,6 @@ def _indicators(
             and identity.ts_code not in selected
         ):
             continue
-        check()
         operation = hashlib.sha256(canonical_json_bytes([key, identity.instrument_id])).hexdigest()
         evidence, _, _ = collect_indicator_evidence(
             store.root,
@@ -161,7 +158,6 @@ def prepare_financial(
     source,
     indicator_provider,
     disclosure_source,
-    check,
     bootstrap_contract=None,
     select_window=None,
 ):
@@ -180,7 +176,6 @@ def prepare_financial(
         closing(FinancialCandidateStore(store.root)) as candidates,
         FinancialIndicatorCandidateStore(store.root).validation_session() as indicators,
     ):
-        check()
         selected = {item.ts_code for item in subjects}
         first_seen = {}
         discovery = None
@@ -212,7 +207,7 @@ def prepare_financial(
             contract = bootstrap_contract or _initial_contract(source, subjects[0].ts_code, clock)
         fetched = [item for item in subjects if item.ts_code in selected]
         collection = _statements(
-            store, source, fetched, contract, first_seen, root, key, clock, check
+            store, source, fetched, contract, first_seen, root, key, clock
         )
         if prior:
             publication = FinancialDiscoveryPublication(
@@ -230,7 +225,6 @@ def prepare_financial(
             )
         else:
             candidate = candidates.materialize(collection, observation_through_session=target)
-        check()
         indicator = _indicators(
             store,
             indicators,
@@ -242,7 +236,6 @@ def prepare_financial(
             indicator_provider,
             key,
             clock,
-            check,
         )
         if discovery and discovery.reports:
             required = {(codes[r.ts_code], r.report_period) for r in discovery.reports}
