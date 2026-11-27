@@ -10,10 +10,11 @@ decisions are grouped in the [ADR index](docs/adr/README.md).
 
 ## Repository layout
 
-- `apps/core`: Python Core, module tests, benchmarks, `pyproject.toml`, `uv.lock`,
-  and the shared API/Worker Dockerfile.
-- `apps/web`, `apps/auth`, `apps/agent`: each application's source, tests,
-  configuration, package manifest, and Dockerfile.
+- [apps/core](apps/core/) contains the Python research API and workers, module
+  tests, benchmarks, `pyproject.toml`, `uv.lock`, and the shared API/Worker Dockerfile.
+- The [Web console](apps/web/), [Auth and billing service](apps/auth/), and
+  [Agent host](apps/agent/) each have their own source, tests, configuration,
+  package manifest, and Dockerfile.
 - `packages/contracts`: the explicit `@thesistrace/contracts` workspace package
   used by Web and Agent.
 - `deploy`: Compose topology and overlays, Caddy configuration, and PostgreSQL
@@ -33,6 +34,28 @@ setup after `uv sync`, run
 `uv run --no-sync --project apps/core python -m thesistrace.research_kernel.strategy_program_assets`.
 The installer accepts `--archive PATH` for an already downloaded, verified archive.
 See the [Python program contract](docs/python-strategy.md) for its execution boundary.
+
+### Research artifacts
+
+Start each local experiment in `.local/research/<experiment>/`. Keep its raw
+exports, scripts, working notes, and generated results together there. Git and
+Docker exclude `.local/`.
+
+When a finding informs a project decision, record the conclusion and how to
+verify it in [docs/research](docs/research/). That directory also holds reference
+data used by tests, such as the [Alpha series plan benchmark](docs/research/alpha-series-plan-benchmark.json).
+
+### Hidden directories
+
+| Root directory | What lives here |
+| --- | --- |
+| `.git/` | Git objects, refs, index, and records for linked worktrees. Run `git worktree list` to see the registered checkouts. |
+| `.scratch/` | Local feature specs, issues, and decisions. Create a feature directory when opening an issue, following the [issue tracker conventions](docs/agents/issue-tracker.md). |
+| `.local/` | Local experiments, diagnostic output, and [test runs](AGENTS.md#testing). Linked Git worktrees live under `worktrees/`. |
+| `.idea/` | JetBrains project settings, local workspace preferences, and database tool settings. |
+| `.pnpm-store/` | A local pnpm package store. Installed workspace dependencies live under `node_modules/`. |
+| `.pytest_cache/` | pytest’s local test discovery and previous-failure records. |
+| `.ruff_cache/` | Ruff’s local lint cache. |
 
 ## Local development
 

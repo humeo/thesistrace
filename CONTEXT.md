@@ -44,6 +44,10 @@ expired Login Session
 
 **研究对话（Research Conversation）**是研究者与研究助手之间可以接着进行的一段交流。同一段对话可以引用多次实验及其报告。
 
+**发起对话（Originating Conversation）**是提交某次独立实验或某个研究批次的那段研究对话。完成通知回到这里，同一份报告也可以被其他对话引用。
+
+**重新运行（Rerun）**是研究者沿用原研究方案和运行参数再次发起的一次新实验。默认使用提交时当前已发布的数据快照，原实验保留自己的报告和数据版本。
+
 ## Research and Alpha
 
 **Investment Hypothesis**:
