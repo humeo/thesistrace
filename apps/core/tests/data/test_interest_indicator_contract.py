@@ -23,7 +23,6 @@ def test_interest_catalog_states_supplier_definition_without_claiming_gross_expe
 ])
 def test_600120_interest_preserves_frozen_supplier_values(period, session, expense, income, raw):
     # Frozen source generation fd4a8a3ca38b0626e8b7093681e4d9cf0ef41977204a8a526055897cc2911736.
-    # Independent report reconciliation: qagentis-research-20261013/INTEREST-BURDEN-CASE-600120.md.
     # These two cases establish ambiguity; they do not define every source row as net interest.
     assert Decimal(expense) - Decimal(income) == Decimal(raw)
     field = "financial.indicator.interest_expense"

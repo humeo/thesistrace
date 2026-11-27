@@ -19,8 +19,7 @@ Date checked: 2026-09-06
 完整英文原文通过固定提交、准确行号链接查看。
 
 2026-09-07 的最终实施范围：M 和 S 均仅属于当前 Session，取消用户级共享。
-统一调度、模型预算和工具输出的完整实施计划见
-[Session 上下文压缩 spec](../../.scratch/session-context-compaction/spec.md)。
+当时的实施计划还涵盖统一调度、模型预算和工具输出。仓内可查阅[会话上下文控制器](../../apps/agent/src/session-context-controller.ts)和[模型预算计算](../../apps/agent/src/model-budget.ts)。
 
 ## 记忆与摘要是不同的层
 

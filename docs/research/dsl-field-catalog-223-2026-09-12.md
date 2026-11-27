@@ -14,7 +14,7 @@
 
 数量按不同 DSL 名计，不代表 223 个独立经济信息维度，也不代表每个股票/报告期都有值。元数据不计入。
 
-设计：[223 字段接入方案](../../.scratch/data-field-expansion-20260912/spec.md)。原始 191 项范围保留在[前一版清单](dsl-field-catalog-2026-09-12.md)。
+原始 191 项范围保留在[前一版清单](dsl-field-catalog-2026-09-12.md)。
 
 ## 名称和语义
 
@@ -414,10 +414,7 @@ rank(dv_ttm) - rank(pe_ttm)
 
 2026-09-12 使用生产现有账户进行小样本读取：daily_basic 返回全部 19 个输出列、fina_indicator 返回全部 167 个输出列，其中 float 列分别为 16 和 163。本清单已对齐全部 float 列，并检查 DSL 名合法性、唯一性及与 Builtin 的冲突。
 
-- [实际接口字段探针](../../.scratch/data-field-expansion-20260912/live-tushare-field-probe.json)
-- [官方字段名称与类型](../../.scratch/data-field-expansion-20260912/official-field-schema.json)
-- [生产现有 DSL 字段](../../.scratch/data-field-expansion-20260912/runtime-evidence.json)
 - [逐字段 CSV](dsl-field-catalog-223-2026-09-12.csv)
-- [完整扩展研究](tushare-field-expansion-2026-09-12.md)
+- [实际返回字段数与生产库存核验结果](tushare-field-expansion-2026-09-12.md)
 
 32 个新增来源列已逐项对照生产保存列清单核验，无直接来源列重复；这不等于全公司全历史非空保证。

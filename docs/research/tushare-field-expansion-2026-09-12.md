@@ -36,7 +36,7 @@
 - 财务历史对账水位仍是 2026-08-13，此后是公告驱动更新；ready 不代表每一天重新全市场对账，也不代表每个字段无缺失。
 - 开放 12 个 Alpha 字段和 12 个运算函数；没有市值、股本、换手率、TTM、单季、同比等新增研究字段。
 
-证据：[线上目录与覆盖快照](../../.scratch/data-field-expansion-20260912/runtime-evidence.json)。
+以上数据取自当时的线上目录与覆盖快照 `runtime-evidence.json`。本节保留核验结果，原始核验文件已从工作区清理。
 
 用户授权后的生产只读脚本进一步确认，Head 指向 Generation `17f5694f6a9d47b915ffde326928b919a55181e75a4908cb661934850ac8c983`，截止 2026-09-09，检查前后 Head 相同。其财务家族保留的来源列如下，列数包含来源身份、日期等元数据，不等于可研究数值字段数量：
 
@@ -50,9 +50,9 @@
 
 生产财务证据索引有 23,808 条记录。抽查 000001.SZ、600519.SH 各三表的最早保留批次，六份样本都包含 2007—2009 年的季度报告期。它证明原始历史确实留存，不证明所有股票、每个候选列在这些期间都非空，也不证明供应商历史修订完整。
 
-证据：[生产 Manifest 与原始批次摘要](../../.scratch/data-field-expansion-20260912/production-mounted-evidence.json)、[只读核验脚本](../../.scratch/data-field-expansion-20260912/inspect_mounted_dataset.py)。证据只记录字段名、日期、计数和哈希，不包含凭证或财务数值。
+当时用 `inspect_mounted_dataset.py` 只读核验生产 Manifest 与原始批次。摘要 `production-mounted-evidence.json` 只记录字段名、日期、计数和哈希。
 
-开发环境是另一个 Head：行情截止 2026-08-27，财务发现截止 2026-08-19。其三表来源列数和生产一致，但日期不能混用。[开发环境证据](../../.scratch/data-field-expansion-20260912/local-mounted-evidence.json)
+开发环境数据取自当时的 `local-mounted-evidence.json`。该 Head 的行情截止 2026-08-27，财务发现截止 2026-08-19。其三表来源列数和生产一致，但日期不能混用。
 
 ### 0.2 当前代码能力
 
@@ -77,7 +77,7 @@
 
 “其中数值列数”指已保存来源列中按官方类型归类的数值项，不表示全部非空。535 列里有 505 个数值/状态项，其余为证券代码、日期、报表类型和更新标记等。当前公式另外开放 6 个行情字段，所以总数是 12；行情、行业、日历、交易状态、基准等其他数据不计入表内 334。
 
-官方依据：[income](https://tushare.pro/document/2?doc_id=33)、[balancesheet](https://tushare.pro/document/2?doc_id=36)、[cashflow](https://tushare.pro/document/2?doc_id=44)、[daily_basic](https://tushare.pro/document/2?doc_id=32)、[fina_indicator](https://tushare.pro/document/2?doc_id=79)。核验清单：[官方字段名称与类型](../../.scratch/data-field-expansion-20260912/official-field-schema.json)、[实际返回字段及状态](../../.scratch/data-field-expansion-20260912/live-tushare-field-probe.json)、[只读请求脚本](../../.scratch/data-field-expansion-20260912/probe_tushare_fields.py)。
+当时的只读请求脚本为 `probe_tushare_fields.py`，官方字段名称与类型记录在 `official-field-schema.json`，实际返回字段及状态记录在 `live-tushare-field-probe.json`。各接口的官方说明见 [income](https://tushare.pro/document/2?doc_id=33)、[balancesheet](https://tushare.pro/document/2?doc_id=36)、[cashflow](https://tushare.pro/document/2?doc_id=44)、[daily_basic](https://tushare.pro/document/2?doc_id=32) 和 [fina_indicator](https://tushare.pro/document/2?doc_id=79)。
 
 三表并未保存官方所有可选列，目前明确缺少 15 个：
 

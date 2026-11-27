@@ -28,18 +28,14 @@ benchmark expectations were independently compared with every saved source row.
 No expected numeric value is obtained by calling the production adapter under test.
 
 Passing this corpus proves replay behavior for these fixed observations. It does
-not assert that a running Dataset contains the newest supplier revision. The full
-dataset audit and its differences are retained separately under the local audit
-directory; for example, the observed historical adjustment-factor precision
-differences must not be hidden by updating expected values from the Dataset.
+not assert that a running Dataset contains the newest supplier revision. The
+version-controlled samples cover a selection from the full-population audit,
+which found historical adjustment-factor precision differences.
 
-The original complete response archive is kept locally at
-`.local/audits/dataset-wide-20260922/`. That larger archive covers the full stock
-population; this version-controlled corpus keeps a bounded selection for fast
-regression checks. Updating this corpus is an explicit, reviewed change: retain
-the new source evidence, investigate differences and review expected values before
-replacing any fixture. Never regenerate it from the current implementation merely
-to make a failing test pass.
+Updating this corpus is an explicit, reviewed change. Retain the new supplier
+evidence, investigate differences and review expected values before replacing
+any fixture. Never regenerate it from the current implementation merely to make
+a failing test pass.
 
 Test entry points are documented only in [AGENTS.md](../../../AGENTS.md#testing).
 
