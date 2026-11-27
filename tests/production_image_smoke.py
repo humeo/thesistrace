@@ -81,7 +81,6 @@ BATCH_PERFORMANCE_MAXIMUM_MEDIAN_RATIO = 0.8
 
 def main() -> None:
     phases = {
-        "startup",
         "before",
         "expire-worker-loss",
         "checkpointed",
@@ -110,7 +109,6 @@ def main() -> None:
     phase = sys.argv[1]
     _assert_web_image(web_origin)
     if phase in {
-        "startup",
         "before",
         "checkpointed",
         "recovered",
@@ -122,8 +120,6 @@ def main() -> None:
         _ensure_researcher_bootstrap(api_origin)
     if phase == "health":
         result = _verify_health(api_origin)
-    elif phase == "startup":
-        result = _verify_startup(api_origin)
     elif phase == "readiness-outage":
         result = _verify_readiness_outage(
             api_origin,
@@ -538,56 +534,6 @@ def _qualify_operator_receipt_cleanup(
     }
 
 
-def _verify_startup(api_origin: str) -> dict[str, object]:
-    catalog = _request_json(api_origin, "GET", "/api/catalog/entries?ids=close&ids=revenue")
-    assert {item["id"] for item in catalog["items"]} == {"close", "revenue"}
-    plan = {
-        "catalog_ref": catalog["catalog_ref"], "language_version": 1,
-        "task": {
-            "kind": "factor_evaluation",
-            "signal": {
-                "expression": "rank(close) + rank(revenue)", "universe_ref": "top300",
-                "decision_at": "after_close", "direction": "higher_is_better",
-                "missing": "exclude_and_count", "neutralization": "none",
-            },
-            "label": {"price": "adjusted_open", "entry_offset_sessions": 1, "holding_sessions": [1]},
-            "metrics": ["mean_daily_rank_ic"],
-        },
-    }
-    run = {
-        "data_ref": catalog["data_ref"],
-        "period": {"decision_from": "2026-08-03", "decision_to": "2026-08-05"},
-    }
-    preview = _request_json(api_origin, "POST", "/api/research-plans/validate", {
-        "plan": plan, "context": {"mode": "historical", "run": run},
-    })
-    assert preview["valid"], preview
-    receipt = _request_json(api_origin, "POST", "/api/experiments", {
-        "request_id": "production-image-startup-factor-run",
-        "folder_id": "folder_default", "name": "Production Image Smoke Factor Evaluation",
-        "hypothesis": "Factor evidence remains executable offline.",
-        "plan": plan, "run": run, "expected_compile_hash": preview["compile_hash"],
-    })
-    assert receipt["state"] == "queued"
-    experiment_id = receipt["experiment_id"]
-    deadline = time.monotonic() + 60
-    until_next_poll = Event()
-    while time.monotonic() < deadline:
-        detail = _request_json_for_polling(api_origin, f"/api/experiments/{experiment_id}")
-        if detail is not None:
-            assert detail["state"] not in {"failed", "cancelled"}, detail
-            if detail["state"] == "succeeded":
-                break
-        until_next_poll.wait(0.1)
-    else:
-        raise AssertionError(f"Worker did not publish experiment {experiment_id}")
-    report = _request_json(api_origin, "GET", f"/api/results/{detail['result_ref']}")
-    assert report["owner"] == {"kind": "experiment", "experiment_id": experiment_id}
-    rows = _request_json(api_origin, "GET", f"/api/results/{detail['result_ref']}/tables/factor_summary")
-    assert rows["rows"][0]["values"]["metric_id"] == "mean_daily_rank_ic", rows
-    return {"experiment_id": experiment_id, "result_ref": detail["result_ref"], "state": detail["state"]}
-
-
 def _before_restart(
     api_origin: str,
     settings: CoreSettings,
@@ -614,7 +560,9 @@ def _before_restart(
         "liabilities",
         "equity",
     }
-    aliases = {"open_adj", "high_adj", "low_adj", "close_adj", "volume_shares", "turnover_amount_cny"}
+    aliases = {
+        "open_adj", "high_adj", "low_adj", "close_adj", "volume_shares", "turnover_amount_cny",
+    }
     operators = {"rank", "lag", "ts_mean"}
     query = urlencode({"ids": sorted(expected_identifiers | aliases | operators), "limit": 50},
                       doseq=True)

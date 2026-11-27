@@ -357,9 +357,7 @@ def test_single_node_services_have_one_replica_and_restart_unless_stopped() -> N
         assert "unless-stopped" not in section
 
 
-def test_development_and_test_origins_are_exact_before_compose_rendering() -> None:
-    development = (DEPLOY / "compose.dev.yaml").read_text()
-    development_env = (ROOT / ".env.example").read_text()
+def test_isolated_origin_is_exact_before_compose_rendering() -> None:
     test_overlay = (DEPLOY / "compose.test-run.yaml").read_text()
     runner = "\n".join(
         (ROOT / "tooling/test" / name).read_text()
@@ -372,19 +370,6 @@ def test_development_and_test_origins_are_exact_before_compose_rendering() -> No
             "phases/image-qualification.mjs",
         )
     )
-
-    assert "THESISTRACE_PUBLIC_ORIGIN=http://127.0.0.1:5173" in development_env
-    assert "THESISTRACE_ENVIRONMENT=development" in development_env
-    assert "THESISTRACE_TUSHARE_TOKEN=\n" in development_env
-    assert "THESISTRACE_AGENT_IMAGE=thesistrace-agent-dev" in development_env
-    assert "THESISTRACE_MCP_SIGNING_PRIVATE_JWK=" in development_env
-    assert "THESISTRACE_MCP_VERIFYING_PUBLIC_JWK=" in development_env
-    assert "THESISTRACE_MCP_INTERNAL_URL" not in development_env
-    assert (
-        "127.0.0.1:${THESISTRACE_DEV_WEB_PORT}:${THESISTRACE_DEV_WEB_PORT}"
-        in development
-    )
-    assert "127.0.0.1:${THESISTRACE_DEV_API_PORT}:8100" in development
 
     assert (
         "127.0.0.1:${THESISTRACE_TEST_CADDY_PORT}:${THESISTRACE_TEST_CADDY_PORT}"
@@ -419,15 +404,7 @@ def test_development_and_test_origins_are_exact_before_compose_rendering() -> No
     assert json.loads(values["THESISTRACE_MCP_SIGNING_PRIVATE_JWK"])["kty"] == "OKP"
 
 
-def test_development_agent_uses_only_configured_gpt61_sol() -> None:
-    development = (DEPLOY / "compose.dev.yaml").read_text()
-    agent = _service(development, "agent", "research-worker")
-    environment = dict(
-        line.split("=", maxsplit=1)
-        for line in (ROOT / ".env.example").read_text().splitlines()
-        if line and not line.startswith("#")
-    )
-
+def test_isolated_agent_uses_the_configured_model_registry() -> None:
     compose = (DEPLOY / "compose.yaml").read_text()
     shared_agent = _service(compose, "agent", "agent-initialize")
     assert (
@@ -435,13 +412,6 @@ def test_development_agent_uses_only_configured_gpt61_sol() -> None:
         in shared_agent
     )
     assert "OPENAI_BASE_URL: ${THESISTRACE_AGENT_OPENAI_BASE_URL:?" in shared_agent
-    assert "CLI_API_KEY" not in development
-    assert "OPENAI_BASE_URL" not in agent
-    assert environment["THESISTRACE_AGENT_OPENAI_API_KEY"] == ""
-    assert (
-        environment["THESISTRACE_AGENT_OPENAI_BASE_URL"] == "https://api.openai.com/v1"
-    )
-    assert "THESISTRACE_AGENT_MODEL_REGISTRY" not in environment
     registry = json.loads((ROOT / "apps/agent" / "config" / "model-registry.json").read_text())
     assert registry == {
         "default_model_key": "gpt-6.1-sol",
@@ -467,7 +437,6 @@ def test_development_agent_uses_only_configured_gpt61_sol() -> None:
             }
         ],
     }
-    assert "THESISTRACE_AGENT_SCRIPTED_MODEL_SECRET" not in environment
 
 
 def test_eval_endpoint_is_explicit_and_deterministic_test_endpoint_is_inert() -> None:

@@ -138,10 +138,7 @@ def test_default_gate_excludes_deferred_and_credential_dependent_work() -> None:
         "check_live_tushare",
     ):
         assert deferred not in core_gate.lower()
-    assert live_gate == (
-        "node tooling/config/cli.mjs run uv run --project apps/core python "
-        "apps/core/tools/check_live_tushare.py"
-    )
+    assert live_gate == "node tooling/config/cli.mjs live-tushare"
 
 
 def test_fast_host_gate_uses_bounded_parallelism_without_expensive_work() -> None:

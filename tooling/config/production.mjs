@@ -8,7 +8,7 @@ const computeIdentities = {
 };
 export const nodeTokenNames = Object.values(computeIdentities);
 
-const defaults = {
+export const computeDefaults = {
   THESISTRACE_ENVIRONMENT: 'production',
   THESISTRACE_COMPUTE_IMAGE: '',
   THESISTRACE_INTERNAL_API_ORIGIN: 'https://thesistrace.com',
@@ -20,11 +20,8 @@ const defaults = {
   ...Object.fromEntries(nodeTokenNames.map(name => [name, ''])),
 };
 
-export const productionFields = Object.fromEntries(Object.entries(defaults).map(([name, value]) =>
-  [name, { section: 'Contabo compute', default: value, required: true }]));
-
 export function validateProduction(values, mode) {
-  for (const name of Object.keys(productionFields)) {
+  for (const name of Object.keys(computeDefaults)) {
     if (!values[name]) fail('CONFIG_VALUE_MISSING', name);
   }
   if (values.THESISTRACE_ENVIRONMENT !== mode) fail('CONFIG_ENVIRONMENT_INVALID', 'THESISTRACE_ENVIRONMENT');

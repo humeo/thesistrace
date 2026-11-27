@@ -13,72 +13,8 @@ import time
 from pathlib import Path
 
 import pytest
-from runtime_configuration_fixtures import development_environment
 
 ROOT = Path(__file__).resolve().parents[3]
-
-
-def _fake_development_docker(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
-    command_log = tmp_path / "development-commands.log"
-    volume_root = tmp_path / "volumes"
-    volume_root.mkdir()
-    for volume in (
-        "thesistrace-dev_batch-attempt-control",
-        "thesistrace-dev_benchmark-data",
-        "thesistrace-dev_canonical-data",
-        "thesistrace-dev_model-settlements",
-        "thesistrace-dev_postgres-data",
-        "thesistrace-dev_rustfs-data",
-    ):
-        target = volume_root / volume
-        target.mkdir()
-        (target / "preserved-marker").write_text(volume)
-    docker = tmp_path / "docker"
-    docker.write_text(
-        """#!/usr/bin/env python3
-from pathlib import Path
-import os
-import shutil
-import sys
-
-arguments = sys.argv[1:]
-log = Path(os.environ["DEVELOPMENT_COMMAND_LOG"])
-with log.open("a") as stream:
-    stream.write(f"docker {' '.join(arguments)}\\n")
-volume_root = Path(os.environ["DEVELOPMENT_VOLUME_ROOT"])
-if arguments[:2] == ["volume", "inspect"]:
-    raise SystemExit(0 if (volume_root / arguments[2]).exists() else 1)
-if arguments[:2] == ["volume", "rm"]:
-    for volume in arguments[2:]:
-        shutil.rmtree(volume_root / volume)
-    raise SystemExit(0)
-if arguments[0] != "compose":
-    raise SystemExit(2)
-if "down" in arguments and "--volumes" in arguments:
-    for volume in volume_root.iterdir():
-        shutil.rmtree(volume)
-if "up" in arguments:
-    for volume in (
-        "thesistrace-dev_batch-attempt-control",
-        "thesistrace-dev_benchmark-data",
-        "thesistrace-dev_canonical-data",
-        "thesistrace-dev_model-settlements",
-        "thesistrace-dev_postgres-data",
-        "thesistrace-dev_rustfs-data",
-    ):
-        (volume_root / volume).mkdir(exist_ok=True)
-raise SystemExit(0)
-"""
-    )
-    docker.chmod(0o755)
-    environment = {
-        **os.environ,
-        **development_environment(tmp_path / "development.env"),
-        "PATH": f"{tmp_path}:{os.environ['PATH']}",
-        "DEVELOPMENT_COMMAND_LOG": str(command_log),
-        "DEVELOPMENT_VOLUME_ROOT": str(volume_root),
-    }
-    return command_log, volume_root, environment
 
 
 def _fake_test_runtime_commands(tmp_path: Path) -> tuple[Path, dict[str, str]]:
@@ -430,6 +366,15 @@ printf 'node %s\\n' "$*" >> "$TEST_COMMAND_LOG"
 case "${1##*/}" in
   cli.mjs|product-state-volumes.mjs) exec "$TEST_REAL_NODE" "$@" ;;
 esac
+if [ "$*" = "--test --test-reporter=tap apps/web/worker/test/cloud-factor.integration.mjs" ]; then
+  expected="$THESISTRACE_TEST_PROJECT_NAME-research-worker"
+  test "$THESISTRACE_TEST_COMPUTE_IMAGE" = "$expected" || exit 96
+  if [ "${FAKE_IMAGE_SMOKE_PHASE:-}" = startup ]; then
+    echo "fake startup image smoke failure" >&2
+    exit "$FAKE_IMAGE_SMOKE_STATUS"
+  fi
+  exit 0
+fi
 if [ "${2:-}" = configure ] && [ -n "${FAKE_AGENT_EVAL_CONFIGURE_OUTPUT:-}" ]; then
   test "${THESISTRACE_AGENT_EVAL_MODEL_KEY:-}" = gpt-5.6-luna || exit 96
   test "${THESISTRACE_AGENT_EVAL_REASONING_EFFORT:-}" = high || exit 96
@@ -547,142 +492,7 @@ fi
     return command_log, environment
 
 
-def test_development_commands_use_the_canonical_compose_runtime() -> None:
-    package = json.loads((ROOT / "package.json").read_text())
-    scripts = package["scripts"]
-
-    assert scripts["bootstrap"] == "node tooling/dev/runtime.mjs development bootstrap"
-    assert scripts["dev"] == "node tooling/dev/runtime.mjs development watch"
-    assert scripts["dev:logs"] == "node tooling/dev/runtime.mjs development logs"
-    assert scripts["dev:up"] == "node tooling/dev/runtime.mjs development up"
-    assert scripts["dev:reset"] == "node tooling/dev/runtime.mjs development reset"
-    assert scripts["dev:erase"] == "node tooling/dev/runtime.mjs development erase"
-    assert scripts["dev:stop"] == "node tooling/dev/runtime.mjs development stop"
-    assert "dev:down" not in scripts
-
-
-@pytest.mark.parametrize("command", ("reset", "erase"))
-@pytest.mark.parametrize(
-    "project_name",
-    (
-        "",
-        "thesistrace-test-run-123",
-        "thesistrace-production",
-        "ThesisTrace-Dev",
-        "unrelated-project",
-    ),
-)
-def test_destructive_development_commands_reject_every_noncanonical_project(
-    command: str,
-    project_name: str,
-) -> None:
-    environment = {**os.environ, "THESISTRACE_DEV_PROJECT_NAME": project_name}
-
-    completed = subprocess.run(
-        ["node", ROOT / "tooling" / "dev" / "runtime.mjs", "development", command],
-        cwd=ROOT,
-        env=environment,
-        capture_output=True,
-        check=False,
-        text=True,
-    )
-
-    assert completed.returncode == 2
-    assert "RUNTIME_PROJECT_INVALID" in completed.stderr
-
-
-def test_development_start_reads_the_maintained_model_file(tmp_path: Path) -> None:
-    registry_output = tmp_path / "registry.json"
-    docker = tmp_path / "docker"
-    docker.write_text(
-        '#!/bin/sh\nprintf "%s" "$THESISTRACE_AGENT_MODEL_REGISTRY" > "$TEST_REGISTRY_OUTPUT"\n'
-    )
-    docker.chmod(0o755)
-    completed = subprocess.run(
-        ["node", ROOT / "tooling" / "dev" / "runtime.mjs", "development", "up"],
-        env={
-            **os.environ,
-            **development_environment(tmp_path / "development.env"),
-            "PATH": f"{tmp_path}:{os.environ['PATH']}",
-            "TEST_REGISTRY_OUTPUT": str(registry_output),
-            "THESISTRACE_AGENT_MODEL_REGISTRY": "ambient-value-must-not-override-file",
-            "THESISTRACE_DEV_PROJECT_NAME": "thesistrace-dev",
-        },
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert completed.returncode == 0, completed.stderr
-    assert json.loads(registry_output.read_text()) == json.loads(
-        (ROOT / "apps/agent" / "config" / "model-registry.json").read_text()
-    )
-
-
-def test_development_reset_recreates_only_product_state_volumes(tmp_path: Path) -> None:
-    command_log, volume_root, environment = _fake_development_docker(tmp_path)
-    canonical_head = volume_root / "thesistrace-dev_canonical-data" / "HEAD.json"
-    canonical_head.write_text("frozen-dataset-head")
-    benchmark_snapshot = (
-        volume_root / "thesistrace-dev_benchmark-data" / "csi300-price-index-open.json"
-    )
-    benchmark_snapshot.write_text("frozen-benchmark-snapshot")
-
-    completed = subprocess.run(
-        ["node", ROOT / "tooling" / "dev" / "runtime.mjs", "development", "reset"],
-        cwd=ROOT,
-        env=environment,
-        capture_output=True,
-        check=False,
-        text=True,
-    )
-
-    assert completed.returncode == 0, completed.stderr
-    assert canonical_head.read_text() == "frozen-dataset-head"
-    assert benchmark_snapshot.read_text() == "frozen-benchmark-snapshot"
-    assert (volume_root / "thesistrace-dev_canonical-data" / "preserved-marker").exists()
-    for volume in ("batch-attempt-control", "model-settlements", "postgres-data", "rustfs-data"):
-        recreated = volume_root / f"thesistrace-dev_{volume}"
-        assert recreated.is_dir()
-        assert not (recreated / "preserved-marker").exists()
-    commands = command_log.read_text()
-    assert "down --remove-orphans" in commands
-    assert "down --volumes" not in commands
-    assert "volume rm thesistrace-dev_model-settlements" in commands
-    assert "volume rm thesistrace-dev_postgres-data" in commands
-    assert "volume rm thesistrace-dev_rustfs-data" in commands
-    assert "volume rm thesistrace-dev_batch-attempt-control" in commands
-    assert "volume rm thesistrace-dev_canonical-data" not in commands
-    assert "volume rm thesistrace-dev_benchmark-data" not in commands
-    assert "up --detach --build --wait --wait-timeout 300" in commands
-
-
-def test_development_erase_removes_every_development_volume(tmp_path: Path) -> None:
-    command_log, volume_root, environment = _fake_development_docker(tmp_path)
-
-    completed = subprocess.run(
-        ["node", ROOT / "tooling" / "dev" / "runtime.mjs", "development", "erase"],
-        cwd=ROOT,
-        env=environment,
-        capture_output=True,
-        check=False,
-        text=True,
-    )
-
-    assert completed.returncode == 0, completed.stderr
-    assert list(volume_root.iterdir()) == []
-    commands = command_log.read_text()
-    assert "down --remove-orphans" in commands
-    assert "down --volumes" not in commands
-    assert "volume rm thesistrace-dev_model-settlements" in commands
-    assert "volume rm thesistrace-dev_postgres-data" in commands
-    assert "volume rm thesistrace-dev_rustfs-data" in commands
-    assert "volume rm thesistrace-dev_batch-attempt-control" in commands
-    assert "volume rm thesistrace-dev_canonical-data" in commands
-    assert "volume rm thesistrace-dev_benchmark-data" in commands
-    assert "up --detach" not in commands
-
-
-def test_development_topology_declares_every_core_service_and_pinned_infrastructure() -> (
+def test_compose_test_topology_declares_every_core_service_and_pinned_infrastructure() -> (
     None
 ):
     compose = (ROOT / "deploy" / "compose.yaml").read_text()
@@ -804,6 +614,14 @@ def test_core_has_one_operational_output_schema_and_no_log_files() -> None:
         "migrations/financial_disclosures_0005.py",  # Explicit data-preserving migration receipt.
         "migrations/rank_ic_0001.py",  # Explicit migration CLI JSON receipt.
         "migrations/research_contract_cutover.py",  # Explicit scoped retirement CLI receipt.
+        "migrations/published_generations_0012.py",
+        "migrations/factor_metrics_0013.py",
+        "migrations/experiment_pages_0014.py",
+        "migrations/research_management_0015.py",
+        "migrations/forward_registration_0016.py",
+        "migrations/source_grants_0017.py",
+        "migrations/research_versions_0018.py",
+        "migrations/workspace_restore.py",
     }
     assert not [
         path.relative_to(source_root).as_posix()
@@ -826,12 +644,6 @@ def test_core_has_one_operational_output_schema_and_no_log_files() -> None:
     assert not (ROOT / "log").exists()
     schemas = "\n".join(path.read_text() for path in source_root.rglob("schema.sql"))
     assert "telemetry" not in schemas.lower()
-
-
-def test_development_api_disables_duplicate_uvicorn_access_logs() -> None:
-    development = (ROOT / "deploy" / "compose.dev.yaml").read_text()
-
-    assert "      - --no-access-log\n" in development
 
 
 def test_container_builds_exclude_host_dependency_directories() -> None:
@@ -870,37 +682,12 @@ def test_container_builds_exclude_host_dependency_directories() -> None:
     assert "caddy validate --config /etc/caddy/Caddyfile" in web
 
 
-def test_development_watch_assigns_service_appropriate_actions() -> None:
-    development = (ROOT / "deploy" / "compose.dev.yaml").read_text()
-
-    assert "thesistrace.entrypoints.http:create_production_app" in development
-    assert "--reload-dir" in development
-    assert "action: sync+restart" in development
-    assert "action: sync" in development
-    assert "action: rebuild" in development
-    assert "target: /app/src" in development
-    assert "path: ../apps/auth" in development
-    for service, next_service in (
-        ("research-worker", "batch-research-worker"),
-        ("batch-research-worker", "tracking-worker"),
-        ("tracking-worker", "data-operator-worker"),
-        ("data-operator-worker", "web"),
-    ):
-        assert f"  {service}:\n" in development
-        section = development.split(f"  {service}:\n", maxsplit=1)[1].split(
-            f"  {next_service}:\n", maxsplit=1
-        )[0]
-        assert "action: sync+restart" in section
-        assert "target: /app/src" in section
-
-
 @pytest.mark.parametrize("wrapper_signal", (signal.SIGINT, signal.SIGTERM))
-def test_development_watch_streams_stderr_and_forwards_termination(
+def test_compute_logs_stream_stderr_and_forward_termination(
     tmp_path: Path,
     wrapper_signal: signal.Signals,
 ) -> None:
     signal_file = tmp_path / "watch-signal"
-    stop_file = tmp_path / "watch-stop"
     docker = tmp_path / "docker"
     docker.write_text(
         """#!/usr/bin/env python3
@@ -910,16 +697,10 @@ import shutil
 import sys
 
 arguments = " ".join(sys.argv[1:])
-if "config --quiet" in arguments:
+if sys.argv[1] == "ps":
+    print("owned-log-container")
     raise SystemExit(0)
-if "ps " in arguments:
-    print("owned-watch-container")
-    raise SystemExit(0)
-if "stop" in arguments:
-    with open(os.environ["WATCH_STOP_FILE"], "w") as stop_file:
-        stop_file.write("stop")
-    raise SystemExit(0)
-if "up --watch" not in arguments:
+if "logs --follow" not in arguments:
     raise SystemExit(2)
 
 def terminate(signum, _frame):
@@ -938,14 +719,12 @@ signal.pause()
     docker.chmod(0o755)
     environment = {
         **os.environ,
-        **development_environment(tmp_path / "development.env"),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
         "WATCH_SIGNAL_FILE": str(signal_file),
-        "WATCH_STOP_FILE": str(stop_file),
     }
 
     process = subprocess.Popen(
-        ["node", ROOT / "tooling" / "dev" / "runtime.mjs", "development", "watch"],
+        ["node", ROOT / "tooling" / "dev" / "runtime.mjs", "production", "logs"],
         cwd=ROOT,
         env=environment,
         stdout=subprocess.PIPE,
@@ -962,13 +741,12 @@ signal.pause()
             process.kill()
             process.communicate()
 
-    assert process.returncode == 0
+    assert process.returncode == 128 + wrapper_signal
     assert signal_file.read_text() == wrapper_signal.name
-    assert stop_file.read_text() == "stop"
     assert "panic: close of closed channel" in remaining_stderr
 
 
-def test_development_watch_owns_a_separate_child_process_group(
+def test_compute_log_attachment_owns_a_separate_child_process_group(
     tmp_path: Path,
 ) -> None:
     process_group_file = tmp_path / "watch-process-group.json"
@@ -983,9 +761,10 @@ import shutil
 import sys
 
 arguments = " ".join(sys.argv[1:])
-if "config --quiet" in arguments:
+if arguments.startswith("ps "):
+    print("owned-log-container")
     raise SystemExit(0)
-if "up --watch" not in arguments:
+if "logs --follow" not in arguments:
     raise SystemExit(2)
 
 Path(os.environ["WATCH_PROCESS_GROUP_FILE"]).write_text(
@@ -1002,7 +781,6 @@ signal.pause()
     docker.chmod(0o755)
     environment = {
         **os.environ,
-        **development_environment(tmp_path / "development.env"),
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
         "WATCH_PROCESS_GROUP_FILE": str(process_group_file),
     }
@@ -1012,7 +790,7 @@ signal.pause()
         os.chdir(ROOT)
         os.execvpe(
             "node",
-            ["node", str(ROOT / "tooling/dev/runtime.mjs"), "development", "watch"],
+            ["node", str(ROOT / "tooling/dev/runtime.mjs"), "production", "logs"],
             environment,
         )
 
@@ -1036,12 +814,6 @@ signal.pause()
 
 
 def test_integration_command_generates_unique_test_identities() -> None:
-    package = json.loads((ROOT / "package.json").read_text())
-    assert package["scripts"]["test:integration"] == (
-        "./tooling/test/cli.mjs integration && pnpm --dir apps/auth test:integration "
-        "&& pnpm --dir apps/agent test:integration"
-    )
-
     projects = {
         subprocess.run(
             [ROOT / "tooling" / "test" / "cli.mjs", "identity"],
@@ -1764,7 +1536,9 @@ def test_standard_and_release_gates_delegate_without_repeating_the_standard_gate
     ]
     assert scripts["check:release"] == "./tooling/test/release-gate.mjs"
     assert scripts["test:integration"] == (
-        "./tooling/test/cli.mjs integration && pnpm --dir apps/auth test:integration "
+        "./tooling/test/cli.mjs integration "
+        "&& node --test --test-concurrency=1 apps/web/worker/test/*.integration.mjs "
+        "&& pnpm --dir apps/auth test:integration "
         "&& pnpm --dir apps/agent test:integration"
     )
     assert scripts["check:performance"] == "./tooling/test/cli.mjs performance"
@@ -1827,6 +1601,20 @@ def test_image_smoke_provisions_auth_inside_the_private_compose_network(
     )
     assert "create_private_compose_login_session" in provisioner
     assert "../apps/auth/test-fixtures:/test-fixtures:ro" in overlay
+
+
+@pytest.mark.parametrize(
+    "project", ["thesistrace-dev", "thesistrace-compute", "thesistrace-qualification-compute"]
+)
+def test_test_volume_cleanup_rejects_persistent_projects(tmp_path: Path, project: str) -> None:
+    command_log, environment = _fake_test_runtime_commands(tmp_path)
+    completed = subprocess.run(
+        ["node", "tooling/dev/product-state-volumes.mjs", "erase", project],
+        cwd=ROOT, env=environment, capture_output=True, text=True, check=False,
+    )
+    assert completed.returncode == 2
+    assert "refusing Product State volume project" in completed.stderr
+    assert not any(line.startswith("docker ") for line in command_log.read_text().splitlines())
 
 
 def test_product_state_reset_recreates_the_auth_fixture_network_namespace(
@@ -2770,52 +2558,6 @@ def test_e2e_gateway_rejects_exposed_private_readiness(tmp_path: Path) -> None:
     assert "cleanup_status=0" in metadata
 
 
-def test_development_watch_covers_application_and_shared_build_inputs() -> None:
-    development = (ROOT / "deploy/compose.dev.yaml").read_text()
-    services = dict(re.findall(r"^  ([a-z-]+):\n(.*?)(?=^  [a-z-]+:|\Z)", development, re.M | re.S))
-    for service in (
-        "api",
-        "research-worker",
-        "batch-research-worker",
-        "tracking-worker",
-        "data-operator-worker",
-        "auth",
-        "agent",
-        "web",
-    ):
-        app = "core" if service not in ("auth", "agent", "web") else service
-        watched = [
-            Path(value).as_posix().removeprefix("../")
-            for value in re.findall(r"- path: (.+)", services[service])
-        ]
-        required = [".dockerignore", f"apps/{app}/Dockerfile"]
-        if app == "core":
-            required += [
-                "apps/core/src",
-                "apps/core/README.md",
-                "apps/core/pyproject.toml",
-                "apps/core/uv.lock",
-            ]
-        else:
-            required += [
-                "package.json",
-                "pnpm-lock.yaml",
-                "pnpm-workspace.yaml",
-                "tooling/patches",
-                "packages/contracts",
-            ]
-            required += [f"apps/{name}/package.json" for name in ("auth", "agent", "web")]
-        if app == "web":
-            required.append("deploy/caddy/Caddyfile")
-        for source in required:
-            assert any(source == path or source.startswith(path + "/") for path in watched), (
-                service,
-                source,
-            )
-    assert "ignore:\n            - config/model-registry.json" in services["agent"]
-    assert ".env" not in "\n".join(re.findall(r"- path: (.+)", development))
-
-
 def test_short_image_smoke_exercises_startup_without_qualification(
     tmp_path: Path,
 ) -> None:
@@ -2826,7 +2568,7 @@ def test_short_image_smoke_exercises_startup_without_qualification(
     )
     assert completed.returncode == 0, completed.stderr
     commands = command_log.read_text()
-    assert "production_image_smoke.py startup" in commands
+    assert "apps/web/worker/test/cloud-factor.integration.mjs" in commands
     assert "production_image_smoke.py health" in commands
     assert "production_image_smoke.py before" not in commands
     assert "readiness-outage" not in commands

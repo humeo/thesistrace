@@ -83,7 +83,7 @@ The current Strategy contract in [ADR-0250](0250-admit-strategy-programs-with-ex
 
 - [ADR-0146 — Store Canonical and analytical tables as partitioned Parquet](0146-store-canonical-and-analytical-tables-as-partitioned-parquet.md)
 - [ADR-0151 — Keep research authority inside a module-first Core](0151-keep-research-authority-inside-a-module-first-core.md)
-- [ADR-0152 — Use one full Compose topology for local Development and Test](0152-use-one-full-compose-topology-for-local-development-and-test.md)
+- [ADR-0152 — Use one full Compose topology for local Development and Test](0152-use-one-full-compose-topology-for-local-development-and-test.md)（历史开发拓扑，现用于隔离测试）
 - [ADR-0153 — Use user-selected Research Periods and complete dependency warm-up](0153-use-user-selected-research-periods-and-derived-alpha-warm-up.md)
 - [ADR-0154 — Use a mounted current Dataset Head and temporary Data Generations](0154-use-a-mounted-current-dataset-head-and-temporary-data-generations.md)
 - [ADR-0155 — Refresh market data by validating an overlap merge](0155-refresh-market-data-by-validating-an-overlap-merge.md)

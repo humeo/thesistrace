@@ -1,14 +1,14 @@
 # ThesisTrace Core Architecture
 
-> Status: current module-first product, execution, identity, ownership, and
-> public-entry boundary.
+> This document describes the PostgreSQL Core and its Compose integration
+> environment. The personal workspace uses the [Cloudflare and Contabo architecture](../adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md).
 > The Strategy contract in [ADR-0250](../adr/0250-admit-strategy-programs-with-explicit-simulation-coordinates.md)
 > implements isolated Python decisions and shared risk/cost execution; environment
 > qualification and explicit research retirement remain separate operations.
 
 ## Product boundary
 
-The active checkout closes one email-verified, multi-Researcher research loop:
+The PostgreSQL Core exercises this email-verified, multi-Researcher research loop:
 
 ```text
 Data Operator prepares the current Dataset Head and CSI 300 Benchmark Snapshot

@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
+    "dev": "wrangler dev --env local --local --ip 127.0.0.1 --port 8787",
     "build": "tsc -p tsconfig.app.json && vite build && node scripts/assert-product-bundle.mjs",
     "typecheck": "tsc -b --pretty false",
     "check:ui-ownership": "node scripts/assert-ui-ownership.mjs && node --test scripts/ui-ownership.test.mjs",

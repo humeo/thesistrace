@@ -25,8 +25,6 @@ extension of this maintenance window.
 - Source: `0a00180015bde4a1701eb9fb9e1c4b85c09d308a86ef67ca544759e1f8c2e89e`
 - Target: `c11a7990cddff9a0346faca65d8f69dab299a615c02539ca8b2b45c4d28a5e48`
 - Command: `python -m thesistrace.migrations.rank_ic_0001` (preflight), then add `--apply`.
-- Local container entry: `node tooling/dev/runtime.mjs development run initialize python -m thesistrace.migrations.rank_ic_0001`.
-  The runtime entry loads project configuration; use `pnpm dev:up` only after a successful migration.
 
 Run this as the database owner with the target image's existing S3 configuration.
 The script verifies published results through `Publication.read`, copies the

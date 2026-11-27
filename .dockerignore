@@ -6,6 +6,9 @@
 **/.env
 **/.env.*
 **/*.env
+**/.dev.vars
+**/.dev.vars.*
+**/.wrangler
 .hosted
 .local
 **/.venv

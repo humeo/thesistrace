@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { fields } from '../config/fields.mjs';
 import { root } from '../config/configuration.mjs';
 
 // Deterministic test credentials and deployment identities. Never load a private .env.
@@ -28,7 +27,14 @@ export const fixtureValues = {
   "mcp_agent_scopes": "[\"research:read\",\"research:execute\",\"tracking:read\",\"tracking:execute\"]",
   "mcp_client_id": "thesistrace-agent",
   "mcp_clock_skew_seconds": "30",
-  "mcp_deployment_tools": fields.THESISTRACE_MCP_DEPLOYMENT_TOOLS.default,
+  "mcp_deployment_tools": JSON.stringify([
+    "cancel_experiment", "cancel_research_batch", "get_experiment",
+    "get_forward_test", "get_research_batch", "list_experiments",
+    "list_forward_tests", "list_research_batches", "list_research_folders",
+    "lookup_catalog", "read_evidence", "read_result",
+    "refresh_forward_test", "run_experiment", "start_forward_test",
+    "stop_forward_test", "submit_research_batch", "validate_plan",
+  ]),
   "mcp_issuer_url": "",
   "mcp_resource_url": "",
   "mcp_signing_private_jwk": "{\"alg\":\"EdDSA\",\"crv\":\"Ed25519\",\"d\":\"2SCCVM_DYKEJvq18KV1M4UNFhxTHLKtdXxQFXLGlEBs\",\"kid\":\"test-signing-key-01\",\"kty\":\"OKP\",\"use\":\"sig\",\"x\":\"3d8K_V0qubfzURRlfRFt44Yk4LeNW6HkQMaeiPIhJA8\"}",
@@ -86,9 +92,23 @@ export function deterministicEnvironment(ambient = process.env) {
 }
 
 export function composeEnvironment(context) {
-  const defaults = Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, field.default]));
   const selected = Object.fromEntries(Object.entries(composeNames).map(([name, property]) => [name, String(context[property] ?? '')]));
-  return { ...context.ambient, ...defaults, ...selected, ...context.eval_controls,
+  return { ...context.ambient,
+    THESISTRACE_RESEARCH_WORKER_EXECUTION_MEMORY_BYTES: '1610612736',
+    THESISTRACE_TRACKING_WORKER_EXECUTION_MEMORY_BYTES: '805306368',
+    THESISTRACE_AGENT_PROVIDER_CALL_TIMEOUT_SECONDS: '180',
+    THESISTRACE_RESEARCH_WORKER_CPU_COUNT: '2',
+    THESISTRACE_RESEARCH_WORKER_MEMORY_BYTES: '2147483648',
+    THESISTRACE_RESEARCH_WORKER_CALCULATION_THREADS: '2',
+    THESISTRACE_BATCH_RESEARCH_WORKER_CPU_COUNT: '2',
+    THESISTRACE_BATCH_RESEARCH_WORKER_MEMORY_BYTES: '2147483648',
+    THESISTRACE_BATCH_RESEARCH_WORKER_EXECUTION_MEMORY_BYTES: '1610612736',
+    THESISTRACE_BATCH_RESEARCH_WORKER_CALCULATION_THREADS: '2',
+    THESISTRACE_TRACKING_WORKER_CPU_COUNT: '1',
+    THESISTRACE_TRACKING_WORKER_MEMORY_BYTES: '1073741824',
+    THESISTRACE_TRACKING_WORKER_CALCULATION_THREADS: '1',
+    THESISTRACE_RESEARCH_WORKER_MAX_CHUNK_SESSIONS: '128',
+    ...selected, ...context.eval_controls,
     COMPOSE_ANSI: 'never', COMPOSE_PROGRESS: 'plain', UV_PROJECT: root + '/apps/core',
     THESISTRACE_ENVIRONMENT: 'test', THESISTRACE_S3_ACCESS_KEY_ID: 'rustfsadmin', THESISTRACE_S3_SECRET_ACCESS_KEY: 'rustfsadmin',
     THESISTRACE_AUTH_IMAGE: context.project_name + '-auth', THESISTRACE_AGENT_IMAGE: context.project_name + '-agent',

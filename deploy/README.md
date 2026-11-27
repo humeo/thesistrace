@@ -4,6 +4,8 @@
 
 ## Cloudflare 和 WorkOS
 
+个人开发在[本机](../README.md#local-development)运行。需要测试真实登录、私有行情读取或云端计算时，把这次改动发布到内测域名，按[日常更新步骤](#更新已有环境)验证受影响的功能。决定对外开放时，再配置正式域名和计算节点，并执行[首次上线验收](#部署验收)。各类改动的测试选择见 [AGENTS.md](../AGENTS.md#testing)。
+
 部署配置为 [apps/web/wrangler.jsonc](../apps/web/wrangler.jsonc)。D1 绑定为 `DB`，研究桶和独立恢复桶分别绑定为 `REPORTS`、`RECOVERY`。生产部署以 `main` 已验收版本为基准，再从 `main` 合并到 `codex/contabo-deployment`，推送该分支并从该提交发布。资格环境使用自己的域名、D1、两个私有桶和 Durable Object 命名空间；记录实际绑定和版本。
 
 | 位置 | 配置 |
@@ -65,6 +67,13 @@ pnpm qualification status
 ```
 
 ## 发布与切换
+
+### 更新已有环境
+
+1. 在 `main` 验证这次改动并提交。正式发布时从 `main` 合并到 `codex/contabo-deployment`，推送部署分支，在发布机检出该提交。
+2. 更新网页或 Gateway 时，先运行 `pnpm --dir apps/web build`。按[资格环境命令](#cloudflare-和-workos)或[正式环境命令](#部署验收)选择目标，通过 `cloud-release.mjs check` 核对绑定，用 `cloud-release.mjs deploy` 发布。已有域名、节点身份和存储桶都可复用。
+3. 有新的 D1 迁移时，先备份并验证回滚，再按该迁移要求的顺序升级。计算代码或镜像依赖有变化时，从同一提交构建镜像，在 Contabo 更新对应环境的 `THESISTRACE_COMPUTE_IMAGE`，执行 `pnpm qualification up` 或 `pnpm prod up`。
+4. 用该域名的账号打开本次改动的功能。如果改到了研究链路，提交一项小实验，等它完成，再从工作区读回该实验的报告。记录 Git 提交、实际部署的 Worker 版本和计算镜像，方便定位问题和回退。
 
 ### 首次接入保留的回测输入
 

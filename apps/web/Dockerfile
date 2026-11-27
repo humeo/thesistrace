@@ -12,6 +12,7 @@ COPY packages/contracts ./packages/contracts
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile
 
+COPY apps/auth/src/quota-policy.config.json ./apps/auth/src/quota-policy.config.json
 COPY apps/web ./apps/web
 RUN pnpm --dir apps/web build
 

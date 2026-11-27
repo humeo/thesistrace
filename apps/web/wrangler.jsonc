@@ -29,5 +29,37 @@
     "WORKOS_CONNECT_ISSUER": "https://reflective-paradox-34-staging.authkit.app",
     "WORKOS_CONNECT_CLIENT_ID": "client_01M8416N11FFW0909GHK6F6TV5",
     "WORKOS_SESSION_ISSUER": "https://api.workos.com"
+  },
+  "env": {
+    "local": {
+      "routes": [],
+      "build": {
+        "command": "pnpm exec vite build",
+        "watch_dir": ["./src", "./public", "./index.html", "./vite.config.ts", "../../packages/contracts", "../auth/src/quota-policy.config.json"]
+      },
+      "d1_databases": [{
+        "binding": "DB", "database_name": "thesistrace-local",
+        "database_id": "00000000-0000-4000-8000-000000000001", "migrations_dir": "./migrations"
+      }],
+      "r2_buckets": [
+        { "binding": "REPORTS", "bucket_name": "thesistrace-local-research" },
+        { "binding": "RECOVERY", "bucket_name": "thesistrace-local-recovery" }
+      ],
+      "durable_objects": { "bindings": [
+        { "name": "WORKSPACES", "class_name": "PersonalWorkspace" },
+        { "name": "RESTORE_COORDINATOR", "class_name": "RestoreCoordinator" }
+      ] },
+      "vars": {
+        "THESISTRACE_PUBLIC_ORIGIN": "http://127.0.0.1:8787",
+        "THESISTRACE_CHAT_MODEL": "gpt-6.1-sol",
+        "WORKOS_CLIENT_ID": "client_01M840DWQM6FGY8DMJC0832YKR",
+        "WORKOS_CONNECT_ISSUER": "https://reflective-paradox-34-staging.authkit.app",
+        "WORKOS_CONNECT_CLIENT_ID": "client_01M8416N11FFW0909GHK6F6TV5",
+        "WORKOS_SESSION_ISSUER": "https://api.workos.com"
+      },
+      "secrets": {
+        "required": ["WORKOS_COOKIE_PASSWORD", "WORKOS_API_KEY", "WORKOS_CONNECT_CLIENT_SECRET", "WORKOS_OPERATOR_ORGANIZATION_ID", "THESISTRACE_AGENT_OPENAI_API_KEY", "RESEND_API_KEY", "RESEND_FROM_EMAIL"]
+      }
+    }
   }
 }
