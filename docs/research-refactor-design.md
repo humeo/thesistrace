@@ -30,7 +30,7 @@
 
 | 身份 | 固定的内容 | 谁产生、谁消费 |
 |---|---|---|
-| `catalog_ref`、`data_ref`、`data_source_ref` | 分别为字段与算子定义版本、历史数据快照、会继续发布数据的来源 | 目录返回候选引用。历史实验可指定快照，默认每次开跑时读取当前行情，显式引用须仍是当前版本。前瞻登记固定来源，并逐次记录实际使用的快照 |
+| `catalog_ref`、`data_ref`、`data_source_ref` | 分别为字段与算子定义版本、历史数据快照、会继续发布数据的来源 | 目录返回候选引用。历史实验每次领取时核对当前快照，报告记录该次使用的版本。前瞻登记固定来源，并逐次记录实际使用的快照 |
 | `signal_ref` | 可执行打分定义，包括表达式、方向、股票池规则、时钟、中性化、缺失处理以及字段和算子语义版本 | 受理时冻结。回执以命名映射 `signals` 返回。因子评估为 `{"subject":"S1"}`，排序策略可为 `{"selection":"S1"}`，直接策略为 `{}` |
 | `plan_ref` | 完整任务规则及已绑定的定义版本 | 历史运行可复用因子方案 P1 或策略方案 P2。策略跟踪可复用 P2。检查实验时可取回展开后的方案 |
 | `experiment_id`、`forward_test_id` | 一次历史执行或一项持续观察的身份 | 用于查询生命周期。`derived_from` 可以记录研究来源，执行依赖由方案内的信号、规则等引用确定 |
@@ -50,7 +50,7 @@
 | 结构 | 字段与约束 |
 |---|---|
 | `Plan` | `language_version`、`catalog_ref`、`task`。`task.kind=factor_evaluation` 时提供 `signal`、`label` 和 `metrics`。`task.kind=strategy_backtest` 时提供 `strategy.schedule`、`strategy.policy` 和 `strategy.execution`。需要打分的策略在对应输入中内联定义或提供 `{signal_ref}` |
-| `RunSpec` | 共用 `data_ref` 和 `period`。因子可选 `evidence_level`，默认 `standard`，选 `detailed` 采集七天逐股样本。策略须给 `initial_state`，可从现金或已发布账户开始。策略报告和成交证据按固定规则提供 |
+| `RunSpec` | 提交时给出 `period`，每次执行详情记录实际的 `data_ref`。因子可选 `evidence_level`，默认 `standard`，选 `detailed` 采集七天逐股样本。策略须给 `initial_state`，可从现金或已发布账户开始。策略报告和成交证据按固定规则提供 |
 | `period` | `decision_from`、`decision_to` 是打分或决策的首末交易日，含两端。两类任务省略 `observe_through` 时，Core 按冻结市场日历取本次末日收盘。因子显式给出的时刻必须与该收盘相同。策略可显式延长至后续成交或估值时刻，含截止时点，尾段只执行此前意图并估值。预热可早于首日 |
 | 编译上下文 `context` | 历史场景传 `{mode:"historical", run:RunSpec}`。前瞻场景传 `mode:"forward"`、`data_source_ref` 及新模拟账户的初始现金，只接受策略方案。编辑期可传草稿，缺项按字段返回 |
 | `request_id` | 客户端为一次写入意图生成的稳定标识。重试沿用原键。主动发起下一次实验使用新键。协议请求 ID 和业务请求 ID 各自独立 |
@@ -162,7 +162,7 @@
 | `list_research_batches(filters?, limit?, cursor?)` | `GET /research-batches` | 本研究者的批次摘要、各状态数量及 `next_cursor` | `Batches.list` |
 | `cancel_research_batch(id, request_id)` | `POST /research-batches/{id}/cancel` | 整批取消收据、状态和 `replayed`。已完成子实验的结果仍可读取 | `Batches.cancel` |
 
-`batch_kind` 接受 `factor_evaluation`、`strategy_sweep` 和 `independent_strategies`。`scope` 固定共同的 `data_ref`、`period` 和 `universe_ref`。`items` 有 1 至 20 项，每项显式给唯一 `item_key`、`plan`。因子可选 `evidence_level`，策略须给 `initial_state`。每项可有自己的 `derived_from`、`name` 和研究备注 `hypothesis`。共享区间与单次提交采用相同的截止默认值。参数扫描的方案共用信号定义，独立策略各自记账。固定买入规则单跑按 `asset` 选证券。放入批次后，`Batches.submit` 在每个可能发出该买入目标的调度日，用冻结快照核对当日共同池成员。池外或成员不可核验时返回 `INVALID_PLAN`、该项 `item_key` 与字段路径，整批零受理。通过后成交与单跑相同，成交日退出股票池也不会取消此前已定的目标。受理时整批共用一个事务，执行后可以出现部分成功。每个子结果都通过 `read_result` 与 `read_evidence` 读取。
+`batch_kind` 接受 `factor_evaluation`、`strategy_sweep` 和 `independent_strategies`。`scope` 给出共同的 `period` 和 `universe_ref`。每个成员在执行时选择行情。`items` 有 1 至 20 项，每项显式给唯一 `item_key`、`plan`。因子可选 `evidence_level`，策略须给 `initial_state`。每项可有自己的 `derived_from`、`name` 和研究备注 `hypothesis`。共享区间与单次提交采用相同的截止默认值。参数扫描的方案共用信号定义，独立策略各自记账。固定买入规则单跑按 `asset` 选证券。放入批次后，`Batches.submit` 在每个可能发出该买入目标的调度日，用冻结快照核对当日共同池成员。池外或成员不可核验时返回 `INVALID_PLAN`、该项 `item_key` 与字段路径，整批零受理。通过后成交与单跑相同，成交日退出股票池也不会取消此前已定的目标。受理时整批共用一个事务，执行后可以出现部分成功。每个子结果都通过 `read_result` 与 `read_evidence` 读取。
 
 ### 结果与证据
 
@@ -250,7 +250,6 @@
     }
   },
   "run": {
-    "data_ref": "D1",
     "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-09"},
     "evidence_level": "detailed"
   }
@@ -290,7 +289,6 @@
     }
   },
   "run": {
-    "data_ref": "D1",
     "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-01", "observe_through": "2025-09-02T15:00:00+08:00"},
     "initial_state": {"kind": "cash", "currency": "CNY", "amount": "5000.00"}
   }
@@ -305,7 +303,7 @@
 
 ### 流程 C · 从因子报告进入策略回测
 
-用户在流程 A 的报告上点“用这个信号做回测”。网页和 Agent 从 `get_experiment(E1)` 取 `signals.subject=S1`，并从 `run` 预填 `data_ref`、`decision_from` 和 `decision_to`。三个值均可改。新回测按自己的末日解析默认观察截止，也可由研究者显式延长。预填信号来自 `signals.subject`。逐股样本等级、标签周期及原 `observe_through` 均属于来源实验。研究者另选持仓数、调仓、成交规则与初始账户。本例沿用 D1 和原日期，每十个交易日调仓。
+用户在流程 A 的报告上点“用这个信号做回测”。网页和 Agent 从 `get_experiment(E1)` 取 `signals.subject=S1`，并从 `run` 预填 `decision_from` 和 `decision_to`。两个日期均可改，行情在领取时选取。新回测按自己的末日解析默认观察截止，也可由研究者显式延长。预填信号来自 `signals.subject`。逐股样本等级、标签周期及原 `observe_through` 均属于来源实验。研究者另选持仓数、调仓、成交规则与初始账户。本例沿用 D1 和原日期，每十个交易日调仓。
 
 若要看或编辑公式，两端以 `include_plan=true` 读取 `plan` 和 `resolved_signals.subject={signal_ref,catalog_ref,definition}`。查看后直接复用 S1 时继续提交 `{signal_ref:"S1"}`，信号按原目录 C1 解释。若研究者修改公式，将新定义内联提交，受理后取得新信号身份，E1 仍引用 S1。
 
@@ -337,7 +335,6 @@
     }
   },
   "run": {
-    "data_ref": "D1",
     "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-09"},
     "initial_state": {"kind": "cash", "currency": "CNY", "amount": "1000000.00"}
   }
@@ -451,7 +448,7 @@ POST、PATCH 先从路径绑定 ID，剩余业务字段放入 JSON 请求体。�
 
 #### 2. 换快照后，用原信号重算
 
-原实验 E1 的 `S1` 冻结于目录 C1。D2 只交换 A01 与 A03 在 T0 至 T19 的收盘轨迹，T20 起的报价、交易资格和费用与 D1 相同。沿用 S1、P2、本金和日期，唯一改动是 `run.data_ref=D2`。新回执仍为 `signals.selection=S1`、`plan_ref=P2`，新实验保留 `derived_from=E1`。确认后分别从两端读取新结果与 R1。
+原实验 E1 的 `S1` 冻结于目录 C1。D2 只交换 A01 与 A03 在 T0 至 T19 的收盘轨迹，T20 起的报价、交易资格和费用与 D1 相同。沿用 S1、P2、本金和日期，在 D2 发布后重新运行。新回执仍为 `signals.selection=S1`、`plan_ref=P2`，新实验保留 `derived_from=E1`。确认后分别从两端读取新结果与 R1。
 
 D1 实有 A03 至 A11。D2 实有 A01、A04 至 A11，每只 **9,900 股**。D2 的 A01 收盘市值为 **94,050.00 元**，按 A03 筛选期末持仓返回空页。9 日 D2 现金 **108,732.70 元**，持仓 **890,010.00 元**，净资产 **998,742.70 元**，比 D1 少 **1,980.00 元**。即使 EV1 的七天样本已过期，这个运行也应成功，R1 仍可读，D1 原有的五日 Rank IC 保持 0.9973303670745273。直接用 P2 提交相同的 D2 运行条件，省略 `derived_from`，所得持仓和净资产应与派生运行一致，两次实验各自有独立记录。若明确指定的快照已不可用，提交返回 `DATA_REF_UNAVAILABLE`。
 
@@ -640,7 +637,7 @@ MCP 的 `run_experiment → get_experiment → read_result` 和 REST 的 `POST /
 
 ### 会改变计算结果的接口决定
 
-1. **回测输入与报告。** 历史实验每次领取时核对当前行情是否覆盖方案和区间。显式指定的 `data_ref` 须仍是当前版本。每次尝试独立计算，正式报告记录实际使用的版本，并可按原报告编号读取。[研究执行与存储决策](adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
+1. **回测输入与报告。** 历史实验每次领取时核对当前行情是否覆盖方案和区间。任务在领取时确定本次的 `data_ref`。每次尝试独立计算，正式报告记录实际使用的版本，并可按原报告编号读取。[研究执行与存储决策](adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
 2. **决策终点与观察终点。** 当前使用一组 `start_date/end_date`。执行器按研究期裁剪标签，常用预测周期为 1、5、20 个交易日。因子评估固定在最后打分日收盘截止。直接策略算例在 `T20` 停止新决策，允许已有意图在 `T21` 成交并在收盘估值。编译器、Worker、检查点与评分器须遵守各任务的时间范围。[标签计算](../apps/core/src/thesistrace/research_kernel/factor.py) · [分块与续算](../apps/core/src/thesistrace/research_kernel/research_chunks.py)
 3. **信号、样本与交易口径。** 仓库的 20 日动量写作 `rank(pct_change(close, 20))`。`rank` 的分数范围为 0 至 1，每日至少有 30 个有效配对才报告 Rank IC。`M1/K1` 是本算例明确选择的规则，费用模型需显式指定最低佣金、过户费等设置。目录中的规则只能声明执行器已实现的行为。月初买入模板可编译到已实现的策略决策或新增一个受测的内置规则，现有 Direct Python 及 Framework 的自定义模块继续可表达。[排名算子](../apps/core/src/thesistrace/research_kernel/alpha_builtins.py) · [策略与费用输入](../apps/core/src/thesistrace/research_definition.py)
 4. **成交阶段与日终记账。** 当前引擎在下一开盘模拟成交并记录主净值，另有收盘风险估值。重构可复用收盘持仓估值，待当日全部实际成交和费用入账后记录主绩效观测。`next_close` 需要对应的收盘撮合及该阶段的可交易状态。现有沪深 300 基准快照仅有开盘点位，收盘比较需要对应的指数数据和指标版本。[当前执行与估值](../apps/core/src/thesistrace/research_kernel/strategy.py) · [当前基准快照](../apps/core/src/thesistrace/benchmark/snapshot.py)

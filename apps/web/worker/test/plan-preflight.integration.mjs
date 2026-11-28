@@ -6,7 +6,6 @@ import {workspaceClient} from "./workspace-client.mjs";
 test("preflight and admission use the same momentum expression, cutoff, lookback and snapshot",async t=>{
   const {rest,clientFor,subject,env}=await workspaceClient(t);
   const {input}=await publishRunFixture(env);
-  delete input.run.data_ref;
   const reader=await clientFor(subject,"research:read");
   const preview={plan:input.plan,context:{mode:"historical",run:input.run}};
   const validate=body=>rest("/api/research-plans/validate",{method:"POST",body:JSON.stringify(body)});

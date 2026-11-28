@@ -160,7 +160,9 @@ def member_error(error, item, index):
     diagnostic = error.response.error
 
     def path_for(path):
-        if path.startswith(("/run/period", "/run/data_ref")):
+        if path in ("/run", "/run/data_ref"):
+            return "/scope"
+        if path.startswith("/run/period"):
             return "/scope" + path.removeprefix("/run")
         path = path.removeprefix("/run")
         if "plan_ref" in item["plan"] and path.startswith("/plan"):
@@ -189,7 +191,7 @@ def member_error(error, item, index):
 
 
 def member_command(scope, item):
-    run = {key: scope[key] for key in ("period", "data_ref")}
+    run = {"period": scope["period"]}
     run.update({k: item[k] for k in ("initial_state", "evidence_level") if k in item})
     return ExperimentCommand(
         request_id=item["item_key"],
@@ -273,11 +275,13 @@ class ResearchBatches:
             if outcome is None:
                 prepared = []
                 selection = None
+                preview_ref = None
                 for index, (item, child) in enumerate(zip(command.items, children, strict=True)):
                     try:
                         executable, frozen, snapshot = self.experiments.prepare_execution(
-                            actor, child, scope_universe=universe
+                            actor, child, scope_universe=universe, selected_data_ref=preview_ref
                         )
+                        preview_ref = frozen.run["data_ref"]
                         validate_member(command.batch_kind, universe, executable, frozen, snapshot)
                         if command.batch_kind == "strategy_sweep":
                             policy = frozen.definition["task"]["strategy"]["policy"]
@@ -318,7 +322,9 @@ class ResearchBatches:
                     snapshot,
                     keys,
                     prepared,
-                    research_scope={**scope, "period": frozen.run["period"]},
+                    research_scope={
+                        **scope, "data_ref": preview_ref, "period": frozen.run["period"],
+                    },
                 )
             if outcome.replayed and any(child.uses_sources() for child in children):
                 with self.database.transaction() as tx:

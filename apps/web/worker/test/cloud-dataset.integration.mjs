@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, writeFile, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { promisify } from "node:util";
@@ -19,23 +20,34 @@ const fixtures=path.join(root,"tests/fixtures");
 const inputPrefixes=["data/","data-refresh/"];
 const isDatasetInput=key=>inputPrefixes.some(prefix=>key.startsWith(prefix));
 
-test("offline publication selects data at execution and preserves published reports",async t=>{
+test("offline publication selects data at execution and preserves published reports",{timeout:120_000},async t=>{
   const {env,rest,subject,clientFor}=await workspaceClient(t);
-  const researchToken=crypto.randomUUID();
-  await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256) VALUES(?,?)")
-    .bind("research",createHash("sha256").update(researchToken).digest("hex")).run();
+  const researchToken=crypto.randomUUID(),secondToken=crypto.randomUUID();
+  for(const [name,token] of [["research-a",researchToken],["research-b",secondToken]]){
+    await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256) VALUES(?,?)")
+      .bind(name,createHash("sha256").update(token).digest("hex")).run();
+  }
   const dir=await mkdtemp(path.join(tmpdir(),"dataset-node-"));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const mount=path.join(dir,"node-a");
   env.DATASETS=await mountedDatasetBinding(t,mount);
-  const origin=await nodeBridge(t,env,{rejectRead:isDatasetInput,rejectUpload:isDatasetInput});
-  function python(market,args) {
+  const reached=Promise.withResolvers(),resume=Promise.withResolvers();
+  t.signal.addEventListener("abort",resume.resolve,{once:true});
+  let oldExperiment;
+  const origin=await nodeBridge(t,env,{rejectRead:isDatasetInput,rejectUpload:isDatasetInput,
+    async beforeGateway(route){
+      if(oldExperiment && route.includes("/experiments/"+oldExperiment+"/") && route.endsWith("/publish")){
+        reached.resolve();
+        await resume.promise;
+      }
+    }});
+  function python(market,args,token=researchToken) {
     const module=market?"thesistrace.entrypoints.market":"thesistrace.entrypoints.worker";
     const image=process.env.THESISTRACE_TEST_COMPUTE_IMAGE;
     const host=image?origin.replace("127.0.0.1","host.docker.internal"):origin;
     const machine={THESISTRACE_DATA_MOUNT:image?"/case/node-a":mount};
     if(!market) Object.assign(machine,{
-      THESISTRACE_INTERNAL_API_ORIGIN:host,THESISTRACE_COMPUTE_TOKEN:researchToken,
+      THESISTRACE_INTERNAL_API_ORIGIN:host,THESISTRACE_COMPUTE_TOKEN:token,
       THESISTRACE_S3_ENDPOINT_URL:host,THESISTRACE_S3_BUCKET:"test-bucket",THESISTRACE_S3_REGION:"auto",
       THESISTRACE_S3_ACCESS_KEY_ID:"fixture",THESISTRACE_S3_SECRET_ACCESS_KEY:"not-an-external-key",
     });
@@ -47,12 +59,19 @@ test("offline publication selects data at execution and preserves published repo
       ...Object.keys(machine).flatMap(key=>["--env",key]),image,
       market?"thesistrace-market":"thesistrace-core-worker",...paths],{cwd:root,env});
   }
-  async function collect(through,replay) {
-    const {stdout}=await python(true,["update","--through",through,"--replay",replay,
+  async function collect(through,replay,onPublished) {
+    const process=python(true,["update","--through",through,"--replay",replay,
       "--capability-report",path.join(fixtures,"tushare-financial-capability.json")]);
+    if(onPublished){
+      const events=createInterface({input:process.child.stderr});
+      events.on("line",line=>{
+        if(line.startsWith("{") && JSON.parse(line).event==="published")onPublished();
+      });
+    }
+    const {stdout}=await process;
     return JSON.parse(stdout);
   }
-  const compute=()=>python(false,["--role","research","--once"]);
+  const compute=token=>python(false,["--role","research","--once"],token);
   const bootstrap=JSON.parse(await readFile(path.join(fixtures,"tushare-financial-product-replay.json")));
   const updatePath=path.join(fixtures,"tushare-financial-dataset-refresh-replay.json");
   const update=JSON.parse(await readFile(updatePath));
@@ -88,20 +107,11 @@ test("offline publication selects data at execution and preserves published repo
   };
   const experimentDetail=async id=>(await rest("/api/experiments/"+id)).json();
   const read=async ref=>(await rest("/api/results/"+ref)).json();
-  const firstRun=await submit({...experiment,request_id:"first-price-run"});
-  await compute();
-  const original=await experimentDetail(firstRun.experiment_id);
-  assert.equal(original.state,"succeeded",JSON.stringify(original));
-  const report=await read(original.result_ref);
-  assert.equal(report.data_ref,v1);
   const stranded=await submit({...experiment,request_id:"interrupted-research"});
   const claim=await gateway.fetch(new Request("https://product.example/internal/compute/claim",{method:"POST",headers:{Authorization:"Bearer "+researchToken}}),env);
   const firstAttempt=await claim.json();
   assert.equal(firstAttempt.experiment_id,stranded.experiment_id);
   assert.equal(firstAttempt.frozen.run.data_ref,v1);
-  const newCommand={...experiment,request_id:"queued-before-publication"};
-  const fresh=await submit(newCommand);
-  assert.equal((await experimentDetail(fresh.experiment_id)).run.data_ref,undefined);
   const brokenPath=path.join(dir,"failed-source.json");
   update.snapshot.industry_classification=[];
   await writeFile(brokenPath,JSON.stringify(update));
@@ -111,7 +121,34 @@ test("offline publication selects data at execution and preserves published repo
     return true;
   });
   assert.equal(await head(),v1);
-  const final=await collect("2026-08-11",updatePath);
+  oldExperiment=(await submit({...experiment,request_id:"old-market-reader"})).experiment_id;
+  const oldWorker=compute(secondToken);
+  await Promise.race([reached.promise,oldWorker.then(()=>assert.fail("V1 worker exited before publication"))]);
+  const newCommand={...experiment,request_id:"queued-before-publication"};
+  let final,fresh;
+  const switched=Promise.withResolvers();
+  let writing;
+  try {
+    fresh=await submit(newCommand);
+    assert.equal((await experimentDetail(fresh.experiment_id)).run.data_ref,undefined);
+    writing=collect("2026-08-11",updatePath,switched.resolve);
+    await Promise.race([switched.promise,writing.then(()=>assert.fail("Update ended before V1 was released")),oldWorker]);
+    const v2=await head();
+    assert.notEqual(v2,v1);
+    assert.equal((await localJson("versions/"+v1+".json")).data_ref,v1);
+    await compute();
+    const current=await experimentDetail(fresh.experiment_id);
+    assert.equal(current.state,"succeeded",JSON.stringify(current.error));
+    assert.equal((await read(current.result_ref)).data_ref,v2);
+    assert.equal((await experimentDetail(oldExperiment)).state,"running");
+  } finally {
+    resume.resolve();
+    try {await oldWorker;} finally {if(writing)final=await writing;}
+  }
+  const original=await experimentDetail(oldExperiment);
+  assert.equal(original.state,"succeeded",JSON.stringify(original.error));
+  const report=await read(original.result_ref);
+  assert.equal(report.data_ref,v1);
   assert.equal(final.outcome,"published");
   assert.equal(final.published_through,"2026-08-11");
   assert.notEqual(final.data_ref,v1);
@@ -125,7 +162,6 @@ test("offline publication selects data at execution and preserves published repo
   const resumed=await experimentDetail(stranded.experiment_id);
   assert.equal(resumed.state,"succeeded");
   assert.equal((await read(resumed.result_ref)).data_ref,final.data_ref);
-  await compute();
   const latest=await experimentDetail(fresh.experiment_id);
   assert.equal(latest.state,"succeeded");
   assert.equal((await read(latest.result_ref)).data_ref,final.data_ref);

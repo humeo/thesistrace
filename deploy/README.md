@@ -99,6 +99,8 @@ node tooling/dev/runtime.mjs qualification adopt-data data_8cd3cfa13a8a122b0a3dd
 
 该命令运行镜像内的 `thesistrace-market adopt --data-ref REF`，从原卷校验并登记已发布版本。失败时核对卷名、版本引用和原始文件后重试。明确要从零采集时，显式创建独立的空卷并将其名称写入当前环境的配置文件。
 
+切换到支持并行读取新旧行情的代码时，先让旧研究节点已领取的任务结束，或停止旧节点、让租约到期后由新节点接手。私有行情读取服务、研究节点和 Gateway 使用同一提交后，即可在有回测运行时更新行情。
+
 ### 在 Contabo 更新行情
 
 正式环境默认读取 `/etc/thesistrace/compute.env`，资格环境默认读取 `/etc/thesistrace/qualification-compute.env`。`THESISTRACE_ENV_FILE` 可指定其他私有配置。在服务器仓库目录执行一次，日期按上海市场日历计算。
@@ -109,7 +111,11 @@ node tooling/dev/runtime.mjs production update-data 2026-11-20
 
 资格环境把配置文件换成 `/etc/thesistrace/qualification-compute.env`，执行 `node tooling/dev/runtime.mjs qualification update-data 2026-11-20`。命令直接运行指定镜像内的 `thesistrace-market update --through YYYY-MM-DD`，通过 TuShare 采集和校验，按卷串行写入。服务器使用 Node 和 Docker Compose 执行此命令，读取指定镜像、已有卷及 TuShare token。研究节点和网关停止时也可以运行，干净检出无需安装前端依赖。
 
-标准输出给出 `outcome`、`data_ref` 和 `published_through`。`published` 表示完整版本已写入，`no_change` 表示沿用已有发布。采集或校验失败时退出码非零，原行情继续可用。下载期间仍可运行回测。数据齐全后，更新命令等待正在读取行情的计算结束，一次切换到新版，再删除旧清单和新版用不到的文件。若清理中断，重新执行同一条命令即可完成清理。研究页面下次读取时显示当前行情和覆盖范围。历史报告仍按原报告编号读取。
+行情、财务、行业和指数全部通过校验后，命令原子替换卷上的 `market-catalog.json`，并立即在标准错误输出 `event=published`。页面此时即可读到新版本及其覆盖范围。新领取的回测和策略跟踪使用新版，已经开跑的任务继续读取原版 Parquet，按各自领取的版本提交报告。
+
+若仍有进程使用旧版，命令输出 `event=waiting_for_readers`。最后一个旧版读者退出后，命令删除旧清单及新版用不到的文件。两版共用的分区继续保留，已发布的报告可按原编号读取。清理期间，新任务可以执行，同时发起的下一条更新命令会等候。
+
+成功退出时，标准输出给出 `outcome`、`data_ref` 和 `published_through`。内容有变化返回 `published`，相同则返回 `no_change`。采集或校验失败返回退出码 2，原发布继续可用。切换已经可见但持久化确认或后续清理出错时返回退出码 3，并输出该版本和 `cleanup=pending`。重新执行同一命令会核对当前版本并完成清理。
 
 从 D1 0016 升级到 0017 时，暂停提交历史研究任务，等候已受理任务结束，再备份数据库。迁移把历史回测执行事件的截止时间校准为发布后 7 天。存在排队、执行或取消中的历史任务时，迁移会失败并回滚。切换同一版本的网关和研究节点后再恢复提交。
 

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +20,7 @@ export async function prepareComputeMarket(t,env,{benchmark=false,rotation=false
     ...(benchmark?["benchmark"]:[]),...(rotation?["rotation"]:[]),...(revision?[revision]:[]),...(basisGap?["basis-gap"]:[])], { cwd:root, env:vars });
   const input = JSON.parse(await readFile(path.join(tmp,"request.json"),"utf8"));
   const upload=path.join(tmp,"upload");
+  const dataMount=path.join(tmp,"data");
   const release=JSON.parse(await readFile(path.join(tmp,"release-receipt.json"),"utf8"));
   const manifest = JSON.parse(await readFile(path.join(upload,"data","versions",release.data_ref+".json"),"utf8"));
   const formulas = JSON.parse(await readFile(path.join(tmp,"formula-parity.json"),"utf8"));
@@ -30,16 +31,26 @@ export async function prepareComputeMarket(t,env,{benchmark=false,rotation=false
     if(fieldWatermark && file===path.join(upload,"data","versions",release.data_ref+".json")){
       manifest.field_coverage[fieldWatermark.family].published_through=fieldWatermark.through;
       bytes=Buffer.from(JSON.stringify(manifest));
+      await writeFile(path.join(dataMount,"versions",release.data_ref+".json"),bytes);
     }
     await env.REPORTS.put(path.relative(upload,file).split(path.sep).join("/"),bytes,
       {customMetadata:{sha256:createHash("sha256").update(bytes).digest("hex")}});
   }
-  const publishVersion=(ref,stamp)=>registerFixtureRelease(env.REPORTS,"data/versions/"+ref+".json",stamp);
+  const releases=[release];
+  const revised=revision && JSON.parse(await readFile(path.join(tmp,"revision.json"),"utf8"));
+  const gap=basisGap && JSON.parse(await readFile(path.join(tmp,"basis-gap.json"),"utf8"));
+  if(revised)releases.push(revised);
+  if(gap)releases.push(gap);
+  async function publishVersion(ref,stamp){
+    const metadata=releases.find(row=>row.data_ref===ref);
+    const row=await registerFixtureRelease(env.REPORTS,"data/versions/"+ref+".json",stamp);
+    const current={...metadata,...row,published_at:new Date(row.published_at).toISOString()};
+    const catalog=path.join(dataMount,"market-catalog.json");
+    await writeFile(catalog+".tmp",JSON.stringify({current}));
+    await rename(catalog+".tmp",catalog);
+  }
   await publishVersion(manifest.data_ref);
-  const revised=revision?JSON.parse(await readFile(path.join(tmp,"revision.json"),"utf8")).data_ref:null;
-  const gap=basisGap?JSON.parse(await readFile(path.join(tmp,"basis-gap.json"),"utf8")).data_ref:null;
-  const dataMount=path.join(tmp,"data");
-  return {input,manifest,formulas,token,revised,gap,publishVersion,dataMount,
+  return {input,manifest,formulas,token,revised:revised?.data_ref,gap:gap?.data_ref,publishVersion,dataMount,
     pollFrom:(origin,nodeToken=token)=>researchPoll(origin,vars,dataMount,nodeToken)};
 }
 

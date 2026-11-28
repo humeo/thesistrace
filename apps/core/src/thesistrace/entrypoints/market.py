@@ -20,6 +20,7 @@ from thesistrace.data.financial_collection import (
     FinancialCollectionError,
 )
 from thesistrace.entrypoints.market_publication import (
+    MarketCleanupPending,
     MarketPreparationError,
     adopt_market,
     update_market,
@@ -131,13 +132,21 @@ def main(arguments: list[str] | None = None) -> None:
     adopt = commands.add_parser("adopt", help="Verify and adopt a retained release")
     adopt.add_argument("--data-ref", required=True)
     args = parser.parse_args(arguments)
+
+    def progress(event):
+        print(json.dumps(event), file=sys.stderr, flush=True)
+
     try:
         root = Path(os.environ["THESISTRACE_DATA_MOUNT"])
         if args.command == "adopt":
-            receipt = adopt_market(root, args.data_ref)
+            receipt = adopt_market(root, args.data_ref, progress=progress)
         else:
             sources = partial(_update_sources, args.replay, args.capability_report)
-            receipt = update_market(root, args.through, sources)
+            receipt = update_market(root, args.through, sources, progress=progress)
+    except MarketCleanupPending as error:
+        print(json.dumps({**error.receipt, "cleanup": "pending", "error": str(error)}),
+              file=sys.stderr, flush=True)
+        raise SystemExit(3) from None
     except (KeyError, OSError, RuntimeError, ValueError) as error:
         failure = {"outcome": "failed", "error": str(error)}
         if args.command == "update":

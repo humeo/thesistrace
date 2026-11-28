@@ -10,8 +10,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 
 from thesistrace.data.generation_store import GenerationStoreError
-from thesistrace.data.market_catalog import read_current
+from thesistrace.data.market_catalog import locked_market_directory, read_current
 from thesistrace.data.market_files import published_pages
+from thesistrace.data.published_dataset import read_published_dataset
 from thesistrace.entrypoints.cloud_node import data_mount
 
 _DIGEST = r"[0-9a-f]{64}"
@@ -32,6 +33,24 @@ def create_app(mount: Path) -> FastAPI:
             return read_current(root)
         except (OSError, ValueError, GenerationStoreError) as error:
             raise HTTPException(503, "Market publication catalog unavailable") from error
+
+    @app.get("/current/overview")
+    def overview():
+        try:
+            with locked_market_directory(root, shared=True):
+                row = read_current(root)
+                if row is None:
+                    return None
+                manifest = read_published_dataset(
+                    root, row["data_ref"], expected_sha256=row["admission_sha256"]
+                )
+                return {
+                    "data_ref": row["data_ref"], "catalog_ref": row["catalog_ref"],
+                    "coverage": manifest["data_coverage"], "fields": manifest["fields"],
+                    "family_coverage": manifest["field_coverage"],
+                }
+        except (OSError, ValueError, KeyError, GenerationStoreError) as error:
+            raise HTTPException(503, "Market overview unavailable") from error
 
     @app.get("/{key:path}")
     def document(key: str):

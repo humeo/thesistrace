@@ -85,7 +85,6 @@ export function scriptedBatchDecision(options: LanguageModelV3CallOptions): Scri
       request_id: request,
       batch_kind: strategy ? "strategy_sweep" : "factor_evaluation",
       scope: {
-        data_ref: input.data,
         universe_ref: "top1000",
         period: { decision_from: input.boundedStart, decision_to: input.end },
       },

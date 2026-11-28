@@ -186,7 +186,7 @@ test("only the current compute lease publishes one readable version and one Pi c
     execution:{at:"next_open",market_rules_ref:"cn_a_daily_lots_v1",cost_model_ref:"cn_a_commission_3bp_v1"}};
   const portfolio=await api("/api/experiments",{request_id:"stale-account",
     plan:{catalog_ref:args.plan.catalog_ref,language_version:1,task:{kind:"strategy_backtest",strategy}},
-    run:{data_ref:args.run.data_ref,period:{decision_from:first,decision_to:last},initial_state:{kind:"cash",currency:"CNY",amount:"5000.00"}}});
+    run:{period:{decision_from:first,decision_to:last},initial_state:{kind:"cash",currency:"CNY",amount:"5000.00"}}});
   let badAccountRef,reason;
   const damaged=await nodeBridge(t,env,{transformUpload(key,bytes){
     if(!key.endsWith("/account.json"))return bytes;

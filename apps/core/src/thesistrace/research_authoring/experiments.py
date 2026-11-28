@@ -358,16 +358,16 @@ class ResearchExperiments:
             outcome.run.id, command.request_id, frozen, outcome.replayed
         )
 
-    def prepare_execution(self, actor, command, *, scope_universe=None):
+    def prepare_execution(self, actor, command, *, scope_universe=None, selected_data_ref=None):
         """Resolve a member with the same compiler used for an individual experiment."""
         actor = actor.recording_sources()
         owner = actor.researcher_id
+        run = command.run
+        if selected_data_ref is not None:
+            run = {**run, "data_ref": selected_data_ref}
         compilation = self._plans.compile(
             actor,
-            PlanRequest(
-                plan=command.plan,
-                context={"mode": "historical", "run": command.run},
-            ),
+            PlanRequest(plan=command.plan, context={"mode": "historical", "run": run}),
         )
         preview = compilation.preview.root
         if not isinstance(preview, CompleteValidation):

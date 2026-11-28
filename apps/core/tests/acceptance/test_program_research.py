@@ -178,7 +178,7 @@ async def _programs(rest, settings, days, tmp_path):
             }
 
         framework = deepcopy(args["plan"])
-        signal = momentum(catalog["catalog_ref"], catalog["data_ref"], days)["plan"]["task"][
+        signal = momentum(catalog["catalog_ref"], days)["plan"]["task"][
             "signal"
         ]
         # The strongest momentum security is blocked on day two. Reverse the formula to

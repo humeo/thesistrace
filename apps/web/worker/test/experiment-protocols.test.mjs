@@ -5,7 +5,7 @@ import { workspaceClient } from "./workspace-client.mjs";
 
 test("MCP and REST recover the same offline experiment in both directions", async t => {
   const { env, rest, subject, clientFor } = await workspaceClient(t);
-  const {input,manifest,key}=await publishRunFixture(env);
+  const {input,key}=await publishRunFixture(env);
   const execute = await clientFor(subject,"research:execute");
   const reader = await clientFor(subject,"research:read");
   const outsider = await clientFor("user_other","research:read");
@@ -25,7 +25,7 @@ test("MCP and REST recover the same offline experiment in both directions", asyn
   assert.deepEqual(await restReplay.json(), { ...receipt, replayed: true });
   const detail = await (await rest("/api/experiments/" + receipt.experiment_id + "?include_plan=true")).json();
   assert.equal(detail.run.period.observe_through, input.run.period.decision_to + "T15:00:00+08:00");
-  assert.equal(detail.run.data_ref, manifest.data_ref);
+  assert.equal(detail.run.data_ref, undefined);
   assert.deepEqual(detail.resolved_signals.subject.definition, input.plan.task.signal);
   assert.equal(detail.plan.task.signal.signal_ref, receipt.signals.subject);
   assert.equal(detail.state, "queued");
@@ -47,7 +47,7 @@ test("MCP and REST recover the same offline experiment in both directions", asyn
   equivalent.run.period.observe_through = "2025-09-09T07:00:00Z";
   assert.deepEqual(await remote(execute,"run_experiment",equivalent), { ...secondReceipt, replayed:true });
   const missing = { ...input, request_id:"missing", run: { ...input.run, data_ref:"unpublished" } };
-  assert.equal((await remote(execute,"run_experiment",missing)).error.code,"DATA_REF_UNAVAILABLE");
+  assert.equal((await remote(execute,"run_experiment",missing)).error.code,"INVALID_INPUT");
   const invalid = structuredClone(input);
   invalid.request_id = "bad-window";
   invalid.plan.task.signal.expression = "rank(pct_change(close, 251))";

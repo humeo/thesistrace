@@ -44,7 +44,7 @@ def test_all_published_horizons_can_rank_and_open_their_original_report(ranked_b
     rest, settings, days, _ = ranked_backend
     catalog = rest.get("/api/catalog/entries", params={"ids": "mean_daily_rank_ic"}).json()
     metric = catalog["items"][0]["detail"]["metric_key"]
-    draft = momentum(catalog["catalog_ref"], catalog["data_ref"], days)
+    draft = momentum(catalog["catalog_ref"], days)
     draft["plan"]["task"]["label"]["holding_sessions"] = list(range(1, 66))
     run = {
         **draft["context"]["run"],

@@ -33,7 +33,7 @@ test.each([
     expect(input).toMatchObject({
       batch_kind: mode,
       request_id: "agent_00000000000040008000000000000041_batch_v1",
-      scope: { data_ref: "snapshot.local", universe_ref: "top1000", period: { decision_to: "2024-01-31" } },
+      scope: { universe_ref: "top1000", period: { decision_to: "2024-01-31" } },
     });
     expect(input.items).toHaveLength(2);
     const items = input.items as Array<{

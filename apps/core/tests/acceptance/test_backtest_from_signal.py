@@ -34,7 +34,7 @@ def test_signal_drives_direct_and_derived_portfolios_across_dates_and_snapshots(
 
 async def _compare(rest, settings, days, tmp_path):
     catalog = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
-    draft = momentum(catalog["catalog_ref"], catalog["data_ref"], days)
+    draft = momentum(catalog["catalog_ref"], days)
     async with _mcp_client(settings, tmp_path / "derived.log") as mcp:
 
         async def tool(name, args):
@@ -103,7 +103,6 @@ async def _compare(rest, settings, days, tmp_path):
         args = {
             "plan": strategy,
             "run": {
-                "data_ref": catalog["data_ref"],
                 "period": deepcopy(draft["context"]["run"]["period"]),
                 "initial_state": {"kind": "cash", "currency": "CNY", "amount": "1000000.00"},
             },
@@ -172,9 +171,8 @@ async def _compare(rest, settings, days, tmp_path):
         publish_current_data(settings, previous=catalog["data_ref"], market=revised)
         current = rest.get("/api/catalog/entries", params={"ids": "close"}).json()["data_ref"]
         assert current != catalog["data_ref"]
-        rerun = await execute(
-            {**args, "request_id": "new-snapshot", "run": {**args["run"], "data_ref": current}}
-        )
+        rerun = await execute({**args, "request_id": "new-snapshot"})
+        assert rerun["run"]["data_ref"] == current
         assert rerun["plan_ref"] == derived["plan_ref"] and rerun["signals"]["selection"] == signal
         await portfolio(rerun, "998742.70", 1, agent=False)
         assert (await tool("read_result", {"result_ref": src_ref, "table": "factor_summary"}))[
@@ -202,7 +200,7 @@ def test_ranked_targets_settle_only_observed_opens(tmp_path):
         days = publish_current_data(settings, market=market)
         with TestClient(create_initialized_test_app(settings)) as rest:
             first = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
-            signal = momentum(first["catalog_ref"], first["data_ref"], days)["plan"]["task"][
+            signal = momentum(first["catalog_ref"], days)["plan"]["task"][
                 "signal"
             ]
             plan = {
@@ -255,7 +253,6 @@ def test_ranked_targets_settle_only_observed_opens(tmp_path):
                     "request_id": "timing-" + clock.replace(":", ""),
                     "plan": plan,
                     "run": {
-                        "data_ref": known,
                         "initial_state": {"kind": "cash", "amount": "10000.00", "currency": "CNY"},
                         "period": {
                             "decision_from": days[20],
@@ -321,7 +318,7 @@ def test_later_sale_yields_a_pending_rebalance_before_cash_is_known(tmp_path):
         publish_current_data(settings, market=market)
         with TestClient(create_initialized_test_app(settings)) as rest:
             catalog = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
-            signal = momentum(catalog["catalog_ref"], catalog["data_ref"], days)["plan"]["task"][
+            signal = momentum(catalog["catalog_ref"], days)["plan"]["task"][
                 "signal"
             ]
             signal["expression"] = "rank(close)"
@@ -354,7 +351,6 @@ def test_later_sale_yields_a_pending_rebalance_before_cash_is_known(tmp_path):
                 },
                 "run": {
                     "initial_state": {"kind": "cash", "amount": "5000.00", "currency": "CNY"},
-                    "data_ref": catalog["data_ref"],
                     "period": {"decision_from": days[20], "decision_to": days[21]},
                 },
             }

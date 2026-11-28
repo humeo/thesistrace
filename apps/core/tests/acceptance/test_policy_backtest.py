@@ -39,7 +39,6 @@ def monthly_cash(catalog, sessions, *, execute_at="next_open"):
             },
         },
         "run": {
-            "data_ref": catalog["data_ref"],
             "period": {"decision_from": sessions[20], "decision_to": sessions[21]},
             "initial_state": {"kind": "cash", "currency": "CNY", "amount": "5000.00"},
         },

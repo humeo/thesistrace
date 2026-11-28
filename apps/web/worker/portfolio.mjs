@@ -73,7 +73,7 @@ async function checkHandover(env,source,period,continuing=false){
   async function read(generation){
     const index=await settlementIndex(env,generation);
     const digest=index.sessions[day];
-    if(!digest)throw new SnapshotCoverageError("Settlement session missing in selected data","/run/data_ref");
+    if(!digest)throw new SnapshotCoverageError("Settlement session missing in selected data","/run/period");
     const object=held.length && await datasetDocument(env,"data/settlement/marks/"+digest+".json");
     if(held.length && !object)throw unavailable();
     if(!held.length)return {index};
@@ -86,7 +86,7 @@ async function checkHandover(env,source,period,continuing=false){
     if(continuing && (!held.length || manifest.generation_sha256===original.generation_sha256))return;
     const current=await read(manifest.generation_sha256);
     if(!continuing && current.index.gaps_before.some(d=>d>=period.decision_from && d<=period.observe_through.slice(0,10)))
-      throw new SnapshotCoverageError("Missing exchange sessions during handover","/run/data_ref");
+      throw new SnapshotCoverageError("Missing exchange sessions during handover","/run/period");
     for(const asset of held)if(!continuing && !current.valued.has(asset))
       throw new SnapshotCoverageError("Missing baseline close for "+asset,"/run/initial_state/account_ref");
     if(!held.length || manifest.generation_sha256===original.generation_sha256)return;
@@ -191,13 +191,13 @@ export function portfolioDependencies(plan,resolved,manifest){
       {stage:"valuation",fields:["close"],rule_refs:[]}]};
 }
 
-export async function portfolioInputs(env,owner,plan,run,resolve,useScope){
+export async function portfolioInputs(env,owner,plan,run,resolve,useScope,previewRef){
   if(!run.initial_state)invalid("Strategy backtests require a starting account","/run/initial_state");
   if(run.evidence_level)invalid("Strategy runs use standard portfolio evidence","/run/evidence_level");
   if(run.initial_state.kind==="cash" && Number(run.initial_state.amount)>1_000_000_000)invalid("Initial cash exceeds the supported limit","/run/initial_state/amount");
   const source=run.initial_state.kind==="snapshot"?await sourceAccount(env,owner,run.initial_state.account_ref,useScope):null;
   if(source && source.next_session!==run.period.decision_from)invalid("Start on the next exchange session after the source close","/run/initial_state/account_ref");
-  const release=await researchRelease(env,run.data_ref,plan.catalog_ref);
+  const release=await researchRelease(env,previewRef,plan.catalog_ref);
   const {resolved,resolved_rules}=await resolvePortfolio(env,owner,plan,resolve,useScope,release);
   return {release,resolved,resolved_rules,account:source,evidence:{level:"standard",tables:["portfolio_summary","portfolio_return_curve","terminal_holdings","execution_events"]
     .map(table=>({table,retention_days:table==="execution_events"?7:null,renewable:false}))}};
@@ -214,7 +214,7 @@ export async function selectPortfolioData(env,release,plan,run,resolved,source){
     if(first<0 || last<0 || end<0)throw new SnapshotCoverageError("Trading sessions are missing",
       "/run/period");
     if(source && source.as_of!==calendar[first-1]+"T15:00:00+08:00")throw new SnapshotCoverageError(
-      "The dataset lacks the previous settled close","/run/data_ref");
+      "The dataset lacks the previous settled close","/run/period");
     const {warmup,families,dependencies}=portfolioDependencies(plan,resolved,manifest);
     if(first<warmup)throw new SnapshotCoverageError("Insufficient warmup sessions",
       "/run/period/decision_from");

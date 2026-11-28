@@ -70,7 +70,7 @@ test("a Pi research tool returns its receipt immediately and admits each termina
   const claim=await (await machine("claim")).json();
   assert.equal(claim.experiment_id,id);
   const watch=process.env.THESISTRACE_TEST_DESKTOP==="1" ?
-    await (await import("./workspace-desktop.mjs")).watchCompletionDesktop(t,browser,project.id,origin.split("/").at(-1),id,input) : null;
+    await (await import("./workspace-desktop.mjs")).watchCompletionDesktop(t,browser,project.id,origin.split("/").at(-1),id,input,claim.frozen.run.data_ref) : null;
   assert.equal((await api(rest,"/api/experiments/"+id)).state,"running");
   const resultRef=await stageMomentumAttempt(env.REPORTS,claim);
   await scripts([{text:"实验已经完成，可以打开报告。"}]);

@@ -16,7 +16,7 @@ export function requireFamilyCoverage(manifest,family,first,history,end) {
      (quality && (!quality.published_through || quality.published_through<end ||
         quality.known_gaps.some(g=>g.from<=end && g.to>=begin)))) {
     throw new SnapshotCoverageError("Required data family does not cover the study period: "+family,
-      "/run/data_ref");
+      "/run/period");
   }
 }
 
@@ -50,7 +50,7 @@ export async function catalogVersion(env,dataRef,catalogRef) {
 
 export async function researchRelease(env,dataRef,catalogRef) {
   const row=await resolveRelease(env,dataRef,catalogRef);
-  if(!row) throw new ResearchError("DATA_REF_UNAVAILABLE","No published data version is available","/run/data_ref");
+  if(!row) throw new ResearchError("DATA_REF_UNAVAILABLE","No published data version is available",dataRef ? "/run/data_ref" : "/run");
   if(row.catalog_ref!==catalogRef) throw new ResearchError("INVALID_PLAN","Catalog does not match the selected data","/plan/catalog_ref");
   return row;
 }

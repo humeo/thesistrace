@@ -30,7 +30,7 @@ def test_historical_and_partial_previews_from_both_transports_are_read_only(tmp_
         drop_product_schemas(settings)
 
 
-def momentum(catalog_ref, data_ref, sessions):
+def momentum(catalog_ref, sessions):
     return {
         "plan": {
             "language_version": 1,
@@ -56,7 +56,6 @@ def momentum(catalog_ref, data_ref, sessions):
         "context": {
             "mode": "historical",
             "run": {
-                "data_ref": data_ref,
                 "evidence_level": "detailed",
                 "period": {"decision_from": sessions[20], "decision_to": sessions[26]},
             },
@@ -67,7 +66,8 @@ def momentum(catalog_ref, data_ref, sessions):
 async def _compare_previews(settings, rest, sessions, tmp_path):
     validator = Draft202012Validator(tool_schema("validate_plan", "outputSchema"))
     catalog = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
-    request = momentum(catalog["catalog_ref"], catalog["data_ref"], sessions)
+    request = momentum(catalog["catalog_ref"], sessions)
+    request["context"]["run"]["data_ref"] = catalog["data_ref"]
     async with _mcp_client(settings, tmp_path / "preview.stderr.log") as mcp:
 
         async def preview(arguments, status=200):

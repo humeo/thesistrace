@@ -274,7 +274,7 @@ export function catalogResearchInputs(catalog: JsonRecord) {
     return null;
   const boundedStart = boundedWindowStart(start, end);
   return boundedStart
-    ? { start, end, boundedStart, catalog: catalog.catalog_ref, data: catalog.data_ref }
+    ? { start, end, boundedStart, catalog: catalog.catalog_ref }
     : null;
 }
 
@@ -325,7 +325,6 @@ export function scriptedExperiment(
     hypothesis: LOW_VOLATILITY_HYPOTHESIS,
     plan: { language_version: 1, catalog_ref: inputs.catalog, task },
     run: {
-      data_ref: inputs.data,
       period: { decision_from: dates.start, decision_to: dates.end },
       ...(strategy ? { initial_state: { kind: "cash", currency: "CNY", amount: "100000.00" } } : {}),
     },

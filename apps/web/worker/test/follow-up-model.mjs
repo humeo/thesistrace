@@ -35,7 +35,7 @@ export async function followUpModel(transcript,gate,observe){
       execution:{at:"next_open",market_rules_ref:"cn_a_daily_lots_v1",cost_model_ref:"cn_a_commission_3bp_v1"}};
     const {decision_from,decision_to}=data.run.period;
     return tool("run_experiment",{plan:{language_version:1,catalog_ref:data.plan.catalog_ref,task:{kind:"strategy_backtest",strategy}},
-      run:{data_ref:data.run.data_ref,period:{decision_from,decision_to},initial_state:{kind:"cash",currency:"CNY",amount:"1000000.00"}},
+      run:{period:{decision_from,decision_to},initial_state:{kind:"cash",currency:"CNY",amount:"1000000.00"}},
       derived_from:{kind:"experiment",experiment_id:event.experiment_id,result_ref:event.result_ref}});
   }
   return fauxAssistantMessage("Unknown research step");

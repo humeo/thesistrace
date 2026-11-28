@@ -96,6 +96,7 @@ def test_refresh_revalues_the_same_lot_in_the_new_dataset_units(tmp_path):
             revised = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
             second = advance(days[22])
             assert first != second
+            assert rest.get(f"/api/results/{second}").json()["data_ref"] == revised["data_ref"]
             for ref in (first, second):
                 values = rest.get(
                     f"/api/results/{ref}/tables/terminal_holdings",
@@ -114,7 +115,6 @@ def test_refresh_revalues_the_same_lot_in_the_new_dataset_units(tmp_path):
             account = rest.get(f"/api/results/{second}").json()["account_snapshot"]["account_ref"]
             strategy["request_id"] = "receive-forward-account"
             strategy["run"].update(
-                data_ref=revised["data_ref"],
                 period={"decision_from": days[23], "decision_to": days[23]},
                 initial_state={"kind": "snapshot", "account_ref": account},
             )

@@ -87,7 +87,7 @@ async def _exercise(rest, settings, days, tmp_path):
         second = await read("list_research_folders", {"limit": 1, "cursor": page["next_cursor"]})
         assert second["items"] == [{"folder_id": fid, "name": "复核", "kind": "regular"}]
         cat = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
-        factor = momentum(cat["catalog_ref"], cat["data_ref"], days)
+        factor = momentum(cat["catalog_ref"], days)
         submit = {"request_id": "subject", "plan": factor["plan"], "run": factor["context"]["run"]}
         exp = rest.post("/api/experiments", json=submit).json()
         eid = exp["experiment_id"]
@@ -175,7 +175,6 @@ async def _exercise(rest, settings, days, tmp_path):
             "request_id": "one-member",
             "batch_kind": "factor_evaluation",
             "scope": {
-                "data_ref": cat["data_ref"],
                 "universe_ref": "top300",
                 "period": factor["context"]["run"]["period"],
             },

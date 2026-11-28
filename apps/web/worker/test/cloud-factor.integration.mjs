@@ -83,7 +83,7 @@ test("a mounted data generation produces a published 5-session Rank IC without r
   const ref = published.result_ref;
   const report = await call("read_result",{result_ref:ref});
   assert.equal(report.owner.experiment_id,receipt.experiment_id);
-  assert.equal(report.data_ref,input.run.data_ref);
+  assert.equal(report.data_ref,manifest.data_ref);
   const rows = await call("read_result",{result_ref:ref,table:"factor_summary"});
   assert.equal(rows.rows[0].values.value,published.metrics[0].value);
   const daily = await (await rest("/api/results/" + ref + "/tables/factor_daily_stats")).json();

@@ -117,7 +117,6 @@ async def _verify_rotation(rest, settings, days, case, tmp_path):
     account = rest.get("/api/results/" + detail["result_ref"]).json()["account_snapshot"]
     assert account["cash"] == f"{reserve:.2f}"
     run = {
-        "data_ref": cat["data_ref"],
         "period": {
             "decision_from": days[20],
             "decision_to": days[20],
@@ -130,7 +129,7 @@ async def _verify_rotation(rest, settings, days, case, tmp_path):
     strategy["execution"]["cost_model_ref"] = (
         "cn_a_commission_3bp_v1" if case in {"stage", "blocked"} else "zero_costs_v1"
     )
-    signal = momentum(cat["catalog_ref"], cat["data_ref"], days)["plan"]["task"]["signal"]
+    signal = momentum(cat["catalog_ref"], days)["plan"]["task"]["signal"]
     strategy["policy"] = {
         "kind": "top_k_equal_weight",
         "score": signal,

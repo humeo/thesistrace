@@ -10,9 +10,10 @@ import {nodeBridge} from "./cloud-node-bridge.mjs";
 
 test("batch admission is atomic and only the completed batch notifies its Pi conversation",async t=>{
   const {env,rest,restFor,subject,clientFor,account,runtime}=await personalWorkspaceClient(t,{simulateStreaming:false});
-  const market=await prepareComputeMarket(t,env,{benchmark:true}),poll=market.pollFrom(await nodeBridge(t,env));
+  const market=await prepareComputeMarket(t,env,{benchmark:true,revision:"reprice"});
+  const poll=market.pollFrom(await nodeBridge(t,env));
   const {plan,run}=market.input;
-  const scope={universe_ref:plan.task.signal.universe_ref,data_ref:run.data_ref,period:run.period};
+  const scope={universe_ref:plan.task.signal.universe_ref,period:run.period};
   const batch={batch_kind:"factor_evaluation",scope,items:Array.from({length:12},(_,i)=>({item_key:"factor-"+i,plan}))};
   const client=await clientFor(subject,"research:read research:execute research:cancel");
   const call=async(name,args,fail=false)=>{
@@ -27,6 +28,8 @@ test("batch admission is atomic and only the completed batch notifies its Pi con
   };
   const route="/api/research-batches";
   const count=()=>env.DB.prepare("SELECT COUNT(*) n FROM experiments").first("n");
+  const pinned=await call("submit_research_batch",{...batch,scope:{...scope,data_ref:market.manifest.data_ref},request_id:"pinned"},true);
+  assert.equal(pinned.error.code,"INVALID_INPUT");
   const bad=structuredClone(batch);
   bad.items[7].plan=structuredClone(plan);
   bad.items[7].plan.task.signal.expression="absent(close)";
@@ -137,10 +140,19 @@ test("batch admission is atomic and only the completed batch notifies its Pi con
   const sameCutoff=structuredClone(sweep);
   sameCutoff.scope.period.observe_through=sameCutoff.scope.period.decision_to+"T15:00:00+08:00";
   assert.deepEqual(await call("submit_research_batch",sameCutoff),{...sweepReceipt,replayed:true});
-  await poll();await poll();
+  await poll();
+  await market.publishVersion(market.revised);
+  await poll();
   const swept=await call("get_research_batch",{id:sweepReceipt.batch_id});
   assert.equal(swept.state,"succeeded");
-  for(const member of swept.items)assert.deepEqual((await api("/api/experiments/"+member.experiment_id)).derived_from,source);
+  assert.equal(swept.scope.data_ref,market.manifest.data_ref);
+  const versions=[];
+  for(const member of swept.items){
+    const experiment=await api("/api/experiments/"+member.experiment_id);
+    assert.deepEqual(experiment.derived_from,source);
+    versions.push(experiment.run.data_ref);
+  }
+  assert.deepEqual(versions.sort(),[market.manifest.data_ref,market.revised].sort());
   const fixed=structuredClone(second);
   fixed.plan.task.strategy.policy={kind:"buy_notional",asset:"000001.SZ",amount:"1000.00",currency:"CNY",fee_budget:"in_addition"};
   const independent={...sweep,batch_kind:"independent_strategies",items:[item,fixed],request_id:"independent"};

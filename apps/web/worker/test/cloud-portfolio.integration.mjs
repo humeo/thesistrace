@@ -6,18 +6,18 @@ import {prepareComputeMarket} from "./compute-market.mjs";
 import {nodeBridge} from "./cloud-node-bridge.mjs";
 import {purgeExpiredSamples} from "../reports.mjs";
 
-function cashBacktest(catalog,data,first,last){
+function cashBacktest(catalog,first,last){
   return {request_id:"cash-policy",plan:{language_version:1,catalog_ref:catalog,task:{kind:"strategy_backtest",
     strategy:{schedule:{at:"after_close",rule:"first_session_of_month"},
       policy:{kind:"buy_notional",asset:"000001.SZ",amount:"1000.00",currency:"CNY",fee_budget:"in_addition"},
       execution:{at:"next_open",market_rules_ref:"cn_a_daily_lots_v1",cost_model_ref:"cn_a_commission_3bp_v1"}}}},
-    run:{data_ref:data,period:{decision_from:first,decision_to:last},initial_state:{kind:"cash",currency:"CNY",amount:"5000.00"}}};
+    run:{period:{decision_from:first,decision_to:last},initial_state:{kind:"cash",currency:"CNY",amount:"5000.00"}}};
 }
 
 test("cash strategy is admitted offline through MCP and retrieved unchanged through REST",async t=>{
   const {env,rest,subject,clientFor}=await workspaceClient(t);
   const {manifest}=await publishRunFixture(env);
-  const args=cashBacktest(manifest.catalog_ref,manifest.data_ref,"2025-09-01","2025-09-02");
+  const args=cashBacktest(manifest.catalog_ref,"2025-09-01","2025-09-02");
   const actor=await clientFor(subject,"research:execute research:read");
   const preview=(await actor.callTool({name:"validate_plan",arguments:{plan:args.plan,context:{mode:"historical",run:args.run}}})).structuredContent;
   assert.equal(preview.valid,true,JSON.stringify(preview));
@@ -53,7 +53,7 @@ test("cash settlement and consecutive strategy handover on the real research nod
   const {env,rest,subject,clientFor}=await workspaceClient(t);
   const market=await prepareComputeMarket(t,env,{benchmark:true,revision:"missing-close"});
   const poll=market.pollFrom(await nodeBridge(t,env,{rejectRead:key=>key.startsWith("data/")}));
-  const {catalog_ref,data_ref,research_sessions:days}=market.manifest;
+  const {catalog_ref,research_sessions:days}=market.manifest;
   const client=await clientFor(subject,"research:execute research:read");
   const call=async(name,args)=>{
     const response=await client.callTool({name,arguments:args});
@@ -61,7 +61,7 @@ test("cash settlement and consecutive strategy handover on the real research nod
     return response.structuredContent;
   };
   const post=(args)=>rest("/api/experiments",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(args)});
-  const args=cashBacktest(catalog_ref,data_ref,days[20],days[21]);
+  const args=cashBacktest(catalog_ref,days[20],days[21]);
   args.plan.task.strategy.schedule={at:"after_close",every_sessions:1,anchor:"first_decision"};
   async function finish(receipt){
     const {stderr}=await poll();
@@ -129,7 +129,7 @@ test("cash settlement and consecutive strategy handover on the real research nod
   assert.equal(refusal.code,"INVALID_PLAN");
   assert.equal(refusal.issues[0].code,"OPEN_TIME_UNVERIFIABLE");
   const batch={request_id:"unobserved-batch",batch_kind:"independent_strategies",
-    scope:{data_ref:unobserved.run.data_ref,universe_ref:market.input.plan.task.signal.universe_ref,period:unobserved.run.period},
+    scope:{universe_ref:market.input.plan.task.signal.universe_ref,period:unobserved.run.period},
     items:[{item_key:"opening",plan:unobserved.plan,initial_state:unobserved.run.initial_state}]};
   const batchRejection=await rest("/api/research-batches",{method:"POST",body:JSON.stringify(batch)});
   const diagnostic=(await batchRejection.json()).error.issues[0];
@@ -191,21 +191,17 @@ test("cash settlement and consecutive strategy handover on the real research nod
   assert.equal((await readonly.callTool({name:"run_experiment",arguments:b})).structuredContent.error.code,"FORBIDDEN");
   assert.equal((await noRead.callTool({name:"run_experiment",arguments:b})).structuredContent.error.code,"FORBIDDEN");
   await market.publishVersion(market.revised,"2099-01-01");
-  const revision=structuredClone(b);revision.request_id="missing-close";revision.run.data_ref=market.revised;
+  const revision=structuredClone(b);revision.request_id="missing-close";
   const rejected=await post(revision);
   assert.equal(rejected.status,422,await rejected.clone().text());
   assert.equal((await rejected.json()).error.path,"/run/initial_state/account_ref");
-  delete revision.run.data_ref;
-  const noBaseline=await post(revision);
-  assert.equal(noBaseline.status,422);
-  assert.equal((await noBaseline.json()).error.path,"/run/initial_state/account_ref");
 });
 
 test("same-stage sales finance whole-lot purchases under either execution time",async t=>{
   const {env,rest,subject,clientFor}=await workspaceClient(t);
   const market=await prepareComputeMarket(t,env,{benchmark:true,rotation:true});
   const poll=market.pollFrom(await nodeBridge(t,env,{rejectRead:key=>key.startsWith("data/")}));
-  const {research_sessions:days,catalog_ref,data_ref}=market.manifest;
+  const {research_sessions:days,catalog_ref}=market.manifest;
   const client=await clientFor(subject,"research:read research:execute");
   async function run(args,viaMcp){
     const receipt=viaMcp?(await client.callTool({name:"run_experiment",arguments:args})).structuredContent:
@@ -216,7 +212,7 @@ test("same-stage sales finance whole-lot purchases under either execution time",
     assert.equal(detail.state,"succeeded",computed.stderr || JSON.stringify(detail.error));
     return (await client.callTool({name:"read_result",arguments:{result_ref:detail.result_ref}})).structuredContent;
   }
-  const seed=cashBacktest(catalog_ref,data_ref,days[17],days[19]);
+  const seed=cashBacktest(catalog_ref,days[17],days[19]);
   seed.run.initial_state.amount="2000.00";
   const strategy=seed.plan.task.strategy;
   strategy.schedule={at:"after_close",every_sessions:10,anchor:"first_decision"};
@@ -230,7 +226,7 @@ test("same-stage sales finance whole-lot purchases under either execution time",
   const score=market.input.plan.task.signal;
   for(const [at,shares,cash] of [["next_open",100,"999.10"],["next_close",200,"198.74"]]){
     const b=structuredClone(seed);b.request_id=at;
-    b.run={data_ref,period:{decision_from:days[20],decision_to:days[20],observe_through:days[21]+"T15:00:00+08:00"},
+    b.run={period:{decision_from:days[20],decision_to:days[20],observe_through:days[21]+"T15:00:00+08:00"},
       initial_state:{kind:"snapshot",account_ref:source.account_snapshot.account_ref}};
     b.plan.task.strategy.execution={...strategy.execution,at,cost_model_ref:"cn_a_commission_3bp_v1"};
     b.plan.task.strategy.policy={kind:"top_k_equal_weight",score,k:1,tie_break:"asset_id",fee_budget:"within_target"};

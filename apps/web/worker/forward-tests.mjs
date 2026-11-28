@@ -133,7 +133,7 @@ export async function refreshForward(env,actor,raw){
     const state=target || !reason?"active":"blocked";
     const next=target?{state:"queued",target,updated_at:stamp}:previous;
     if(target){
-      const run={data_ref:target.data_ref,initial_state:frozen.calculation_initial_state,period:{decision_from:target.from_session,
+      const run={initial_state:frozen.calculation_initial_state,period:{decision_from:target.from_session,
         decision_to:target.through_session,observe_through:target.through_session+"T15:00:00+08:00"}};
       const attempt=JSON.stringify({...frozen,run,first_session:row.first_session});
       if(existing)writes.push(db.prepare("UPDATE forward_advances SET state='queued',lease_id=NULL,lease_expires=NULL,target_json=?,frozen_json=?,after_target_gap=? WHERE id=? AND "+changedBy)

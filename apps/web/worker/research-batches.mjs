@@ -109,7 +109,7 @@ export async function batchIntent(raw){
   for(const [i,{item_key,initial_state,evidence_level,...fields}] of items.entries()){
     if(keys.has(item_key))throw issue(new ResearchError("INVALID_INPUT","Duplicate batch item key"),item_key,"/items/"+i+"/item_key");
     keys.add(item_key);
-    const run={period:scope.period,data_ref:scope.data_ref,...(initial_state && {initial_state}),...(evidence_level && {evidence_level})};
+    const run={period:scope.period,...(initial_state && {initial_state}),...(evidence_level && {evidence_level})};
     children.push(await experimentIntent({...fields,run,folder_id:"folder_batch_research",request_id:crypto.randomUUID()}));
   }
   const hash=await contentHash([batch_kind,scope.universe_ref,children.map((child,i)=>[items[i].item_key,child.hash])]);
@@ -123,7 +123,7 @@ export async function submitBatch(env,actor,raw){
   const {researcher_id:owner}=await bootstrap(env,actor.subject);
   const replay=await restoredReceipt(env.DB,actor,owner,"submit_research_batch",request_id,hash)??await previous(env.DB,actor,owner,request_id,hash);
   if(replay)return replay;
-  const {manifest}=await catalogVersion(env,scope.data_ref);
+  const {manifest}=await catalogVersion(env);
   if(!manifest.universes.includes(scope.universe_ref))throw invalid("Unknown batch universe","/scope/universe_ref");
   const batchId=crypto.randomUUID(),created=new Date(),sources=new Set(),records=[],inserts=[];
   let signal,resolvedScope;
@@ -132,11 +132,11 @@ export async function submitBatch(env,actor,raw){
     const experiment_id=crypto.randomUUID();
     try{
       const {command,hash}=children[ordinal];
-      const frozen=await prepareExperiment(env,actor,owner,command);
+      const frozen=await prepareExperiment(env,actor,owner,command,manifest.data_ref);
       const selection=await verifyMember(env,manifest,scope,batch_kind,frozen);
       if(signal && signal!==selection)throw invalid("Sweep members must select the same resolved signal","/plan/task/strategy/policy");
       signal=selection;
-      resolvedScope??={...scope,period:frozen.run.period};
+      resolvedScope??={...scope,data_ref:manifest.data_ref,period:frozen.run.period};
       frozen.source_scopes.forEach(value=>sources.add(value));
       inserts.push(experimentInsert(env.DB,{owner,command,hash,frozen,id:experiment_id,created,batchId}));
       inserts.push(env.DB.prepare(`INSERT INTO batch_members(batch_id,ordinal,item_key,experiment_id)
@@ -144,8 +144,11 @@ export async function submitBatch(env,actor,raw){
       records.push({item_key,experiment_id});
     }catch(error){
       if(!(error instanceof ResearchError))throw error;
-      const memberPath=(path="/plan")=>path.startsWith("/run/period") || path==="/run/data_ref"
-        ? "/scope"+path.slice(4) : "/items/"+ordinal+(item.plan.plan_ref && path.startsWith("/plan")?"/plan/plan_ref":path.replace(/^\/run\//,"/"));
+      const memberPath=(path="/plan")=>{
+        if(path==="/run" || path==="/run/data_ref")return "/scope";
+        if(path.startsWith("/run/period"))return "/scope"+path.slice(4);
+        return "/items/"+ordinal+(item.plan.plan_ref && path.startsWith("/plan")?"/plan/plan_ref":path.replace(/^\/run\//,"/"));
+      };
       throw issue(error,item_key,memberPath(error.body.error.path),memberPath);
     }
   }

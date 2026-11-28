@@ -187,7 +187,6 @@ class ForwardWorker:
             plan=plan,
             run={
                 "initial_state": origin["calculation_initial_state"],
-                "data_ref": target["data_ref"],
                 "period": {
                     "decision_from": target["from_session"],
                     "decision_to": target["through_session"],
@@ -195,7 +194,8 @@ class ForwardWorker:
             },
         )
         command, frozen, snapshot = self.experiments.prepare_execution(
-            ResearchActor.owner(track["researcher_id"]), request
+            ResearchActor.owner(track["researcher_id"]), request,
+            selected_data_ref=target["data_ref"],
         )
         if (
             frozen.plan_ref != origin["plan_ref"]

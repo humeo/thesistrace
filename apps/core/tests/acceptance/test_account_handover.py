@@ -201,7 +201,6 @@ async def _handover(rest, settings, days, tmp_path):
         ]
         seed = deepcopy(source)
         seed["request_id"] = "settle-while-suspended"
-        seed["run"]["data_ref"] = suspension_data
         seed["run"]["period"]["decision_to"] = days[24]
         _, settled = await run_and_read(seed)
         assert settled["account_snapshot"]["as_of"] == days[24] + "T15:00:00+08:00"
@@ -214,7 +213,7 @@ async def _handover(rest, settings, days, tmp_path):
         carried = deepcopy(target)
         carried.update(request_id="account-baseline-suspended")
         carried["run"].update(
-            data_ref=revised, period={"decision_from": days[25], "decision_to": days[25]},
+            period={"decision_from": days[25], "decision_to": days[25]},
             initial_state={
                 "kind": "snapshot", "account_ref": settled["account_snapshot"]["account_ref"],
             },
@@ -237,9 +236,7 @@ async def _handover(rest, settings, days, tmp_path):
             if (row["session"], row["instrument_id"]) == (days[23], "equity:000001.SZ"):
                 row["state"] = "data_unavailable"
         publish_current_data(settings, market=suspended, previous=revised)
-        newer = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
         no_close = deepcopy(carried)
-        no_close["run"]["data_ref"] = newer["data_ref"]
         no_close["request_id"] = "account-missing-close"
         await _assert_rejected_run(rest, mcp, no_close)
         with rest.app.state.core_runtime.database.transaction() as tx:
@@ -416,8 +413,6 @@ def test_switching_adjustment_units_preserves_the_settled_account(
             last_quote = settlement_index - 1 if suspended_at_settlement else settlement_index
             _suspend_first_stock(market, days[last_quote])
             publish_current_data(settings, market=market, previous=revised["data_ref"])
-            third = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
-            target["run"]["data_ref"] = third["data_ref"]
             target["request_id"] = "unverifiable-settlement-unit"
             anyio.run(_check_missing_settlement_basis, rest, settings, target, tmp_path)
     finally:

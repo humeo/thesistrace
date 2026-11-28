@@ -2,7 +2,6 @@ import Decimal from "decimal.js";
 import {sha256} from "./sha256.mjs";
 import {contentHash} from "./experiment-intent.mjs";
 import {currentInterval} from "./forward-inputs.mjs";
-import {catalogVersion} from "./data-versions.mjs";
 import {ResearchError} from "./errors.mjs";
 import {verifyOutput,missingFile} from "./attempt-output.mjs";
 
@@ -38,7 +37,7 @@ export async function claimForward(c){
       joined+"WHERE "+available+" ORDER BY a.created_at,a.id LIMIT 1").first();
     if(!candidate)return c.body(null,204);
     const frozen=JSON.parse(candidate.frozen_json),requested=JSON.parse(candidate.target_json);
-    const {target,reason}=await currentInterval(c.env,candidate,frozen,new Date(),requested);
+    const {target,reason,generation_sha256}=await currentInterval(c.env,candidate,frozen,new Date(),requested);
     const args=[candidate.id,candidate.lease_id,candidate.target_json];
     if(!target){
       await db.batch([
@@ -49,6 +48,7 @@ export async function claimForward(c){
       continue;
     }
     frozen.run.data_ref=target.data_ref;
+    frozen.generation_sha256=generation_sha256;
     const [claim]=await db.batch([
       db.prepare("UPDATE forward_advances SET state='running',lease_node=?,lease_id=?,lease_expires=unixepoch()+?,target_json=?,frozen_json=?,after_target_gap=? WHERE "+same+" RETURNING *")
         .bind(node,lease,leaseSeconds,JSON.stringify(target),JSON.stringify(frozen),JSON.stringify(reason),...args),
@@ -75,6 +75,7 @@ async function publish(c){
     WHERE a.id=? AND a.lease_id=? AND a.lease_node=? AND a.state='succeeded' AND p.result_ref=?`).bind(...args,ref).first();
   const row=await db.prepare(`SELECT f.id AS track,f.plan_ref,f.first_session,a.target_json,a.after_target_gap,
     'strategy_backtest' AS kind,json_extract(a.frozen_json,'$.run.data_ref') AS data_ref,
+    json_extract(a.frozen_json,'$.generation_sha256') AS generation_sha256,
     json_extract(a.frozen_json,'$.evidence_policy.tables') AS required_tables`+joined+"WHERE "+live).bind(...args).first();
   if(!row)return await previous()?c.json({result_ref:ref}):rejected(c);
   const target=JSON.parse(row.target_json),gap=JSON.parse(row.after_target_gap),prefix=prefixFor(id,lease);
@@ -85,9 +86,9 @@ async function publish(c){
   if(!bytes || await sha256(bytes)!==checkpoint.sha256)throw missingFile("Tracking checkpoint content differs");
   const snapshot=JSON.parse(new TextDecoder().decode(bytes)),state=snapshot?.continuation?.strategy_state;
   const close=state?.daily?.at(-1),decimal=value=>typeof value==="string" && /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(value) && new Decimal(value).isFinite();
-  const {manifest:data}=await catalogVersion(c.env,row.data_ref);
   if(snapshot.forward_test_id!==row.track || snapshot.result_ref!==ref || snapshot.through_session!==target.through_session ||
-    snapshot.generation_sha256!==data.generation_sha256 || account.generation_sha256!==data.generation_sha256 ||
+    !row.generation_sha256 || snapshot.generation_sha256!==row.generation_sha256 ||
+    account.generation_sha256!==row.generation_sha256 ||
     !decimal(snapshot.closing_performance?.peak) || !decimal(snapshot.closing_performance?.drawdown) || !decimal(snapshot.closing_nav) ||
     state?.daily?.length!==1 || close.session!==target.through_session || close.net_nav!==snapshot.closing_nav ||
     !decimal(close.net_cash) || new Decimal(close.net_cash).toFixed(2,Decimal.ROUND_HALF_EVEN)!==account.account.cash ||

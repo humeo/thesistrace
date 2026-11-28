@@ -48,6 +48,10 @@ test("a cold replacement publishes the queued Tuesday account on current data on
   let loss,claim,path;
   const bridge=await nodeBridge(t,env,{rejectRead:key=>key.startsWith("data/"),async beforeGateway(route){
     if(loss==="before" && route.endsWith("/publish")){path=route;throw new Error("Injected transport loss before commit");}
+    if(loss==="switch" && route.endsWith("/publish")){
+      await market.publishVersion(market.revised,"2099-01-01");
+      loss=null;
+    }
   },async observe(route,res){
     if(route.endsWith("/claim") && res.status===200)claim=await res.json();
     if(loss==="after" && route.endsWith("/publish") && res.status===200){path=route;throw new Error("Injected transport loss after commit");}
@@ -74,7 +78,11 @@ test("a cold replacement publishes the queued Tuesday account on current data on
   assert.equal((await report(monday)).account_snapshot.cash,"3999.70");
   assert.deepEqual(await table(monday,"terminal_holdings",["shares","sellable_shares"]),[{shares:100,sellable_shares:0}]);
   await at(wed);
-  await market.publishVersion(market.revised,"2099-01-01");
+  await advance(normal,"older-input-still-running");
+  loss="switch";
+  await poll();
+  assert.equal((await report(await ref(normal))).data_ref,market.manifest.data_ref);
+  assert.equal((await get("/api/data")).data_ref,market.revised);
   const original=market.manifest.generation_sha256;
   await unlink(join(market.dataMount,"manifests","sha256",original.slice(0,2),original+".json"));
   await unlink(join(market.dataMount,"versions",market.manifest.data_ref+".json"));

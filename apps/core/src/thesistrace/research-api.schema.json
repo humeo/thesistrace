@@ -506,7 +506,6 @@
               }
             },
             "run": {
-              "data_ref": "D1",
               "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-09"},
               "evidence_level": "detailed"
             }
@@ -553,7 +552,6 @@
               }
             },
             "run": {
-              "data_ref": "D1",
               "period": {
                 "decision_from": "2025-09-01",
                 "decision_to": "2025-09-01",
@@ -609,7 +607,6 @@
               }
             },
             "run": {
-              "data_ref": "D1",
               "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-09"},
               "initial_state": {"kind": "cash", "currency": "CNY", "amount": "1000000.00"}
             }
@@ -638,7 +635,6 @@
             "request_id": "handover-late",
             "plan": {"plan_ref": "PD"},
             "run": {
-              "data_ref": "DH",
               "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-05"},
               "initial_state": {"kind": "snapshot", "account_ref": "AHLate"}
             }
@@ -679,7 +675,6 @@
               }
             },
             "run": {
-              "data_ref": "DW",
               "period": {
                 "decision_from": "2025-09-01",
                 "decision_to": "2025-09-01",
@@ -734,7 +729,6 @@
               }
             },
             "run": {
-              "data_ref": "DW",
               "period": {
                 "decision_from": "2025-09-01",
                 "decision_to": "2025-09-01",
@@ -767,7 +761,6 @@
             "request_id": "delay-unknown",
             "plan": {"plan_ref": "PD"},
             "run": {
-              "data_ref": "DOpenUnknown",
               "period": {
                 "decision_from": "2025-09-01",
                 "decision_to": "2025-09-01",
@@ -796,7 +789,6 @@
             "request_id": "handover-Risk",
             "plan": {"plan_ref": "PRisk"},
             "run": {
-              "data_ref": "DRisk",
               "period": {
                 "decision_from": "2025-09-05",
                 "decision_to": "2025-09-08",
@@ -845,7 +837,6 @@
               }
             },
             "run": {
-              "data_ref": "D1",
               "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-09"},
               "evidence_level": "standard"
             }
@@ -890,7 +881,6 @@
               }
             },
             "run": {
-              "data_ref": "DSmallIC",
               "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-09"},
               "evidence_level": "standard"
             }
@@ -914,7 +904,7 @@
           }
         }
       ],
-      "description": "提交历史因子或策略。默认省略 run.data_ref，每次开跑时核对当前行情。显式指定的版本须仍是当前版本。派生时沿用原信号引用和两个决策日期。调用方显式提交新策略的账户。Core 按本次末日解析缺省观察截止。"
+      "description": "提交历史因子或策略。执行器每次领取任务时选择当前已发布行情，核对所需日期和字段。派生时沿用原信号引用和两个决策日期。调用方显式提交新策略的账户。Core 按本次末日解析缺省观察截止。"
     },
     "get_experiment": {
       "inputSchema": {"type": "object", "$ref": "#/$defs/GetExperimentInput"},
@@ -1347,7 +1337,6 @@
           "arguments": {
             "batch_kind": "factor_evaluation",
             "scope": {
-              "data_ref": "D1",
               "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-09"},
               "universe_ref": "U30"
             },
@@ -1368,7 +1357,6 @@
             "batch_kind": "independent_strategies",
             "request_id": "batch-short",
             "scope": {
-              "data_ref": "D1",
               "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-02"},
               "universe_ref": "U30"
             },
@@ -1394,7 +1382,6 @@
           "arguments": {
             "batch_kind": "independent_strategies",
             "scope": {
-              "data_ref": "D1",
               "period": {
                 "decision_from": "2025-09-01",
                 "decision_to": "2025-09-01",
@@ -1424,7 +1411,6 @@
           "arguments": {
             "batch_kind": "independent_strategies",
             "scope": {
-              "data_ref": "D1",
               "period": {
                 "decision_from": "2025-09-01",
                 "decision_to": "2025-09-01",
@@ -5371,7 +5357,7 @@
     }
   },
   "x-acceptance": {
-    "description": "先在相同数据、规则、日历和身份下各从 MCP 和 REST 独立执行。另用跨传输重试检验同一意图只有一个效果。跨端重放以同一身份和 request_id 发起，两种传输各自独立跑全套时重置测试数据。POST 的 arguments 是业务 JSON，GET 的 path_args 把路径占位符映射到参数，其余进入查询串。期望是业务结果的投影；展示的行数和顺序须精确相等。轮询到终态再读结果。ID、账户和证据名是从所属收据、详情和清单绑定的样例别名；实际返回的不透明 ID 可以不同。不同新实验的实验和结果别名互异，同一冻结方案、信号及来源版本的引用须相同。evidence_aliases 按表名从相应清单取得证据引用。委托和决策 ID 绑定首次看到的实际非空值。bind/equals 比较真实返回值。expect_error 匹配两端 error 对象，按 rest_status 核对 HTTP，MCP 核对 isError=true。金额逐分核对，收益容许绝对误差 1e-12。 when 指出推进中的数据或发布顺序。expect_absent 指列出的字段必须省略。input_rejections 是无法组成合法正式请求的反例，两端在受理前拒绝，实验新增数为零。跟踪分页令牌来自前一页，跨协议沿用同一身份。 check_descriptors 按表名核对清单的 availability。每组场景使用独立的初始状态。 actor、when、created_forward_tests 等是验收夹具或副作用断言，不进入调用者请求。owner_rest_only 由 REST 直接调用，成功需研究者本人身份，委托身份按样例验证 403。其余步骤通过 MCP 与 REST 分别执行，使用等效的服务端 actor。 新因子报告的 tables 按名称核对。expect_table_names 为完整表名集合，顺序任意，不属于接口返回。日表省略 select 时使用该版本清单的 default_select。 排行续页中的游标从前一步 next_cursor 绑定。共同检验的金额、行、计数和错误码按对应公开接口核对。",
+    "description": "先在相同数据、规则、日历和身份下各从 MCP 和 REST 独立执行。另用跨传输重试检验同一意图只有一个效果。跨端重放以同一身份和 request_id 发起，两种传输各自独立跑全套时重置测试数据。POST 的 arguments 是业务 JSON，GET 的 path_args 把路径占位符映射到参数，其余进入查询串。期望是业务结果的投影；展示的行数和顺序须精确相等。轮询到终态再读结果。ID、账户和证据名是从所属收据、详情和清单绑定的样例别名；实际返回的不透明 ID 可以不同。不同新实验的实验和结果别名互异，同一冻结方案、信号及来源版本的引用须相同。evidence_aliases 按表名从相应清单取得证据引用。委托和决策 ID 绑定首次看到的实际非空值。bind/equals 比较真实返回值。expect_error 匹配两端 error 对象，按 rest_status 核对 HTTP，MCP 核对 isError=true。金额逐分核对，收益容许绝对误差 1e-12。 when 指出推进中的数据或发布顺序。expect_absent 指列出的字段必须省略。input_rejections 是无法组成合法正式请求的反例，两端在受理前拒绝，实验新增数为零。跟踪分页令牌来自前一页，跨协议沿用同一身份。 check_descriptors 按表名核对清单的 availability。每组场景使用独立的初始状态。 current_data_ref 指定该步骤开始前夹具要发布的行情。actor、when、created_forward_tests 等是验收夹具或副作用断言，不进入调用者请求。owner_rest_only 由 REST 直接调用，成功需研究者本人身份，委托身份按样例验证 403。其余步骤通过 MCP 与 REST 分别执行，使用等效的服务端 actor。 新因子报告的 tables 按名称核对。expect_table_names 为完整表名集合，顺序任意，不属于接口返回。日表省略 select 时使用该版本清单的 default_select。 排行续页中的游标从前一步 next_cursor 绑定。共同检验的金额、行、计数和错误码按对应公开接口核对。",
     "operations": {
       "validate": {
         "mcp": "validate_plan",
@@ -6026,12 +6012,12 @@
             "equals": {"compile_hash": "short_hash"}
           },
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "request_id": "short-default",
               "plan": {"plan_ref": "P2"},
               "run": {
-                "data_ref": "D1",
                 "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-02"},
                 "initial_state": {"kind": "cash", "currency": "CNY", "amount": "1000000.00"}
               },
@@ -6047,12 +6033,12 @@
             }
           },
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "request_id": "short-default",
               "plan": {"plan_ref": "P2"},
               "run": {
-                "data_ref": "D1",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-02",
@@ -6126,12 +6112,12 @@
             "expect": {"rows": [], "next_cursor": null}
           },
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "request_id": "short-tail",
               "plan": {"plan_ref": "P2"},
               "run": {
-                "data_ref": "D1",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-02",
@@ -6186,12 +6172,12 @@
             }
           },
           {
+            "current_data_ref": "D1",
             "operation": "batch",
             "arguments": {
               "batch_kind": "independent_strategies",
               "request_id": "batch-short",
               "scope": {
-                "data_ref": "D1",
                 "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-02"},
                 "universe_ref": "U30"
               },
@@ -6280,6 +6266,7 @@
             }
           },
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "plan": {
@@ -6300,7 +6287,6 @@
                 }
               },
               "run": {
-                "data_ref": "D1",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-09",
@@ -6315,12 +6301,12 @@
             "created_experiments": 0
           },
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "request_id": "short-default",
               "plan": {"plan_ref": "P2"},
               "run": {
-                "data_ref": "D1",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-02",
@@ -6354,12 +6340,12 @@
             "expect": {"valid": false, "issues": [{"path": "/context/run/period/observe_through"}]}
           },
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "request_id": "short-too-early",
               "plan": {"plan_ref": "P2"},
               "run": {
-                "data_ref": "D1",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-02",
@@ -6402,12 +6388,12 @@
             }
           },
           {
+            "current_data_ref": "D2",
             "operation": "submit",
             "arguments": {
               "request_id": "snapshot-D2",
               "plan": {"plan_ref": "P2"},
               "run": {
-                "data_ref": "D2",
                 "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-09"},
                 "initial_state": {"kind": "cash", "currency": "CNY", "amount": "1000000.00"}
               },
@@ -6541,12 +6527,12 @@
             }
           },
           {
+            "current_data_ref": "D2",
             "operation": "submit",
             "arguments": {
               "request_id": "snapshot-direct-D2",
               "plan": {"plan_ref": "P2"},
               "run": {
-                "data_ref": "D2",
                 "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-09"},
                 "initial_state": {"kind": "cash", "currency": "CNY", "amount": "1000000.00"}
               }
@@ -6624,8 +6610,8 @@
               },
               "derived_from": {"kind": "experiment", "experiment_id": "E1"}
             },
-            "expect_error": {"code": "DATA_REF_UNAVAILABLE"},
-            "rest_status": 409,
+            "expect_error": {"code": "INVALID_INPUT"},
+            "rest_status": 422,
             "created_experiments": 0
           },
           {
@@ -6650,12 +6636,12 @@
         "setup": "同一 PD 在 9 月 1 日收盘后形成一个千元买入意图。默认截止、次日开盘、次日收盘为三个独立运行。A01 在 T21 可买入，每手 100，新买股当日不可卖。对照读取已实际尝试的 R2/A12 的执行证据。",
         "steps": [
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "request_id": "pending-default",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "D1",
                 "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-01"},
                 "initial_state": {"kind": "cash", "currency": "CNY", "amount": "5000.00"}
               }
@@ -6759,12 +6745,12 @@
             }
           },
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "request_id": "pending-open",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "D1",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -6873,12 +6859,12 @@
             }
           },
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "request_id": "pending-close",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "D1",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -6970,6 +6956,7 @@
             }
           },
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "request_id": "pending-daily-tail",
@@ -6992,7 +6979,6 @@
                 }
               },
               "run": {
-                "data_ref": "D1",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -7089,12 +7075,12 @@
             "expect": {"valid": true}
           },
           {
+            "current_data_ref": "DH",
             "operation": "submit",
             "arguments": {
               "request_id": "handover-B",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "DH",
                 "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-05"},
                 "initial_state": {"kind": "snapshot", "account_ref": "AH"}
               }
@@ -7207,12 +7193,12 @@
             "expect": {"valid": false, "issues": [{"path": "/context/run/initial_state/account_ref"}]}
           },
           {
+            "current_data_ref": "DH",
             "operation": "submit",
             "arguments": {
               "request_id": "handover-late",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "DH",
                 "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-05"},
                 "initial_state": {"kind": "snapshot", "account_ref": "AHLate"}
               }
@@ -7237,12 +7223,12 @@
             "expect": {"valid": false, "issues": [{"path": "/context/run/initial_state/account_ref"}]}
           },
           {
+            "current_data_ref": "DHMissing",
             "operation": "submit",
             "arguments": {
               "request_id": "handover-price",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "DHMissing",
                 "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-05"},
                 "initial_state": {"kind": "snapshot", "account_ref": "AH"}
               }
@@ -7270,12 +7256,12 @@
             }
           },
           {
+            "current_data_ref": "DH",
             "operation": "submit",
             "arguments": {
               "request_id": "handover-early",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "DH",
                 "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-05"},
                 "initial_state": {"kind": "snapshot", "account_ref": "AHEarly"}
               }
@@ -7303,12 +7289,12 @@
             }
           },
           {
+            "current_data_ref": "DH",
             "operation": "submit",
             "arguments": {
               "request_id": "handover-previous-open",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "DH",
                 "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-05"},
                 "initial_state": {"kind": "snapshot", "account_ref": "AHBeforeClose"}
               }
@@ -7336,12 +7322,12 @@
             }
           },
           {
+            "current_data_ref": "DHMissingFriday",
             "operation": "submit",
             "arguments": {
               "request_id": "missing-previous-session",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "DHMissingFriday",
                 "period": {"decision_from": "2025-09-08", "decision_to": "2025-09-08"},
                 "initial_state": {"kind": "snapshot", "account_ref": "AH"}
               }
@@ -7366,12 +7352,12 @@
             "expect": {"valid": false, "issues": [{"code": "INVALID_PLAN", "path": "/context/run/period"}]}
           },
           {
+            "current_data_ref": "DHMissingMonday",
             "operation": "submit",
             "arguments": {
               "request_id": "incomplete-hold",
               "plan": {"plan_ref": "PHold"},
               "run": {
-                "data_ref": "DHMissingMonday",
                 "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-09"},
                 "initial_state": {"kind": "snapshot", "account_ref": "AH"}
               }
@@ -7381,12 +7367,12 @@
             "rest_status": 422
           },
           {
+            "current_data_ref": "DH",
             "operation": "submit",
             "arguments": {
               "request_id": "hold-until-monday",
               "plan": {"plan_ref": "PHold"},
               "run": {
-                "data_ref": "DH",
                 "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-08"},
                 "initial_state": {"kind": "snapshot", "account_ref": "AH"}
               }
@@ -7436,12 +7422,12 @@
             "expect": {"availability": "available", "rows": [], "next_cursor": null}
           },
           {
+            "current_data_ref": "DH",
             "operation": "submit",
             "arguments": {
               "request_id": "take-over-tuesday",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "DH",
                 "period": {"decision_from": "2025-09-09", "decision_to": "2025-09-09"},
                 "initial_state": {"kind": "snapshot", "account_ref": "AHHold"}
               }
@@ -7489,11 +7475,12 @@
             "expect": {"valid": false, "issues": [{"code": "INVALID_PLAN", "path": "/context/run/initial_state/account_ref"}]}
           },
           {
+            "current_data_ref": "DHSuspensionGap",
             "operation": "submit",
             "arguments": {
               "request_id": "missing-session-before-suspension", "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "DHSuspensionGap", "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-05"},
+                "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-05"},
                 "initial_state": {"kind": "snapshot", "account_ref": "AHSparse"}
               }
             },
@@ -7505,6 +7492,7 @@
         "setup": "DW 的 AW 持有 A01。9 月 1 日收盘选出 A02，占目标组合 100%。两次独立提交只改变执行阶段。预期以该阶段下单前的实际资产换算股数，收盘统计账户。 A01 周一的 20 日涨幅为 19%，A02 为 20%。周二即使 A01 反超，仍执行周一已定的 A02 权重。",
         "steps": [
           {
+            "current_data_ref": "DW",
             "operation": "submit",
             "arguments": {
               "request_id": "weights-WO",
@@ -7532,7 +7520,6 @@
                 }
               },
               "run": {
-                "data_ref": "DW",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -7577,6 +7564,7 @@
             }
           },
           {
+            "current_data_ref": "DW",
             "operation": "submit",
             "arguments": {
               "request_id": "weights-WC",
@@ -7604,7 +7592,6 @@
                 }
               },
               "run": {
-                "data_ref": "DW",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -7736,12 +7723,12 @@
             }
           },
           {
+            "current_data_ref": "DNoIndex",
             "operation": "submit",
             "arguments": {
               "request_id": "index-missing",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "DNoIndex",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -7801,12 +7788,12 @@
             }
           },
           {
+            "current_data_ref": "DH",
             "operation": "submit",
             "arguments": {
               "request_id": "index-receiver",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "DH",
                 "period": {"decision_from": "2025-09-05", "decision_to": "2025-09-05"},
                 "initial_state": {"kind": "snapshot", "account_ref": "AH"}
               }
@@ -7854,11 +7841,11 @@
             }
           },
           {
+            "current_data_ref": "DGapIndex",
             "operation": "submit",
             "arguments": {
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "DGapIndex",
                 "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-03"},
                 "initial_state": {"kind": "cash", "currency": "CNY", "amount": "5000.00"}
               },
@@ -8279,12 +8266,12 @@
             "expect_absent": ["compile_hash"]
           },
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "request_id": "missing-ref",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "D1",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -8314,6 +8301,7 @@
             }
           },
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "request_id": "derive-short",
@@ -8342,7 +8330,6 @@
                 }
               },
               "run": {
-                "data_ref": "D1",
                 "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-02"},
                 "initial_state": {"kind": "cash", "currency": "CNY", "amount": "1000000.00"}
               }
@@ -8391,6 +8378,7 @@
         ],
         "input_rejections": [
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "request_id": "missing-inline",
@@ -8413,7 +8401,6 @@
                 }
               },
               "run": {
-                "data_ref": "D1",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -8427,6 +8414,7 @@
             "expect_error": {"code": "INVALID_INPUT", "path": "/run/initial_state"}
           },
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "request_id": "copied-evidence",
@@ -8455,7 +8443,6 @@
                 }
               },
               "run": {
-                "data_ref": "D1",
                 "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-02"},
                 "initial_state": {"kind": "cash", "currency": "CNY", "amount": "1000000.00"},
                 "evidence_level": "detailed"
@@ -8966,12 +8953,12 @@
             }
           },
           {
+            "current_data_ref": "DH18",
             "operation": "submit",
             "arguments": {
               "request_id": "old-account-reuse",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "DH18",
                 "period": {"decision_from": "2025-09-17", "decision_to": "2025-09-17"},
                 "initial_state": {"kind": "snapshot", "account_ref": "HistA16"}
               },
@@ -9385,12 +9372,12 @@
         "setup": "A 持有可卖的 100 股，原始成本 10 元，B 首日前收盘 8 元。两次独立回测分别只启用止损或持有天数规则。全部成交事件中只有周二一笔，卖出方向由现金及清仓核对。",
         "steps": [
           {
+            "current_data_ref": "DRisk",
             "operation": "submit",
             "arguments": {
               "request_id": "handover-Risk",
               "plan": {"plan_ref": "PRisk"},
               "run": {
-                "data_ref": "DRisk",
                 "period": {
                   "decision_from": "2025-09-05",
                   "decision_to": "2025-09-08",
@@ -9450,12 +9437,12 @@
             "expect": {"rows": [], "next_cursor": null}
           },
           {
+            "current_data_ref": "DAge",
             "operation": "submit",
             "arguments": {
               "request_id": "handover-Age",
               "plan": {"plan_ref": "PAge"},
               "run": {
-                "data_ref": "DAge",
                 "period": {
                   "decision_from": "2025-09-05",
                   "decision_to": "2025-09-08",
@@ -9520,12 +9507,12 @@
         "setup": "本组显式请求单只证券在盘中瞬间的账户。DDelayed 特为此观察提供 10:30 首笔记录。DOpenUnknown 只含日线。完整日频换仓见 stage_sell_before_buy。",
         "steps": [
           {
+            "current_data_ref": "DDelayed",
             "operation": "submit",
             "arguments": {
               "request_id": "delay-Wait",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "DDelayed",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -9601,12 +9588,12 @@
             "expect": {"availability": "available", "rows": [], "next_cursor": null}
           },
           {
+            "current_data_ref": "DDelayed",
             "operation": "submit",
             "arguments": {
               "request_id": "delay-Fill",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "DDelayed",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -9693,12 +9680,12 @@
             "created_experiments": 0
           },
           {
+            "current_data_ref": "DOpenUnknown",
             "operation": "submit",
             "arguments": {
               "request_id": "delay-unknown",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "DOpenUnknown",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -9721,12 +9708,12 @@
             "created_experiments": 0
           },
           {
+            "current_data_ref": "DOpenUnknown",
             "operation": "submit",
             "arguments": {
               "request_id": "whole-day",
               "plan": {"plan_ref": "PD"},
               "run": {
-                "data_ref": "DOpenUnknown",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -9748,12 +9735,12 @@
             "expect": {"rows": [{"values": {"asset": "A01", "shares": 100}}], "next_cursor": null}
           },
           {
+            "current_data_ref": "DSelect",
             "operation": "submit",
             "arguments": {
               "request_id": "dynamic-open-time",
               "plan": {"plan_ref": "PDynamicTiming"},
               "run": {
-                "data_ref": "DSelect",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -9788,6 +9775,7 @@
         "setup": "与流程 A 使用相同信号和两个指标。30 个配对的五日实际收益全为零，分数按秩均分，只有第一个打分日已成熟。",
         "steps": [
           {
+            "current_data_ref": "DFlat",
             "operation": "submit",
             "arguments": {
               "request_id": "flat-metrics",
@@ -9810,7 +9798,6 @@
                 }
               },
               "run": {
-                "data_ref": "DFlat",
                 "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-09"},
                 "evidence_level": "standard"
               }
@@ -10071,6 +10058,7 @@
         "setup": "使用相同快照、区间、起始现金与 M1/K1。UMoving 的证券仅在第二天退出股票池。月初规则只在首日决策，逐日规则两个交易日都可能发出买入目标。",
         "steps": [
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "request_id": "direct-01",
@@ -10093,7 +10081,6 @@
                 }
               },
               "run": {
-                "data_ref": "D1",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -10110,11 +10097,11 @@
             "expect": {"state": "succeeded", "result_ref": "RD"}
           },
           {
+            "current_data_ref": "D1",
             "operation": "batch",
             "arguments": {
               "batch_kind": "independent_strategies",
               "scope": {
-                "data_ref": "D1",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -10216,11 +10203,11 @@
             }
           },
           {
+            "current_data_ref": "D1",
             "operation": "batch",
             "arguments": {
               "batch_kind": "independent_strategies",
               "scope": {
-                "data_ref": "D1",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -10275,11 +10262,11 @@
             "created_batches": 0
           },
           {
+            "current_data_ref": "DMember",
             "operation": "batch",
             "arguments": {
               "batch_kind": "independent_strategies",
               "scope": {
-                "data_ref": "DMember",
                 "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-02"},
                 "universe_ref": "UMoving"
               },
@@ -10305,11 +10292,11 @@
             "expect": {"rows": [{"values": {"asset": "A01", "shares": 100}}], "next_cursor": null}
           },
           {
+            "current_data_ref": "DMember",
             "operation": "batch",
             "arguments": {
               "batch_kind": "independent_strategies",
               "scope": {
-                "data_ref": "DMember",
                 "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-02"},
                 "universe_ref": "UMoving"
               },
@@ -10355,11 +10342,11 @@
             "created_batches": 0
           },
           {
+            "current_data_ref": "DMemberGap",
             "operation": "batch",
             "arguments": {
               "batch_kind": "independent_strategies",
               "scope": {
-                "data_ref": "DMemberGap",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -10933,6 +10920,7 @@
             "when": "收回 tracking:read，同一身份续页。失败读取不延长事件证据寿命。"
           },
           {
+            "current_data_ref": "DRecall",
             "operation": "submit",
             "arguments": {
               "request_id": "reuse-from-track",
@@ -10955,7 +10943,6 @@
                 }
               },
               "run": {
-                "data_ref": "DRecall",
                 "period": {"decision_from": "2025-09-17", "decision_to": "2025-09-17"},
                 "initial_state": {"kind": "snapshot", "account_ref": "FAccount16"}
               }
@@ -10967,6 +10954,7 @@
             "when": "9 月 18 日收盘后，用 DRecall 回测 17 日。FAccount16 结算于 16 日收盘。内联策略在缺少来源读取权时被拒，另一具备该权限的身份可提交。"
           },
           {
+            "current_data_ref": "DRecall",
             "operation": "submit",
             "arguments": {
               "request_id": "reuse-from-track",
@@ -10989,7 +10977,6 @@
                 }
               },
               "run": {
-                "data_ref": "DRecall",
                 "period": {"decision_from": "2025-09-17", "decision_to": "2025-09-17"},
                 "initial_state": {"kind": "snapshot", "account_ref": "FAccount16"}
               }
@@ -11057,6 +11044,7 @@
         "setup": "现金为零，收盘目标从 A02 改成按证券代码在它之前的 A01。相同的日线数据分别按次日开盘和收盘执行。禁卖对照仅改变 A02 的阶段交易状态。检验卖出净额先入账、现金及整手决定买入量，日终按收盘结算。",
         "steps": [
           {
+            "current_data_ref": "DStage",
             "operation": "submit",
             "arguments": {
               "request_id": "stage-sell-buy-open",
@@ -11084,7 +11072,6 @@
                 }
               },
               "run": {
-                "data_ref": "DStage",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -11136,6 +11123,7 @@
             }
           },
           {
+            "current_data_ref": "DStage",
             "operation": "submit",
             "arguments": {
               "request_id": "stage-sell-buy-close",
@@ -11163,7 +11151,6 @@
                 }
               },
               "run": {
-                "data_ref": "DStage",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -11215,6 +11202,7 @@
             }
           },
           {
+            "current_data_ref": "DStageSellBlocked",
             "operation": "submit",
             "arguments": {
               "request_id": "stage-sell-buy-blocked",
@@ -11242,7 +11230,6 @@
                 }
               },
               "run": {
-                "data_ref": "DStageSellBlocked",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -11299,6 +11286,7 @@
         "setup": "独立研究者原有两次已发布实验 EHalf、EYear，使用 S1 和同一 P1。两次新评估继续使用 S1 和五日周期。该账户现有四次评估。全库按五日 Rank IC 降序排序，省略实验 ID 和日期筛选。",
         "steps": [
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "request_id": "select-quintile_returns",
@@ -11320,7 +11308,6 @@
                 }
               },
               "run": {
-                "data_ref": "D1",
                 "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-09"},
                 "evidence_level": "standard"
               }
@@ -11446,6 +11433,7 @@
             }
           },
           {
+            "current_data_ref": "DSmallIC",
             "operation": "submit",
             "arguments": {
               "request_id": "select-mean_daily_rank_ic",
@@ -11467,7 +11455,6 @@
                 }
               },
               "run": {
-                "data_ref": "DSmallIC",
                 "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-09"},
                 "evidence_level": "standard"
               }
@@ -11899,12 +11886,12 @@
         "setup": "以 1,000 元现金和价值 1,000 元的 A03 开始，A03 当日禁卖。收盘选前二，两个目标各 1,000 元，每手 100 股，每股 10 元，K0 零费用。调换原始行情行序，分别验分数不同、同分及两种成交阶段。",
         "steps": [
           {
+            "current_data_ref": "DBuyPriority",
             "operation": "submit",
             "arguments": {
               "request_id": "priority-open",
               "plan": {"plan_ref": "PBuyOpen"},
               "run": {
-                "data_ref": "DBuyPriority",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -11957,12 +11944,12 @@
             }
           },
           {
+            "current_data_ref": "DBuyReversed",
             "operation": "submit",
             "arguments": {
               "request_id": "priority-openreverse",
               "plan": {"plan_ref": "PBuyOpen"},
               "run": {
-                "data_ref": "DBuyReversed",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -12015,12 +12002,12 @@
             }
           },
           {
+            "current_data_ref": "DBuyReversed",
             "operation": "submit",
             "arguments": {
               "request_id": "priority-close",
               "plan": {"plan_ref": "PBuyClose"},
               "run": {
-                "data_ref": "DBuyReversed",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -12073,12 +12060,12 @@
             }
           },
           {
+            "current_data_ref": "DBuyTie",
             "operation": "submit",
             "arguments": {
               "request_id": "priority-tie",
               "plan": {"plan_ref": "PBuyOpen"},
               "run": {
-                "data_ref": "DBuyTie",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -12131,12 +12118,12 @@
             }
           },
           {
+            "current_data_ref": "DBuyTieReversed",
             "operation": "submit",
             "arguments": {
               "request_id": "priority-tiereverse",
               "plan": {"plan_ref": "PBuyOpen"},
               "run": {
-                "data_ref": "DBuyTieReversed",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -12189,12 +12176,12 @@
             }
           },
           {
+            "current_data_ref": "DBuyTieReversed",
             "operation": "submit",
             "arguments": {
               "request_id": "priority-tieclose",
               "plan": {"plan_ref": "PBuyClose"},
               "run": {
-                "data_ref": "DBuyTieReversed",
                 "period": {
                   "decision_from": "2025-09-01",
                   "decision_to": "2025-09-01",
@@ -12257,11 +12244,12 @@
             "expect": {"items": [{"folder_id": "DefaultCancel", "name": "默认", "kind": "default"}], "next_cursor": null}
           },
           {
+            "current_data_ref": "D1",
             "operation": "submit",
             "arguments": {
               "request_id": "single-cancel",
               "plan": {"plan_ref": "P1"},
-              "run": {"data_ref": "D1", "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-09"}}
+              "run": {"period": {"decision_from": "2025-09-01", "decision_to": "2025-09-09"}}
             },
             "expect": {"experiment_id": "ESingleCancel", "state": "queued"}
           },
@@ -12299,11 +12287,11 @@
             "when": "从另一传输入口以同一研究者重发首次取消的 request_id。"
           },
           {
+            "current_data_ref": "D1",
             "operation": "batch",
             "arguments": {
               "batch_kind": "factor_evaluation",
               "scope": {
-                "data_ref": "D1",
                 "period": {"decision_from": "2025-09-01", "decision_to": "2025-09-09"},
                 "universe_ref": "U30"
               },
@@ -13077,10 +13065,22 @@
         }
       ]
     },
+    "ExecutionRun": {
+      "type": "object",
+      "properties": {
+        "period": {"$ref": "#/$defs/Period"},
+        "evidence_level": {"$ref": "#/$defs/EvidenceLevel"},
+        "initial_state": {"$ref": "#/$defs/InitialState"}
+      },
+      "additionalProperties": false,
+      "required": ["period"],
+      "dependentSchemas": {"initial_state": {"not": {"required": ["evidence_level"]}}},
+      "description": "每次领取或重试时由执行器选择当前已发布行情。"
+    },
     "RunSpec": {
       "type": "object",
       "properties": {
-        "data_ref": {"$ref": "#/$defs/Id", "description": "省略时，每次执行或重试都使用开跑时的当前行情，并核对研究所需的日期和字段。显式指定的版本须仍是当前版本。"},
+        "data_ref": {"$ref": "#/$defs/Id", "description": "执行详情记录本次实际领取的行情版本。独立预检可指定当前版本。"},
         "period": {"$ref": "#/$defs/Period"},
         "evidence_level": {"$ref": "#/$defs/EvidenceLevel", "description": "仅因子输入。省略为 standard。新因子报告使用固定表，detailed 不再采集逐股样本。"},
         "initial_state": {"$ref": "#/$defs/InitialState"}
@@ -13688,7 +13688,7 @@
       "type": "object",
       "properties": {
         "plan": {"$ref": "#/$defs/PlanInput"},
-        "run": {"$ref": "#/$defs/RunSpec"},
+        "run": {"$ref": "#/$defs/ExecutionRun"},
         "request_id": {"$ref": "#/$defs/Id"},
         "expected_compile_hash": {"$ref": "#/$defs/Sha256"},
         "derived_from": {"$ref": "#/$defs/Origin"},
@@ -13817,7 +13817,7 @@
         },
         "derived_from": {"anyOf": [{"$ref": "#/$defs/Origin"}, {"type": "null"}]},
         "signals": {"$ref": "#/$defs/Signals"},
-        "run": {"$ref": "#/$defs/RunSpec", "required":["data_ref"], "properties": {"period": {"$ref": "#/$defs/ResolvedPeriod"}}},
+        "run": {"$ref": "#/$defs/RunSpec", "properties": {"period": {"$ref": "#/$defs/ResolvedPeriod"}}},
         "progress": {"$ref": "#/$defs/Progress"},
         "evidence_policy": {"$ref": "#/$defs/EvidencePolicy"},
         "error": {"anyOf": [{"$ref": "#/$defs/BusinessError"}, {"type": "null"}]},
@@ -13853,6 +13853,10 @@
         "error"
       ],
       "allOf": [
+        {
+          "if": {"properties": {"state": {"enum": ["running", "succeeded"]}}, "required": ["state"]},
+          "then": {"properties": {"run": {"required": ["data_ref"]}}}
+        },
         {
           "if": {"properties": {"state": {"const": "succeeded"}}, "required": ["state"]},
           "then": {"properties": {"result_ref": {"$ref": "#/$defs/Id"}}, "required": ["result_ref"]},
@@ -14021,6 +14025,12 @@
       "additionalProperties": false,
       "required": ["request_id", "replayed", "experiment_id", "state"]
     },
+    "BatchInputScope": {
+      "type": "object",
+      "properties": {"period": {"$ref": "#/$defs/Period"}, "universe_ref": {"$ref": "#/$defs/Id"}},
+      "additionalProperties": false,
+      "required": ["period", "universe_ref"]
+    },
     "BatchScope": {
       "type": "object",
       "properties": {
@@ -14030,7 +14040,7 @@
       },
       "additionalProperties": false,
       "required": ["data_ref", "period", "universe_ref"],
-      "description": "共同数据、决策期间和股票池。固定证券的 buy_notional 在每个会发出买入目标的调度日检查该证券的当日成员身份。成员不可核验或在池外时整批不受理。受理后执行与单跑相同。"
+      "description": "data_ref 记录批次受理时核对的行情。各子项领取时选择当前行情。批次共用决策期间和股票池。固定证券的 buy_notional 在每个会发出买入目标的调度日检查该证券的当日成员身份。成员不可核验或在池外时整批不受理。受理后执行与单跑相同。"
     },
     "BatchItem": {
       "type": "object",
@@ -14077,7 +14087,7 @@
       "type": "object",
       "properties": {
         "batch_kind": {"$ref": "#/$defs/BatchKind"},
-        "scope": {"$ref": "#/$defs/BatchScope"},
+        "scope": {"$ref": "#/$defs/BatchInputScope"},
         "items": {"type": "array", "items": {"$ref": "#/$defs/BatchItem"}, "minItems": 1, "maxItems": 20},
         "request_id": {"$ref": "#/$defs/Id"}
       },

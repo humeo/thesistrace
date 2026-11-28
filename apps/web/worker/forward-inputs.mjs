@@ -103,5 +103,5 @@ export async function currentInterval(env,track,frozen,now,requested=null) {
     const gap=await trackingBasisGap(env,track,manifest);
     if(gap)return {...result,target:null,reason:gap};
   }
-  return result;
+  return {...result,generation_sha256:manifest.generation_sha256};
 }

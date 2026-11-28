@@ -134,9 +134,7 @@ test("a chosen factor report prepares a Pi conversation and recomputes portfolio
   const short=structuredClone(args);short.run.period.decision_to=market.manifest.research_sessions[21];
   const clipped=await completed(await api("/api/experiments",{...short,request_id:"shorter"}));
   assert.equal(await nav(clipped),"999732.70");
-  const automatic=structuredClone(run);
-  delete automatic.data_ref;
-  const queued=await tool("run_experiment",{...args,request_id:"reprice-at-execution",run:automatic});
+  const queued=await tool("run_experiment",{...args,request_id:"reprice-at-execution"});
   if(process.env.THESISTRACE_TEST_DESKTOP==="1"){
     const {checkQueuedExperimentData}=await import("./workspace-desktop.mjs");
     await checkQueuedExperimentData(t,rest,queued.experiment_id);
@@ -145,7 +143,7 @@ test("a chosen factor report prepares a Pi conversation and recomputes portfolio
   const current=await completed(queued);
   assert.equal(current.run.data_ref,market.revised);
   assert.equal(await nav(current),"998742.70");
-  const repriced=await completed(await tool("run_experiment",{...args,request_id:"repriced",run:{...run,data_ref:market.revised}}));
+  const repriced=await completed(await tool("run_experiment",{...args,request_id:"repriced",run}));
   assert.equal(await nav(repriced),"998742.70");
   assert.equal(repriced.signals.selection,prep.signal_ref);
   assert.deepEqual(await summary(),originalReport);

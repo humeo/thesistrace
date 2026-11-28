@@ -77,7 +77,7 @@ const changes={run_experiment:"提交历史实验",submit_research_batch:"提交
 
 export async function reviewOperation(name,args,api,ctx){
   const decision=await requestAnswer(api,ctx,async()=>{
-    const target=args.id ?? args.forward_test_id ?? args.name ?? args.plan?.plan_ref ?? args.data_source_ref ?? args.scope?.data_ref;
+    const target=args.id ?? args.forward_test_id ?? args.name ?? args.plan?.plan_ref ?? args.data_source_ref ?? args.scope?.universe_ref;
     const period=args.run?.period ?? args.scope?.period;
     const affected=[target,period && (period.decision_from+" 至 "+period.decision_to),
       args.items && args.items.length+" 项实验",args.selected_ids?.join("、")].filter(Boolean).join(" · ");

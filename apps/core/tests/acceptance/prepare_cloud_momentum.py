@@ -42,14 +42,10 @@ if __name__ == "__main__":
         source_lineage={"scenario": "20-day momentum"},
     )
 
-    benchmark = None
-    if "benchmark" in sys.argv[3:]:
-        sessions = store.open_admission(generation.manifest_sha256).research_calendar
-        levels = [BenchmarkLevel(BENCHMARK_START_SESSION, "100", "100")]
-        levels.extend(BenchmarkLevel(day, "99", str(80 + i)) for i, day in enumerate(sessions))
-        benchmark = encode_benchmark_snapshot(
-            levels, published_at=datetime(2025, 10, 1, tzinfo=UTC)
-        )
+    sessions = store.open_admission(generation.manifest_sha256).research_calendar
+    levels = [BenchmarkLevel(BENCHMARK_START_SESSION, "100", "100")]
+    levels.extend(BenchmarkLevel(day, "99", str(80 + i)) for i, day in enumerate(sessions))
+    benchmark = encode_benchmark_snapshot(levels, published_at=datetime(2025, 10, 1, tzinfo=UTC))
     receipt = mounted_metadata(store, generation.manifest_sha256, benchmark)
     (output / "release-receipt.json").write_text(json.dumps(receipt))
     if "missing-close" in sys.argv[3:]:
@@ -98,12 +94,12 @@ if __name__ == "__main__":
     admission = json.loads(
         (output / "upload" / "data" / "versions" / f"{version}.json").read_bytes()
     )
-    request = momentum(admission["catalog_ref"], version, admission["research_sessions"])
+    request = momentum(admission["catalog_ref"], admission["research_sessions"])
     request["plan"]["task"]["metrics"] = ["mean_daily_rank_ic"]
     command = {
         "request_id": "real-momentum",
         "plan": request["plan"],
-        "run": {**request["context"]["run"], "evidence_level": "standard"},
+        "run": {"period": request["context"]["run"]["period"], "evidence_level": "standard"},
     }
     (output / "request.json").write_text(json.dumps(command))
     sources = (

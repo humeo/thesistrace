@@ -265,14 +265,14 @@ export async function checkFactorBacktestDesktop(t,session,reference,other,deriv
   await expect(page).toHaveURL(origin+"/research?"+new URLSearchParams({report:reference}));
 }
 
-export async function watchCompletionDesktop(t,session,project,chat,experiment,input) {
+export async function watchCompletionDesktop(t,session,project,chat,experiment,input,dataRef) {
   const {origin,device}=await desktop(t);
   const page=await device(session);
   await page.goto(origin+"/workspace?"+new URLSearchParams({project,chat}));
   const cards=page.getByRole("link",{name:new RegExp(experiment)});
   await expect(cards).toHaveCount(1);
   await expect(page.getByText(input.plan.task.signal.universe_ref,{exact:true})).toBeVisible();
-  await expect(page.getByText(input.run.data_ref,{exact:true})).toBeVisible();
+  await expect(page.getByText(dataRef,{exact:true})).toBeVisible();
   await expect(page.getByText(input.run.period.decision_from+" – "+input.run.period.decision_to,{exact:true})).toBeVisible();
   await expect(page.getByText(new RegExp(input.plan.task.metrics[0]))).toBeVisible();
   return async ref=>{
@@ -281,8 +281,8 @@ export async function watchCompletionDesktop(t,session,project,chat,experiment,i
     const original=rows.first().getByRole("link",{name:/Open report|打开报告/});
     await expect(original).toHaveAttribute("href","/research?report="+ref);
     await expect(original).toBeVisible();
-    await expect(rows.first().getByText(input.run.data_ref,{exact:true})).toHaveCount(0);
-    await expect(rows.last().getByText(input.run.data_ref,{exact:true})).toBeVisible();
+    await expect(rows.first().getByText(dataRef,{exact:true})).toHaveCount(0);
+    await expect(rows.last().getByText(dataRef,{exact:true})).toBeVisible();
     await page.reload();
     await expect(cards).toHaveCount(2);
     await expect(original).toBeVisible();

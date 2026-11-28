@@ -48,7 +48,7 @@ def published_market(tmp_path):
 async def _batch(rest, settings, days, tmp_path):
     cat = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
     cash = monthly_cash(cat, days)
-    base = {"data_ref": cat["data_ref"], "universe_ref": "top300", "period": cash["run"]["period"]}
+    base = {"universe_ref": "top300", "period": cash["run"]["period"]}
     item = {"item_key": "one", "plan": cash["plan"], "initial_state": cash["run"]["initial_state"]}
     batch = {
         "batch_kind": "independent_strategies",
@@ -131,7 +131,7 @@ async def _batch(rest, settings, days, tmp_path):
         assert [r["values"] for r in holdings["rows"]] == [{"asset": "000001.SZ", "shares": 100}]
         projection = await call("list_research_batches", {})
         assert projection["items"][0]["counts"] == detail["counts"]
-        factor = momentum(cat["catalog_ref"], cat["data_ref"], days)
+        factor = momentum(cat["catalog_ref"], days)
         scope = {**base, "period": factor["context"]["run"]["period"]}
         factors = {
             "request_id": "factor-group",
@@ -260,7 +260,7 @@ def test_independent_batch_preserves_success_when_other_strategy_fails(published
 async def _partial_failure(rest, settings, days, tmp_path):
     cat = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
     cash = monthly_cash(cat, days)
-    base = {"data_ref": cat["data_ref"], "universe_ref": "top300", "period": cash["run"]["period"]}
+    base = {"universe_ref": "top300", "period": cash["run"]["period"]}
     item = {
         "item_key": "fixed",
         "plan": cash["plan"],
@@ -326,7 +326,7 @@ def test_same_cutoff_can_end_two_member_accounts_on_different_sessions(
         "observe_through": days[21] + "T10:00:00+08:00",
     }
     if kind == "strategy_sweep":
-        factor = momentum(cat["catalog_ref"], cat["data_ref"], days)
+        factor = momentum(cat["catalog_ref"], days)
         command["plan"]["task"]["strategy"]["policy"] = {
             "kind": "top_k_equal_weight",
             "score": factor["plan"]["task"]["signal"],
@@ -364,7 +364,7 @@ def test_same_cutoff_can_end_two_member_accounts_on_different_sessions(
         "request_id": "mixed-phases",
         "batch_kind": kind,
         "items": members,
-        "scope": {"data_ref": cat["data_ref"], "period": period, "universe_ref": "top300"},
+        "scope": {"period": period, "universe_ref": "top300"},
     }
     response = rest.post("/api/research-batches", json=payload)
     assert response.status_code == 202, response.text

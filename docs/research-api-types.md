@@ -30,7 +30,7 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 |---|---|---|
 | `lookup_catalog` | `q?:string, ids?:Symbol[], kinds?:CatalogKind[], market?:Symbol, frequency?:"1d", catalog_ref?:Id, data_ref?:Id, Page` | `CatalogPage`。`view, language_version, market, frequency, timezone, catalog_ref, data_ref, data_source_ref, items[], next_cursor`。空参数返回起始页，搜索返回 `summary`，按 ID 读取返回 `detail`。指标详情的 `detail.metric_key` 给出排序所需的指标身份和版本。`q` 与 `ids` 互斥，最多 50 个 ID |
 | `validate_plan` | `plan:PlanInput 或 DraftPlan, context:CompileContext` | `PlanValidation`。有问题时返回 `{valid:false, issues[]}`。草稿局部校验通过为 `{valid:true, scope:"draft", issues:[]}`。完整预检通过再给 `compile_hash, dependencies[], warmup_sessions, last_label_matures_at, estimate` |
-| `run_experiment` | `plan:PlanInput, run:RunSpec, request_id:Id, expected_compile_hash?:Sha256, derived_from?:Origin, folder_id?:Id, name?:Name, hypothesis?:Hypothesis` | `ExperimentReceipt`。`Receipt, experiment_id, state:"queued", plan_ref, signals, poll_after_ms, evidence_policy`。文件夹省略时使用研究者默认文件夹 |
+| `run_experiment` | `plan:PlanInput, run:ExecutionRun, request_id:Id, expected_compile_hash?:Sha256, derived_from?:Origin, folder_id?:Id, name?:Name, hypothesis?:Hypothesis` | `ExperimentReceipt`。`Receipt, experiment_id, state:"queued", plan_ref, signals, poll_after_ms, evidence_policy`。文件夹省略时使用研究者默认文件夹 |
 | `get_experiment` | `id:Id, include_plan?:boolean=false` | `ExperimentDetail`。身份、名称、备注、归属、`kind, state, created_at, plan_ref, signals, run, derived_from, progress, evidence_policy, metrics[], result_ref, error`。详情的快照和规范化区间只从 `run.data_ref`、`run.period` 读取。`include_plan=true` 时同时给 `plan` 与 `resolved_signals`。成功后有 `result_ref`，失败时有 `error` |
 | `list_experiments` | `filters?:ExperimentFilters, metric?:MetricQuery, select?:ExperimentColumn[], order_by?:OrderBy, Page` | `ExperimentPage`。`items[], next_cursor`。每次实验单独占一行，必含 `experiment_id, state`，其余列按投影返回。游标固定首次查询匹配的成员和当时的结果版本 |
 | `cancel_experiment` | `id:Id, request_id:Id` | `CancelExperimentReceipt`。`Receipt, experiment_id, state`。发布已先完成时可返回成功终态。后续进度走 `get_experiment` |
@@ -59,7 +59,7 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 | `list_research_batches` | `filters?:{kinds?:BatchKind[], states?:BatchState[], data_ref?:Id}, Page` | `BatchPage`。`items:[{batch_id,batch_kind,state,created_at,counts}], next_cursor` |
 | `cancel_research_batch` | `id:Id, request_id:Id` | `CancelBatchReceipt`。`Receipt, batch_id, state`。已发布的子结果可继续按其版本读取 |
 
-`BatchScope={data_ref,period,universe_ref}`。`BatchItem={item_key,plan,evidence_level?,initial_state?,derived_from?,name?,hypothesis?}`。一批 1–20 项，`item_key` 在批内唯一。`factor_evaluation` 含因子任务，`strategy_sweep` 含共用同一信号定义的策略，`independent_strategies` 含独立策略。Core 解析内联定义或引用后核对任务类型、共同股票池和账户参数。`buy_notional` 单跑只给 `asset`。批次在每个可能发出该买入目标的调度日，用共同快照查该证券是否属于 `scope.universe_ref`。池外或无法核验成员时整批返回 `INVALID_PLAN`。例如内联子项给 `issues[].item_key="outside"` 和 `path="/items/1/plan/task/strategy/policy/asset"`。引用方案定位到该项请求中的 `plan/plan_ref`。合法成员执行与单跑相同。每个子项可记录自己的来源。策略子项须给账户，因子子项可选择逐股样本。共享区间按单次运行规则规范化。任一项不合法，返回带 `item_key` 和字段路径的问题，产生零个子实验。受理后可部分成功。`counts` 为各实验状态到成员数的映射，包含值为零的状态，各数之和等于批次大小。若整批取消确实取消了未完成成员，则收尾为 `cancelled`，先前已发布的成员照常计入 `succeeded`、保留结果引用。
+提交的 `BatchInputScope={period,universe_ref}`。详情中的 `BatchScope` 还返回受理时预检的 `data_ref`。`BatchItem={item_key,plan,evidence_level?,initial_state?,derived_from?,name?,hypothesis?}`。一批 1–20 项，`item_key` 在批内唯一。`factor_evaluation` 含因子任务，`strategy_sweep` 含共用同一信号定义的策略，`independent_strategies` 含独立策略。Core 解析内联定义或引用后核对任务类型、共同股票池和账户参数。`buy_notional` 单跑只给 `asset`。批次在每个可能发出该买入目标的调度日，用共同快照查该证券是否属于 `scope.universe_ref`。池外或无法核验成员时整批返回 `INVALID_PLAN`。例如内联子项给 `issues[].item_key="outside"` 和 `path="/items/1/plan/task/strategy/policy/asset"`。引用方案定位到该项请求中的 `plan/plan_ref`。合法成员执行与单跑相同。每个子项可记录自己的来源。策略子项须给账户，因子子项可选择逐股样本。共享区间按单次运行规则规范化。任一项不合法，返回带 `item_key` 和字段路径的问题，产生零个子实验。受理后可部分成功。`counts` 为各实验状态到成员数的映射，包含值为零的状态，各数之和等于批次大小。若整批取消确实取消了未完成成员，则收尾为 `cancelled`，先前已发布的成员照常计入 `succeeded`、保留结果引用。
 
 ### 成果与证据
 
@@ -302,7 +302,7 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 
 | 类型与字段 | JSON 类型或允许值 | 必填条件与含义 |
 |---|---|---|
-| `RunSpec.data_ref?` | `Id` | 显式指定的快照须仍是当前版本，已替换时返回 `DATA_REF_UNAVAILABLE`。省略时，排队中的详情省略此字段。每次领取任务时核对当前快照是否覆盖方案和日期，执行中及成功后的详情返回该次使用的版本。同键重发返回原实验收据，重新领取则从头计算 |
+| `RunSpec.data_ref?` | `Id` | 该字段用于独立预检和执行详情。提交实验时由执行器选版，首次排队的详情省略此字段。每次领取任务时核对当前快照是否覆盖方案和日期，执行中及成功后的详情返回该次使用的版本。同键重发返回原实验收据，重新领取则从头计算 |
 | `RunSpec.period` | `Period` | 必填。给出打分或决策的首末交易日，以及适用于该任务的行情截止 |
 | `RunSpec.evidence_level?` | `EvidenceLevel`，`"standard"` 或 `"detailed"` | 仅因子评估可传，省略时生效值为 `standard`。`detailed` 额外采集逐证券最终分数与对应标签，成功发布后固定保留 7×24 小时。策略的历史、批次、前瞻预检及登记均使用固定报告，策略输入拒绝此字段 |
 | `RunSpec.initial_state?` | `InitialState` | 策略必填，因子省略。历史和批次子项按解析后的任务类型判定。新策略跟踪只接受现金分支 `CashInitialState` |
@@ -313,9 +313,9 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 | `Origin` 的历史来源 | `kind:"experiment", experiment_id:Id, result_ref?:Id` | 前两项必填。从因子报告发起时同时给出所选报告版本，受理前核对该版本属于当前研究者和来源实验 |
 | `Origin` 的前瞻来源 | `kind:"forward_result", result_ref:Id` | 两项必填，记录前瞻已经发布的确定版本 |
 
-`RunExperimentInput` 在历史提交时接受 `plan:PlanInput, run:RunSpec, request_id:Id`。可选 `expected_compile_hash:Sha256` 锁定预检内容，`derived_from:Origin` 记录来路，`folder_id:Id` 和 `name:Name` 用于整理记录。`hypothesis?:Hypothesis` 为最多 1,024 字的研究备注。省略或传 `null` 均表示无备注。它参与本次请求的内容核对，方案和信号哈希只取研究规则。省略文件夹时使用研究者默认文件夹。要复用信号，在策略的 `score` 或具名输入里给 `signal_ref`。要承接账户，在 `initial_state` 里给 `account_ref`。从因子转入策略时，预填来源的 `run.data_ref`、`run.period.decision_from`、`run.period.decision_to`，三个值都可修改。`signals.subject` 作为可复用的评分定义。来源因子的 `evidence_level`、标签周期和规范化后的 `observe_through` 均留在原实验。新策略默认按自己选定的末日计算截止，也可显式设置其观察尾段。再显式给出策略的初始账户与成交、调仓规则。沿用原打分公式时传来源 `signal_ref`，编辑公式时提交新的信号定义。两端均提交确认后的完整 `run`，`derived_from` 只记录来路。
+`RunExperimentInput` 在历史提交时接受 `plan:PlanInput, run:ExecutionRun, request_id:Id`。可选 `expected_compile_hash:Sha256` 锁定预检内容，`derived_from:Origin` 记录来路，`folder_id:Id` 和 `name:Name` 用于整理记录。`hypothesis?:Hypothesis` 为最多 1,024 字的研究备注。省略或传 `null` 均表示无备注。它参与本次请求的内容核对，方案和信号哈希只取研究规则。省略文件夹时使用研究者默认文件夹。要复用信号，在策略的 `score` 或具名输入里给 `signal_ref`。要承接账户，在 `initial_state` 里给 `account_ref`。从因子转入策略时，预填来源的 `run.data_ref`、`run.period.decision_from`、`run.period.decision_to`，三个值都可修改。`signals.subject` 作为可复用的评分定义。来源因子的 `evidence_level`、标签周期和规范化后的 `observe_through` 均留在原实验。新策略默认按自己选定的末日计算截止，也可显式设置其观察尾段。再显式给出策略的初始账户与成交、调仓规则。沿用原打分公式时传来源 `signal_ref`，编辑公式时提交新的信号定义。两端均提交确认后的完整 `run`，`derived_from` 只记录来路。
 
-批次把共同的 `data_ref, period, universe_ref` 放入 `BatchScope`，每个 `BatchItem` 提供 `item_key:Id, plan:PlanInput, evidence_level?:EvidenceLevel, initial_state?:InitialState, derived_from?:Origin, name?:Name, hypothesis?:Hypothesis`。前瞻的 `StartForwardInput` 把下一节 `ForwardContext` 中除 `mode` 外的字段与 `plan:StrategyPlanInput, request_id:Id` 并列提交。跟踪绑定持续发布的来源，每次推进另记实际快照。
+批次提交共同的 `period, universe_ref`。返回的 `BatchScope.data_ref` 记录受理预检时的版本，各子实验在领取时独立选择当前版本，每个 `BatchItem` 提供 `item_key:Id, plan:PlanInput, evidence_level?:EvidenceLevel, initial_state?:InitialState, derived_from?:Origin, name?:Name, hypothesis?:Hypothesis`。前瞻的 `StartForwardInput` 把下一节 `ForwardContext` 中除 `mode` 外的字段与 `plan:StrategyPlanInput, request_id:Id` 并列提交。跟踪绑定持续发布的来源，每次推进另记实际快照。
 
 <a id="plan-compile"></a>
 
@@ -360,7 +360,7 @@ MCP 与 REST 进入同一个 Core 用例。机器规范的 `x-tools` 给各操�
 
 `language_version` 管方案结构与语法，`catalog_ref` 管已发布的目录语义，`data_ref` 管实际观测数据。改变字段含义、算子、模块签名、参数默认值或 SDK 行为时发布新定义版本。破坏现有方案语法或结构的改动另升 `language_version`。模块发布前按 Draft 2020-12 校验其 `parameters_schema`，所引用的子定义随该版本一起冻结。复用旧 `signal_ref` 时按原目录解释信号，用新方案的目录解析新增规则，Core 核对股票池、时点和单位是否相容。若规定的数据或执行环境已经不可用，明确拒绝重跑，历史结果仍按原 `result_ref` 读取。
 
-完整预检绑定已规范化的方案、用到的定义版本、上下文模式及所选运行条件。Core 在预检、单次和批次受理时执行同一规范化。省略截止与显式给等价收盘取得同一哈希，也可跨端以同键重放。换快照、改日期或显式延长策略观察截止会改变运行指纹。哈希不含预估行数、展示名或请求 ID。`run_experiment` 收到 `expected_compile_hash` 时在受理前复核上述内容，发生 `COMPILE_HASH_MISMATCH` 就不创建实验。省略 `run.data_ref` 时，每次领取任务会按实际选中的行情重新计算执行指纹。格式合法的引用还要核对实际类型与归属，例如把可见的 `result_ref` 当作 `signal_ref` 会得到 `REF_KIND_MISMATCH`，不存在或不可见的资源按 `NOT_FOUND` 处理。两个适配器使用同一个受理用例。相同键与相同规范化请求重放原收据，同键换内容返回 `IDEMPOTENCY_CONFLICT`。
+完整预检绑定已规范化的方案、用到的定义版本、上下文模式及所选运行条件。Core 在预检、单次和批次受理时执行同一规范化。省略截止与显式给等价收盘取得同一哈希，也可跨端以同键重放。换快照、改日期或显式延长策略观察截止会改变运行指纹。哈希不含预估行数、展示名或请求 ID。`run_experiment` 收到 `expected_compile_hash` 时在受理前复核上述内容，发生 `COMPILE_HASH_MISMATCH` 就不创建实验。每次领取任务会按实际选中的行情重新计算执行指纹。格式合法的引用还要核对实际类型与归属，例如把可见的 `result_ref` 当作 `signal_ref` 会得到 `REF_KIND_MISMATCH`，不存在或不可见的资源按 `NOT_FOUND` 处理。两个适配器使用同一个受理用例。相同键与相同规范化请求重放原收据，同键换内容返回 `IDEMPOTENCY_CONFLICT`。
 
 三条主流程的完整提交与回执都可在 JSON 的 `run_experiment.x-examples` 中找到，另有账户时点超前时的错误响应。因子评估产生 `S1`，直接买入可以使用空信号映射，从因子进入回测则在新策略中显式给 `score={"signal_ref":"S1"}` 与自己的初始账户。[因子评估](research-refactor-design.md#flow-factor) · [直接策略回测](research-refactor-design.md#flow-direct) · [从因子进入回测](research-refactor-design.md#flow-from-factor)
 

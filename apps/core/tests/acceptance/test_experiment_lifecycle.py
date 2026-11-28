@@ -33,7 +33,7 @@ def test_both_clients_can_submit_replay_and_follow_the_same_experiment(tmp_path)
 
 async def _exercise_experiments(rest, settings, sessions, tmp_path):
     info = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
-    request = momentum(info["catalog_ref"], info["data_ref"], sessions)
+    request = momentum(info["catalog_ref"], sessions)
     request["context"]["run"]["evidence_level"] = "standard"
     preview = rest.post("/api/research-plans/validate", json=request).json()
     arguments = {
@@ -150,7 +150,7 @@ async def _exercise_experiments(rest, settings, sessions, tmp_path):
         )
         assert miss.status_code == 422 and miss.json()["error"]["code"] == "INVALID_INPUT"
         stale = {**arguments, "run": {**arguments["run"], "data_ref": "no-longer-present"}}
-        assert submit(stale, 409)["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+        assert submit(stale, 422)["error"]["code"] == "INVALID_INPUT"
         wrong_view = rest.get(f"/api/experiments/{id}", params={"include_plans": True})
         assert wrong_view.status_code == 422
         assert (await call("get_experiment", {"id": id, "include_plans": True}))["error"][
@@ -159,7 +159,7 @@ async def _exercise_experiments(rest, settings, sessions, tmp_path):
         with pytest.MonkeyPatch.context() as patch:
             from thesistrace.data.admission import DatasetAdmissionService
 
-            patch.setattr(DatasetAdmissionService, "resolve", lambda self, ref: None)
+            patch.setattr(DatasetAdmissionService, "current", lambda self: None)
             assert submit(arguments) == {**first, "replayed": True}
         await _restricted_reads(rest, settings, id, ref)
         assert submit(arguments) == {**first, "replayed": True}
@@ -208,7 +208,7 @@ def test_concurrent_submission_and_worker_loss_before_result_commit(tmp_path):
         sessions = publish_current_data(settings)
         with TestClient(create_initialized_test_app(settings)) as rest:
             info = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
-            draft = momentum(info["catalog_ref"], info["data_ref"], sessions)
+            draft = momentum(info["catalog_ref"], sessions)
             args = {
                 "request_id": "race",
                 "plan": draft["plan"],

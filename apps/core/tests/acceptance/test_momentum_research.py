@@ -63,7 +63,7 @@ def test_measured_momentum_on_thirty_stocks_through_both_clients(tmp_path):
 
 async def _compare_runs(rest, settings, sessions, tmp_path):
     info = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
-    draft = momentum(info["catalog_ref"], info["data_ref"], sessions)
+    draft = momentum(info["catalog_ref"], sessions)
     run = {**draft["context"]["run"], "evidence_level": "standard"}
     args = {"plan": draft["plan"], "run": run, "hypothesis": "20-day momentum"}
     async with _mcp_client(settings, tmp_path / "momentum.stderr.log") as mcp:
@@ -76,13 +76,13 @@ async def _compare_runs(rest, settings, sessions, tmp_path):
         bad = {**args, "run": {**run, "data_ref": "unavailable"}, "request_id": "missing-data"}
         rejected = rest.post("/api/experiments", json=bad)
         assert (
-            rejected.status_code == 409
-            and rejected.json()["error"]["code"] == "DATA_REF_UNAVAILABLE"
+            rejected.status_code == 422
+            and rejected.json()["error"]["code"] == "INVALID_INPUT"
         )
         rejected_mcp = await mcp.call_tool("run_experiment", bad)
         assert (
             rejected_mcp.is_error
-            and rejected_mcp.structured_content["error"]["code"] == "DATA_REF_UNAVAILABLE"
+            and rejected_mcp.structured_content["error"]["code"] == "INVALID_INPUT"
         )
         ids = []
         for via_mcp in (True, False):
@@ -147,7 +147,7 @@ def test_frozen_entry_offset_and_each_selected_horizon_reach_worker(tmp_path):
         sessions = publish_current_data(settings, market=momentum_market())
         with TestClient(create_initialized_test_app(settings)) as rest:
             catalog = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
-            request = momentum(catalog["catalog_ref"], catalog["data_ref"], sessions)
+            request = momentum(catalog["catalog_ref"], sessions)
             request["plan"]["task"]["label"].update(
                 entry_offset_sessions=2, holding_sessions=[5, 2]
             )
@@ -191,7 +191,7 @@ def test_detailed_request_publishes_only_aggregate_factor_results(tmp_path):
 
 def _assert_no_factor_evidence(rest, settings, sessions):
     info = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
-    draft = momentum(info["catalog_ref"], info["data_ref"], sessions)
+    draft = momentum(info["catalog_ref"], sessions)
     run = {**draft["context"]["run"], "evidence_level": "detailed"}
     receipt = rest.post(
         "/api/experiments", json={"plan": draft["plan"], "run": run, "request_id": "detailed"}
@@ -231,7 +231,7 @@ def test_group_returns_and_rank_ic_have_separate_valid_days(tmp_path, count):
         sessions = publish_current_data(settings, market=market)
         with TestClient(create_initialized_test_app(settings)) as rest:
             info = rest.get("/api/catalog/entries", params={"ids": "close"}).json()
-            draft = momentum(info["catalog_ref"], info["data_ref"], sessions)
+            draft = momentum(info["catalog_ref"], sessions)
             task = draft["plan"]["task"]
             for names in [["quintile_returns"], ["quintile_returns", "mean_daily_rank_ic"]]:
                 task["metrics"] = names
@@ -334,7 +334,7 @@ async def _check_forty_assets(rest, settings, days, tmp_path):
     import json
 
     cat = rest.get("/api/catalog/entries", params={"ids": "mean_daily_rank_ic"}).json()
-    validation = momentum(cat["catalog_ref"], cat["data_ref"], days)
+    validation = momentum(cat["catalog_ref"], days)
     validation["plan"]["task"]["label"]["holding_sessions"] = [1, 5]
     run = validation["context"]["run"]
     run.update(

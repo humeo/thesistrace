@@ -66,7 +66,7 @@ test("independent D1 and report-object rollbacks preserve deletion, registration
     assert.equal(row.state,"succeeded",node.stderr+JSON.stringify(row.error));return row;
   }
   const healthy=await run("healthy"),damaged=await run("missing-file"),removed=await run("deleted");
-  const portfolio=await api(rest,"/api/experiments",{request_id:"opening",plan:registration.plan,run:{data_ref:market.manifest.data_ref,
+  const portfolio=await api(rest,"/api/experiments",{request_id:"opening",plan:registration.plan,run:{
     initial_state:registration.initial_state,period:{decision_from:"2025-09-01",decision_to:"2025-09-02"}}});
   await poll();
   const portfolioRef=(await api(rest,"/api/experiments/"+portfolio.experiment_id)).result_ref;

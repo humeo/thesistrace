@@ -45,7 +45,6 @@ test("admission and language catalog documents must match the committed checksum
 test("each compute attempt selects the latest eligible data and keeps it until the next claim",async t=>{
   const {env,rest,clientFor,subject}=await workspaceClient(t);
   const {input,manifest}=await publishRunFixture(env);
-  delete input.run.data_ref;
   const client=await clientFor(subject,"research:read research:execute");
   const call=async (name,args)=>{
     const response=await client.callTool({name,arguments:args});
@@ -97,15 +96,17 @@ test("each compute attempt selects the latest eligible data and keeps it until t
   assert.equal((await node("experiments/"+first.experiment_id+"/leases/"+original.lease_id+"/publish")).status,409);
   const retired=await rest("/api/experiments",{method:"POST",body:JSON.stringify({
     ...input,request_id:"retired-D1",run:{...input.run,data_ref:"D1"}})});
-  assert.equal(retired.status,409);
-  const pinned=await viaRest({...input,request_id:"explicit-D3",run:{...input.run,data_ref:"D3"}});
+  assert.equal(retired.status,422);
+  assert.equal((await retired.json()).error.code,"INVALID_INPUT");
+  const pinned=await rest("/api/experiments",{method:"POST",body:JSON.stringify({
+    ...input,request_id:"explicit-D3",run:{...input.run,data_ref:"D3"}})});
+  assert.equal(pinned.status,422);
   const partialKey="data/D4/admission.json";
   await env.REPORTS.put(partialKey,JSON.stringify({...manifest,data_ref:"D4",research_sessions:manifest.research_sessions.slice(-5)}));
   await registerFixtureRelease(env.REPORTS,partialKey);
   assert.equal((await node("claim")).status,204);
   const detail=async id=>(await rest("/api/experiments/"+id)).json();
   assert.equal((await detail(second.experiment_id)).error.code,"INVALID_PLAN");
-  assert.equal((await detail(pinned.experiment_id)).error.code,"DATA_REF_UNAVAILABLE");
 });
 
 test("a catalog outage leaves the job queued and an unavailable selection cannot block the next job",async t=>{
@@ -116,10 +117,8 @@ test("a catalog outage leaves the job queued and an unavailable selection cannot
     assert.equal(response.status,202,await response.clone().text());
     return response.json();
   };
-  const automatic=structuredClone(input);
-  delete automatic.run.data_ref;
-  const first=await submit(automatic);
-  const second=await submit({...input,request_id:"explicit-data"});
+  const first=await submit(input);
+  const second=await submit({...input,request_id:"also-queued"});
   const detail=async id=>(await rest("/api/experiments/"+id)).json();
   const node=await computeNode(env);
   env.DATASETS={fetch:()=>new Response(null,{status:503})};
@@ -139,7 +138,6 @@ test("a catalog outage leaves the job queued and an unavailable selection cannot
 test("coverage and warmup are validated against the current data",async t=>{
   const {env,rest}=await workspaceClient(t);
   const {input,manifest}=await publishRunFixture(env);
-  delete input.run.data_ref;
   const validate=async()=>{
     const response=await rest("/api/research-plans/validate",{method:"POST",body:JSON.stringify({
       plan:input.plan,context:{mode:"historical",run:input.run}

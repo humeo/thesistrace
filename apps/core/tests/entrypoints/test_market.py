@@ -1,6 +1,10 @@
+import fcntl
 import json
+import select
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from copy import deepcopy
 from datetime import date
 from pathlib import Path
@@ -11,6 +15,7 @@ import pytest
 from thesistrace.adapters.tushare_replay import ReplayTushareProvider
 from thesistrace.data.generation_store import MountedGenerationStore
 from thesistrace.data.market_catalog import CATALOG_FILE, locked_market_directory, read_current
+from thesistrace.data.published_dataset import locked_version_file
 from thesistrace.entrypoints import data_operator, market, market_publication
 from thesistrace.entrypoints.market_publication import update_market
 
@@ -88,27 +93,34 @@ def test_publish_and_adopt_complete_local_releases(tmp_path, monkeypatch, capsys
     assert {key for key in root.rglob("*") if key.is_file() and key != history} == published_files
     old_parquet = set((root / "objects").rglob("*.parquet"))
     old_sessions = json.loads(original)["research_sessions"]
-    prepared = Event()
-    stage = market_publication.mounted_metadata
+    waiting = Event()
 
-    def staged(*args, **kwargs):
-        result = stage(*args, **kwargs)
-        prepared.set()
-        return result
+    def progress(event):
+        if event.get("event") == "waiting_for_readers" and event["data_ref"] == first["data_ref"]:
+            waiting.set()
 
-    # An active compute reader can finish on V1 while the operator downloads V2.
-    # Its shared mount lock fences the switch, including deletion of V1-only Parquet.
     replay.write_text(json.dumps(update))
     provider = ReplayTushareProvider(replay)
-    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=1) as pool:
-        patch.setattr(market_publication, "mounted_metadata", staged)
-        with locked_market_directory(root, shared=True):
+    store = MountedGenerationStore(root)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with manifest.open("rb") as old_reader:
+            fcntl.flock(old_reader, fcntl.LOCK_SH)
             writer = pool.submit(update_market, root, date(2026, 8, 11),
-                                 lambda: nullcontext((provider, provider, None)))
-            assert prepared.wait(timeout=20)
-            assert history.read_bytes() == adopted and manifest.read_bytes() == original
+                                 lambda: nullcontext((provider, provider, None)), progress=progress)
+            assert waiting.wait(timeout=20), "Publisher did not reach old-version cleanup"
+            published = read_current(root)
+            assert published["data_ref"] != first["data_ref"]
+            assert manifest.read_bytes() == original
+            old_digest = prior["generation_sha256"]
+            assert store.validate_generation(old_digest).manifest_sha256 == old_digest
             assert not writer.done()
-        second = writer.result(timeout=20)
+            with ExitStack() as attempt:
+                with locked_market_directory(root, shared=True):
+                    current_file = root / "versions" / (published["data_ref"] + ".json")
+                    new_reader = attempt.enter_context(current_file.open("rb"))
+                    fcntl.flock(new_reader, fcntl.LOCK_SH)
+                fcntl.flock(old_reader, fcntl.LOCK_UN)
+                second = writer.result(timeout=10)
     assert second["outcome"] == "published" and second["published_through"] == "2026-08-11"
     assert read_current(root)["data_ref"] == second["data_ref"]
     assert not manifest.exists()
@@ -154,6 +166,31 @@ def test_publish_and_adopt_complete_local_releases(tmp_path, monkeypatch, capsys
     update["snapshot"]["daily_basic"][-1]["pe"] = "42"
     replay.write_text(json.dumps(update))
 
+    def fail_cleanup(*_args, **_kwargs):
+        raise OSError("Interrupted cleanup")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(market_publication, "reclaim_market_files", fail_cleanup)
+        with pytest.raises(SystemExit) as failure:
+            run(update, "2026-08-11")
+    assert failure.value.code == 3
+    pending = json.loads(capsys.readouterr().err.splitlines()[-1])
+    assert pending["outcome"] == "published" and pending["cleanup"] == "pending"
+    assert pending["data_ref"] == read_current(root)["data_ref"] != second["data_ref"]
+    assert current.is_file()
+    published = root / "versions" / (pending["data_ref"] + ".json")
+    valid_bytes = published.read_bytes()
+    published.write_bytes(b"{}")
+    with pytest.raises(SystemExit) as failure:
+        run(update, "2026-08-11")
+    assert failure.value.code == 3
+    assert current.is_file()
+    published.write_bytes(valid_bytes)
+    assert run(update, "2026-08-11")["outcome"] == "no_change"
+    assert not current.exists()
+    update["snapshot"]["daily_basic"][-1]["pe"] = "43"
+    replay.write_text(json.dumps(update))
+
     def repeat(_):
         src = ReplayTushareProvider(replay)
         return update_market(root, date(2026, 8, 11), lambda: nullcontext((src, src, None)))
@@ -177,6 +214,36 @@ def test_update_preserves_unregistered_source_files(tmp_path, monkeypatch, capsy
     assert "Retained market data" in capsys.readouterr().err
     assert original.read_bytes() == b"existing source"
     assert not (tmp_path / CATALOG_FILE).exists()
+
+
+def test_killed_reader_releases_its_manifest_without_waiting_for_a_lease(tmp_path):
+    manifest = tmp_path / "versions/D1.json"
+    manifest.parent.mkdir()
+    manifest.write_text("{}")
+    waiting = Event()
+
+    def drain():
+        with locked_version_file(tmp_path, "D1", exclusive=True, on_wait=lambda _: waiting.set()):
+            return True
+
+    reader = (
+        "import fcntl, signal, sys\n"
+        "with open(sys.argv[1], 'rb') as manifest:\n"
+        "    fcntl.flock(manifest, fcntl.LOCK_SH)\n"
+        "    print('reading', flush=True)\n"
+        "    signal.pause()\n"
+    )
+    with ThreadPoolExecutor(max_workers=1) as pool, subprocess.Popen(
+        [sys.executable, "-c", reader, str(manifest)], stdout=subprocess.PIPE,
+    ) as worker:
+        try:
+            assert select.select([worker.stdout], [], [], 10)[0]
+            assert worker.stdout.readline() == b"reading\n"
+            cleanup = pool.submit(drain)
+            assert waiting.wait(10)
+        finally:
+            worker.kill()
+        assert cleanup.result(timeout=10)
 
 
 def test_old_collector_cannot_remove_market_versions(tmp_path, monkeypatch, capsys):

@@ -257,7 +257,6 @@ async def _http_before() -> dict[str, object]:
         }
         run = {
             "period": {"decision_from": "2026-08-03", "decision_to": "2026-08-05"},
-            "data_ref": catalog["data_ref"],
             "initial_state": {"kind": "cash", "currency": "CNY", "amount": "100000.00"},
         }
         submission = await _call_tool(client, "run_experiment", {

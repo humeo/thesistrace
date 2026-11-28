@@ -36,6 +36,19 @@ const release=z.object({
   admission_sha256:hash,catalog_sha256:hash,forward_coverage_sha256:hash,
 });
 
+const overview=z.object({
+  data_ref:z.string(),catalog_ref:z.string(),coverage:z.record(z.unknown()),
+  fields:z.record(z.unknown()),family_coverage:z.record(z.unknown()),
+});
+
+export async function currentOverview(env) {
+  const response=await datasetRequest(env,"current/overview");
+  if(!response)throw unavailable();
+  const result=overview.nullable().safeParse(await response.json().catch(()=>undefined));
+  if(!result.success)throw unavailable();
+  return result.data;
+}
+
 export async function resolveRelease(env,dataRef,catalogRef) {
   const response=await datasetRequest(env,"current");
   if(!response)throw unavailable();

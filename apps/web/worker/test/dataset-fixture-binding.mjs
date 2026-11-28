@@ -20,6 +20,14 @@ export function fixtureDatasetBinding(bucket) {
       const key=new URL(url).pathname.slice(1);
       const row=await (await bucket.get(currentKey))?.json();
       if(key==="current")return Response.json(row??null);
+      if(key==="current/overview"){
+        if(!row)return Response.json(null);
+        const bytes=await (await bucket.get(row.manifest_key))?.arrayBuffer();
+        if(!bytes || await sha256(bytes)!==row.admission_sha256)return new Response(null,{status:503});
+        const manifest=JSON.parse(new TextDecoder().decode(bytes));
+        return Response.json({data_ref:row.data_ref,catalog_ref:row.catalog_ref,coverage:manifest.data_coverage,
+          fields:manifest.fields,family_coverage:manifest.field_coverage});
+      }
       if(!row)return new Response(null,{status:404});
       const keys=[row.manifest_key,"data/catalogs/"+row.catalog_ref+".json",
         ...["forward-coverage","settlement","membership"].map(kind=>"data/"+kind+"/"+row.generation_sha256+".json")];

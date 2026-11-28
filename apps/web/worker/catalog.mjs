@@ -1,8 +1,8 @@
 import {collectionPage} from "./collection-page.mjs";
 import {validateInput} from "./contract.mjs";
-import {catalogVersion,readLanguageCatalog,readPublishedData} from "./data-versions.mjs";
+import {catalogVersion,readLanguageCatalog} from "./data-versions.mjs";
 import {ResearchError} from "./errors.mjs";
-import {resolveRelease} from "./dataset-documents.mjs";
+import {currentOverview} from "./dataset-documents.mjs";
 import {requireScopes} from "./experiments.mjs";
 
 export const dataSource="cn_a_daily";
@@ -12,11 +12,10 @@ const definition=(kind,id,name,summary,coverage)=>({kind,id,name,summary,detail:
 
 export async function dataOverview(env,actor,includeDirectory=false) {
   requireScopes(actor,["research:read"]);
-  const latest=await resolveRelease(env);
+  const latest=await currentOverview(env);
   if (!latest) return {data_ref:null,catalog_ref:null,data_source_ref:dataSource,coverage:null,...(includeDirectory && {fields:{},family_coverage:{}})};
-  const manifest=await readPublishedData(env,latest);
-  return {data_ref:latest.data_ref,catalog_ref:latest.catalog_ref,data_source_ref:dataSource,coverage:manifest.data_coverage,
-    ...(includeDirectory && {fields:manifest.fields,family_coverage:manifest.field_coverage})};
+  return {data_ref:latest.data_ref,catalog_ref:latest.catalog_ref,data_source_ref:dataSource,coverage:latest.coverage,
+    ...(includeDirectory && {fields:latest.fields,family_coverage:latest.family_coverage})};
 }
 
 export async function lookupCatalog(env,actor,raw) {

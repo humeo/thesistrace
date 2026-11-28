@@ -45,6 +45,12 @@ class MarketPreparationError(RuntimeError):
         self.phase = phase
 
 
+class MarketCleanupPending(MarketPreparationError):
+    def __init__(self, receipt, error):
+        super().__init__("cleanup", error)
+        self.receipt = receipt
+
+
 @contextmanager
 def _preparing(phase):
     try:
@@ -85,12 +91,39 @@ def _receipt(outcome, ref, through):
     return {"outcome": outcome, "data_ref": ref, "published_through": through}
 
 
-def adopt_market(root: Path, data_ref: str) -> dict:
+def _publish(root, metadata, through):
+    receipt = _receipt("published", metadata["data_ref"], through)
+    with locked_market_directory(root) as directory:
+        try:
+            commit_release(directory, metadata)
+        except OSError as error:
+            observed = read_current(root)
+            if observed and observed["data_ref"] == metadata["data_ref"]:
+                # The rename is visible. Keep the predecessor until the directory is synced.
+                raise MarketCleanupPending(receipt, error) from error
+            raise
+    return receipt
+
+
+def _finish_release(store, receipt, progress):
+    if progress is not None and receipt["outcome"] == "published":
+        progress({"event": "published", **receipt})
+    try:
+        current = read_current(store.root, required=True)
+        if not current or current["data_ref"] != receipt["data_ref"]:
+            raise ValueError("Published market catalog differs from its receipt")
+        reclaim_market_files(store, current, progress=progress)
+    except (ValueError, OSError, RuntimeError) as error:
+        raise MarketCleanupPending(receipt, error) from error
+    return receipt
+
+
+def adopt_market(root: Path, data_ref: str, *, progress=None) -> dict:
     """Verify an explicitly selected, already materialized release as the initial catalog."""
     if not re.fullmatch(r"data_[0-9a-f]{64}", data_ref):
         raise ValueError("Adoption requires a content-addressed data_ref")
     root = root.resolve()
-    with locked_market_directory(root / ".operator"), locked_market_directory(root) as directory:
+    with locked_market_directory(root / ".operator"):
         current = read_current(root)
         if current and current["data_ref"] != data_ref:
             raise ValueError("Adoption requires an empty catalog or the current release")
@@ -106,12 +139,12 @@ def adopt_market(root: Path, data_ref: str) -> dict:
         metadata = mounted_metadata(store, generation.manifest_sha256, body, verify_existing=True)
         if metadata["data_ref"] != data_ref:
             raise ValueError("Retained release does not match the current catalog contract")
-        if not current:
-            commit_release(directory, metadata)
-        with _preparing("cleanup"):
-            reclaim_market_files(store, metadata)
-        outcome = "no_change" if current else "published"
-        return _receipt(outcome, data_ref, generation.data_through_session)
+        through = generation.data_through_session
+        if current:
+            receipt = _receipt("no_change", data_ref, through)
+        else:
+            receipt = _publish(root, metadata, through)
+        return _finish_release(store, receipt, progress)
 
 
 def _prepare_update(store, target, as_of, previous, prior_benchmark, sources, clock):
@@ -150,7 +183,7 @@ def _prepare_update(store, target, as_of, previous, prior_benchmark, sources, cl
     return generation, benchmark
 
 
-def update_market(root: Path, through: date, open_sources) -> dict:
+def update_market(root: Path, through: date, open_sources, *, progress=None) -> dict:
     """Publish only complete inputs and reclaim everything superseded on this mount."""
     def clock():
         return datetime.now(UTC)
@@ -165,7 +198,7 @@ def update_market(root: Path, through: date, open_sources) -> dict:
         raise ValueError("Target session is still open for collection")
     root = root.resolve()
     store = MountedGenerationStore(root)
-    # Serialize writers during collection. Readers need to drain only for the switch.
+    # One writer owns preparation, publication and reclamation on this mount.
     with locked_market_directory(root / ".operator"):
         if not (root / CATALOG_FILE).exists():
             with locked_market_directory(root) as directory:
@@ -194,16 +227,20 @@ def update_market(root: Path, through: date, open_sources) -> dict:
                 and current["catalog_ref"] == catalog_document()["catalog_ref"]
                 and store.research_content_sha256(digest) == store.research_content_sha256(previous)
             ):
-                return _receipt("no_change", current["data_ref"], target.isoformat())
-            body = encode_benchmark_snapshot(
-                benchmark.levels, published_at=datetime.fromisoformat(benchmark.published_at)
-            )
-            metadata = mounted_metadata(store, digest, body)
-            with locked_market_directory(root) as directory:
-                commit_release(directory, metadata)
-            return _receipt("published", metadata["data_ref"], target.isoformat())
-        finally:
-            # A failed collection, a no-op and a retry after interruption all use the
-            # same authority, including if the atomic replacement already took place.
+                receipt = _receipt("no_change", current["data_ref"], target.isoformat())
+            else:
+                body = encode_benchmark_snapshot(
+                    benchmark.levels, published_at=datetime.fromisoformat(benchmark.published_at)
+                )
+                metadata = mounted_metadata(store, digest, body)
+                receipt = _publish(root, metadata, target.isoformat())
+        except MarketCleanupPending:
+            raise
+        except (ValueError, OSError, RuntimeError) as error:
+            observed = read_current(root, required=True)
+            if observed != current:
+                raise ValueError("Market catalog changed during preparation") from error
             with _preparing("cleanup"):
-                reclaim_market_files(store, read_current(root, required=True))
+                reclaim_market_files(store, observed, progress=progress)
+            raise
+        return _finish_release(store, receipt, progress)

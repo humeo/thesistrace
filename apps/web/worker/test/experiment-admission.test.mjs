@@ -13,7 +13,7 @@ import { applyMigrations } from "./apply-migrations.mjs";
 const submit = schema["x-tools"].run_experiment["x-examples"][0].arguments;
 const detail = schema["x-tools"].get_experiment["x-examples"][0].result;
 const frozen = {
-  plan: detail.plan, plan_ref: detail.plan_ref, run: detail.run, signals: detail.signals,
+  plan: detail.plan, plan_ref: detail.plan_ref, run: {...submit.run,period:detail.run.period}, signals: detail.signals,
   resolved_signals: detail.resolved_signals, evidence_policy: detail.evidence_policy,
   total_sessions: detail.progress.total, source_scopes: [],
 };
@@ -34,7 +34,7 @@ test("equivalent caller intent has one fingerprint before storage is consulted",
   assert.equal((await experimentIntent(input)).hash, (await experimentIntent(equivalent)).hash);
   assert.deepEqual(input.plan.task.label.holding_sessions, [5, 1]);
   equivalent.run.data_ref = "D2";
-  assert.notEqual((await experimentIntent(input)).hash, (await experimentIntent(equivalent)).hash);
+  await assert.rejects(experimentIntent(equivalent), hasCode("INVALID_INPUT"));
   await assert.rejects(experimentIntent({ ...input, unknown: true }), hasCode("INVALID_INPUT"));
 });
 

@@ -61,14 +61,14 @@ export function experimentInsert(db,{owner,command,hash,frozen,id,created,notify
   return db.prepare(`
     INSERT INTO experiments (experiment_id, researcher_id, request_id, request_hash, data_ref, folder_id,
       kind, name, hypothesis, origin_json, plan_ref, frozen_json, total_sessions, quota_day, created_at,notify_chat)
-    SELECT ?, u.id, ?, ?, ?, f.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    SELECT ?, u.id, ?, ?, NULL, f.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
     FROM researchers u JOIN research_folders f ON f.researcher_id=u.id
     WHERE u.id=? AND f.id=? AND (? IS NULL OR EXISTS(SELECT 1 FROM research_batches WHERE batch_id=?)) AND
       (SELECT COUNT(*) FROM experiments WHERE researcher_id=u.id AND quota_day=?
         AND quota_state IN ('reserved','consumed')) <
       (CASE u.plan_tier WHEN 'free' THEN ? WHEN 'pro' THEN ? WHEN 'max' THEN ? END)
     ON CONFLICT(researcher_id, request_id) DO NOTHING`).bind(
-    id, command.request_id, hash, frozen.run.data_ref ?? null, kind, name, command.hypothesis ?? null,
+    id, command.request_id, hash, kind, name, command.hypothesis ?? null,
     command.derived_from ? JSON.stringify(command.derived_from) : null, frozen.plan_ref,
     JSON.stringify(frozen), frozen.total_sessions, quotaDay, created.toISOString(),Number(notifyChat), owner, folder, batchId,batchId,
     quotaDay, quotaPolicy.plans.free.daily_run_limit, quotaPolicy.plans.pro.daily_run_limit,

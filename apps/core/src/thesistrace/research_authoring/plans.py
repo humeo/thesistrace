@@ -418,11 +418,13 @@ class ResearchPlans:
                 if tx is not None
                 else self._snapshots.current()
             )
-            if mode == "forward"
+            if mode == "forward" or "data_ref" not in run
             else self._snapshots.resolve(run["data_ref"])
         )
         if snapshot is None:
             raise ResearchOperationError("DATA_REF_UNAVAILABLE", "Requested dataset is unavailable")
+        if mode == "historical" and "data_ref" not in run:
+            run["data_ref"] = snapshot.publication_ref or snapshot.generation_manifest_sha256
 
         resolved = {}
         fields = set()

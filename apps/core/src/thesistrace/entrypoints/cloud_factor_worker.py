@@ -2,6 +2,7 @@
 
 import json
 import logging
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from time import sleep
@@ -10,8 +11,8 @@ import httpx
 from botocore.exceptions import BotoCoreError, ClientError
 
 from thesistrace.data.generation_store import GenerationStoreError, MountedGenerationStore
-from thesistrace.data.market_catalog import locked_market_directory
-from thesistrace.data.published_dataset import read_published_dataset
+from thesistrace.data.market_catalog import locked_market_directory, read_current
+from thesistrace.data.published_dataset import pinned_published_dataset
 from thesistrace.entrypoints.cloud_node import LeaseLost, active_lease, node_clients
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_kernel.factor import FactorDataError
@@ -42,21 +43,33 @@ def failure_reason(error: Exception) -> str:
 
 
 def run_claim(gateway: httpx.Client, s3, bucket: str, data_mount: Path) -> bool:
-    # Fence selection and every lazy Parquet read through publication of the result.
-    with locked_market_directory(data_mount, shared=True):
-        return _run_claim(gateway, s3, bucket, data_mount)
+    with ExitStack() as attempt:
+        with locked_market_directory(data_mount, shared=True):
+            response = gateway.post("/internal/compute/claim")
+            response.raise_for_status()
+            if response.status_code == 204:
+                return False
+            claim = response.json()
+            task_id = claim.get("advance_id") or claim["experiment_id"]
+            resource = "forward" if "advance_id" in claim else "experiments"
+            base = f"/internal/compute/{resource}/{task_id}/leases/{claim['lease_id']}"
+            check = attempt.enter_context(active_lease(gateway, base))
+            try:
+                current = read_current(data_mount, required=True)
+                ref = claim["frozen"]["run"]["data_ref"]
+                if not current or current["data_ref"] != ref:
+                    raise GenerationStoreError("Claim and mounted market release differ")
+                dataset = attempt.enter_context(pinned_published_dataset(
+                    data_mount, ref, expected_sha256=current["admission_sha256"]
+                ))
+            except (OSError, ValueError, GenerationStoreError):
+                logging.exception("Could not open market inputs for %s", task_id)
+                dataset = None
 
-
-def _run_claim(gateway: httpx.Client, s3, bucket: str, data_mount: Path) -> bool:
-    response = gateway.post("/internal/compute/claim")
-    response.raise_for_status()
-    if response.status_code == 204:
-        return False
-    claim = response.json()
-    task_id = claim.get("advance_id") or claim["experiment_id"]
-    resource = "forward" if "advance_id" in claim else "experiments"
-    base = f"/internal/compute/{resource}/{task_id}/leases/{claim['lease_id']}"
-    with active_lease(gateway, base) as check:
+        if dataset is None:
+            check()
+            gateway.post(base + "/fail", json={"reason": "SNAPSHOT_INVALID"}).raise_for_status()
+            return True
 
         def write(key: str, value) -> dict:
             check()
@@ -83,7 +96,6 @@ def _run_claim(gateway: httpx.Client, s3, bucket: str, data_mount: Path) -> bool
                     return stream.read()
 
             check()
-            dataset = read_published_dataset(data_mount, claim["frozen"]["run"]["data_ref"])
             store = MountedGenerationStore(data_mount)
             if claim["frozen"]["plan"]["task"]["kind"] == "strategy_backtest":
                 run_portfolio(claim, store, dataset, read, write, check)
