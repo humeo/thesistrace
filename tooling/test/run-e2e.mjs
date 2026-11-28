@@ -1,69 +1,42 @@
-import { spawn, execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { createWriteStream, mkdirSync } from 'node:fs';
+import { PassThrough } from 'node:stream';
 import { resolve } from 'node:path';
-import { groupsFromReport } from './e2e-groups.mjs';
-import { TestImages, validateTestProject } from './images.mjs';
+import { run } from 'node:test';
+import { spec, tap } from 'node:test/reporters';
+import { pipeline } from 'node:stream/promises';
 import { execute } from './commands.mjs';
 
 if (process.argv.length > 2) throw new Error('Use THESISTRACE_TEST_PLAYWRIGHT_GREP to select E2E cases');
-const filter = process.env.THESISTRACE_TEST_PLAYWRIGHT_GREP;
-const groupOrder = process.env.THESISTRACE_TEST_E2E_GROUP_ORDER;
-if (groupOrder !== undefined && groupOrder !== 'reverse') throw new Error('Unsupported E2E group order');
 const evidence = resolve('.local/e2e-runs', `${Date.now()}-${process.pid}`);
 mkdirSync(evidence, { recursive: true });
-const report = JSON.parse(execFileSync('pnpm', ['exec', 'playwright', 'test', '--config', 'tests/playwright.config.ts', '--list', '--reporter=json', ...(filter ? ['--grep', filter] : [])], {
-  encoding: 'utf8', maxBuffer: 10 * 1024 * 1024,
-  env: { ...process.env, THESISTRACE_TEST_WEB_ORIGIN: 'http://127.0.0.1', THESISTRACE_TEST_EVIDENCE_DIR: evidence },
-}));
-if (report.errors?.length) throw new Error('E2E collection failed');
-const groups = groupsFromReport(report);
-if (groupOrder === 'reverse') groups.reverse();
-if (!groups.length) throw new Error('E2E selection matched no tests');
-for (const group of groups) {
-  const selected = JSON.parse(execFileSync('pnpm', ['exec', 'playwright', 'test', '--config', 'tests/playwright.config.ts', '--list', '--reporter=json', '--grep', group.grep], {
-    encoding: 'utf8', maxBuffer: 10 * 1024 * 1024,
-    env: { ...process.env, THESISTRACE_TEST_WEB_ORIGIN: 'http://127.0.0.1', THESISTRACE_TEST_EVIDENCE_DIR: evidence },
-  }));
-  const actual = groupsFromReport(selected).flatMap(item => item.ids).sort();
-  if (JSON.stringify(actual) !== JSON.stringify([...group.ids].sort())) throw new Error(`Ambiguous E2E selection: ${group.name}`);
-}
-let sourceProject;
-let child;
-let cancelled = 0;
-for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { cancelled = signal === 'SIGINT' ? 130 : 143; child?.kill(signal); });
-const results = [];
-let cleanupFailed = false;
-try {
-  for (const group of groups) {
-    if (cancelled) break;
-    const started = Date.now();
-    let project;
-    const status = await new Promise((resolveStatus, reject) => {
-      child = spawn('./tooling/test/cli.mjs', ['e2e'], {
-        env: { ...process.env, THESISTRACE_TEST_PLAYWRIGHT_GREP: group.grep,
-          THESISTRACE_TEST_IMAGE_SOURCE_PROJECT: sourceProject ?? '',
-          THESISTRACE_TEST_KEEP_IMAGES: sourceProject ? '0' : '1' },
-        stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
-      });
-      child.on('message', message => {
-        if (message?.type !== 'test-run-allocated') return;
-        try { project = validateTestProject(message.project); }
-        catch (error) { child.kill('SIGTERM'); reject(error); }
-      });
-      child.on('error', reject);
-      child.on('close', (code, signal) => resolveStatus(code ?? (signal === 'SIGTERM' ? 143 : 130)));
-    });
-    sourceProject ??= project;
-    results.push({ name: group.name, project, status, elapsed_ms: Date.now() - started });
-    writeFileSync(`${evidence}/results.json`, JSON.stringify(results, null, 2));
-    if (!project) break;
-  }
-} finally {
-  if (sourceProject) {
-    const cleanup = await new TestImages(sourceProject, execute).release();
-    cleanupFailed = cleanup.some(result => result.status !== 0);
-    writeFileSync(`${evidence}/cleanup.json`, JSON.stringify(cleanup, null, 2));
-  }
-}
-console.log(`E2E group results: ${evidence}/results.json`);
-process.exitCode = cancelled || (cleanupFailed || results.length !== groups.length || results.some(result => result.status !== 0) ? 1 : 0);
+await execute('pnpm', ['--dir', 'apps/web', 'build']);
+
+const directory = 'apps/web/worker/test';
+const files = [
+  'public-entry.e2e.mjs',
+  'cloud-factor.integration.mjs',
+  'cloud-portfolio.integration.mjs',
+  'completion-events.integration.mjs',
+  'experiment-ranking.integration.mjs',
+  'factor-backtest.integration.mjs',
+  'forward-tracking.integration.mjs',
+  'research-batches.integration.mjs',
+  'workspace-conversations.integration.mjs',
+].map(file => resolve(directory, file));
+process.env.THESISTRACE_TEST_DESKTOP = '1';
+process.env.THESISTRACE_TEST_EVIDENCE_DIR = evidence;
+const filter = process.env.THESISTRACE_TEST_PLAYWRIGHT_GREP;
+const tests = run({ files, concurrency: 1, ...(filter && { testNamePatterns: new RegExp(filter) }) });
+let matched = 0;
+tests.on('test:fail', () => { process.exitCode = 1; });
+tests.on('test:pass', data => {
+  if (!data.skip && !data.todo && !data.name.endsWith('.mjs')) matched++;
+});
+const consoleEvents = tests.pipe(new PassThrough({ objectMode: true }));
+const evidenceEvents = tests.pipe(new PassThrough({ objectMode: true }));
+await Promise.all([
+  pipeline(consoleEvents.compose(spec), process.stdout, { end: false }),
+  pipeline(evidenceEvents.compose(tap), createWriteStream(resolve(evidence, 'tests.tap'))),
+]);
+if (!matched && !process.exitCode) throw new Error('E2E selection matched no tests');
+console.log('Desktop E2E evidence:', evidence);

@@ -9,20 +9,20 @@ from uuid import uuid4
 import anyio
 import boto3
 import pytest
+from canonical_market_fixture import _canonical
 from core_runtime import (
     TEST_RESEARCHER,
     create_initialized_test_app,
     drop_product_schemas,
     isolated_core_settings,
 )
+from direct_strategy_fixture import SESSIONS
+from direct_strategy_fixture import command as direct_command
 from fastapi.testclient import TestClient
+from mcp_stdio_fixture import _mcp_client
 from psycopg.errors import RaiseException
 from pydantic import TypeAdapter
 from research_agent_mcp_runtime import field_catalog, publish_current_data
-from test_core_current_head_research_run_execution import _canonical
-from test_core_research_agent_mcp_runs import _mcp_client
-from test_python_direct_strategy import command as direct_command
-from test_python_framework_strategy import SESSIONS
 
 from thesistrace._postgres import PostgresDatabase, initialize_schemas
 from thesistrace._postgres.schema import verify_schemas
@@ -552,7 +552,7 @@ def test_published_results_survive_backup_upgrade_and_failed_transaction(tmp_pat
                 json={
                     "request_id": "rerun-weekly-portfolio",
                     "plan": {"plan_ref": periodic["plan_ref"]},
-                    "run": periodic["run"],
+                    "run": {key: periodic["run"][key] for key in ("period", "initial_state")},
                 },
             )
             assert rerun.status_code == 202, rerun.text
@@ -666,16 +666,18 @@ async def _read_both(rest, settings, tmp_path, ids, refs, track_id, checkpoint, 
             json={
                 "request_id": "same-strategy-at-close",
                 "plan": {"plan_ref": details["plan_ref"]},
-                "run": details["run"],
+                "run": {key: details["run"][key] for key in ("period", "initial_state")},
             },
         )
         assert start.status_code == 202, start.text
         assert runtime.research_runs.process_next()
         latest = rest.get("/api/experiments/" + start.json()["experiment_id"]).json()
         assert latest["state"] == "succeeded", latest
-        for ref, clock, expected, ret, loss in (
-            (refs[2], "post_open", ["1000.00", "900.00"], -0.1, 0.1),
-            (latest["result_ref"], "session_close", ["1200.00", "1250.00"], 0.25, 0),
+        for ref, clock, table, column, expected, ret, loss in (
+            (refs[2], "post_open", "portfolio_daily_account", "net_asset_value",
+             ["1000.00", "900.00"], -0.1, 0.1),
+            (latest["result_ref"], "session_close", "portfolio_return_curve", "strategy_return",
+             [0.2, 0.25], 0.25, 0),
         ):
             manifest = rest.get("/api/results/" + ref).json()
             assert manifest["valuation_basis"] == clock
@@ -686,14 +688,14 @@ async def _read_both(rest, settings, tmp_path, ids, refs, track_id, checkpoint, 
                 "read_result",
                 {
                     "result_ref": ref,
-                    "table": "portfolio_daily_account",
+                    "table": table,
                     "where": {"session": {"gte": SESSIONS[1]}},
-                    "select": ["net_asset_value"],
+                    "select": [column],
                 },
             )
             assert not result.is_error, result.structured_content
             assert [
-                r["values"]["net_asset_value"] for r in result.structured_content["rows"]
+                r["values"][column] for r in result.structured_content["rows"]
             ] == expected
             summary = rest.get("/api/results/" + ref + "/tables/portfolio_summary").json()
             metrics = {r["values"]["metric_id"]: r["values"]["value"] for r in summary["rows"]}

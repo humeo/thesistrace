@@ -4,8 +4,8 @@ import anyio
 import pytest
 from core_runtime import create_initialized_test_app, drop_product_schemas, isolated_core_settings
 from fastapi.testclient import TestClient
+from mcp_stdio_fixture import _mcp_client
 from research_agent_mcp_runtime import publish_current_data
-from test_core_research_agent_mcp_runs import _mcp_client
 from test_momentum_research import momentum_market
 from test_policy_backtest import monthly_cash
 

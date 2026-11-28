@@ -10,11 +10,14 @@ from psycopg.types.json import Jsonb
 from thesistrace._postgres import PostgresDatabase, SchemaError
 from thesistrace.entrypoints.runtime import CoreSettings, core_environment_is_configured
 from thesistrace.entrypoints.schema import CORE_SCHEMAS, initialize_core
+from thesistrace.research_access import ResearchActor
+from thesistrace.research_agent.pagination import ResearchAgentPagination
+from thesistrace.research_errors import ResearchOperationError
 from thesistrace.research_folder import (
-    CreateResearchFolder,
-    RenameResearchFolder,
     ResearchFolderService,
 )
+from thesistrace.research_management import FolderCommand, OwnerCommand, PageQuery
+from thesistrace.research_run.lists import ListSnapshots
 from thesistrace.researcher import ResearcherIdentity, ResearcherService
 
 RESEARCHER_A = ResearcherIdentity(
@@ -105,38 +108,29 @@ def test_research_folder_service_scopes_every_mutation_to_the_researcher(
     researcher_service = ResearcherService(ownership_database)
     researcher_service.bootstrap(RESEARCHER_A)
     researcher_service.bootstrap(RESEARCHER_B)
-    folders = ResearchFolderService(ownership_database)
-
-    created = folders.create(
-        RESEARCHER_A.researcher_id,
-        CreateResearchFolder(name="Signals"),
-    )
-
-    assert [item.id for item in folders.list(RESEARCHER_A.researcher_id).items] == [
-        "folder_default",
-        "folder_batch_research",
-        created.id,
+    folders = folder_service(ownership_database)
+    a = ResearchActor.owner(RESEARCHER_A.researcher_id)
+    b = ResearchActor.owner(RESEARCHER_B.researcher_id)
+    created = folders.create(a, FolderCommand(request_id="create", name="Signals"))
+    folder_id = created["folder_id"]
+    assert [item.folder_id for item in folders.list(a, PageQuery()).items] == [
+        "folder_default", folder_id,
     ]
-    assert [item.id for item in folders.list(RESEARCHER_B.researcher_id).items] == [
-        "folder_default",
-        "folder_batch_research",
-    ]
-    assert (
-        folders.rename(
-            RESEARCHER_B.researcher_id,
-            created.id,
-            RenameResearchFolder(name="Stolen"),
-        )
-        is None
-    )
-    assert folders.delete(RESEARCHER_B.researcher_id, created.id) is False
-    renamed = folders.rename(
-        RESEARCHER_A.researcher_id,
-        created.id,
-        RenameResearchFolder(name="Renamed"),
-    )
-    assert renamed is not None
-    assert renamed.name == "Renamed"
+    assert [item.folder_id for item in folders.list(b, PageQuery()).items] == ["folder_default"]
+    with pytest.raises(ResearchOperationError) as rename:
+        folders.rename(b, folder_id, FolderCommand(request_id="rename", name="Stolen"))
+    assert rename.value.response.error.code == "NOT_FOUND"
+    with pytest.raises(ResearchOperationError) as delete:
+        folders.delete(b, folder_id, OwnerCommand(request_id="delete"))
+    assert delete.value.response.error.code == "NOT_FOUND"
+    renamed = folders.rename(a, folder_id, FolderCommand(request_id="rename", name="Renamed"))
+    assert renamed["name"] == "Renamed"
+
+
+def folder_service(database):
+    return ResearchFolderService(database, ListSnapshots(
+        database, ResearchAgentPagination.from_database(database),
+    ))
 
 
 def test_schema_constraints_reject_every_cross_researcher_relationship(
@@ -147,9 +141,9 @@ def test_schema_constraints_reject_every_cross_researcher_relationship(
     service.bootstrap(RESEARCHER_B)
     _insert_run(ownership_database, RESEARCHER_A.researcher_id, "run-a")
     _insert_run(ownership_database, RESEARCHER_B.researcher_id, "run-b")
-    folder_only_b = ResearchFolderService(ownership_database).create(
-        RESEARCHER_B.researcher_id,
-        CreateResearchFolder(name="Only B"),
+    folder_only_b = folder_service(ownership_database).create(
+        ResearchActor.owner(RESEARCHER_B.researcher_id),
+        FolderCommand(request_id="only-b", name="Only B"),
     )
 
     with pytest.raises(ForeignKeyViolation):
@@ -157,7 +151,7 @@ def test_schema_constraints_reject_every_cross_researcher_relationship(
             ownership_database,
             RESEARCHER_A.researcher_id,
             "cross-folder-run",
-            folder_id=folder_only_b.id,
+            folder_id=folder_only_b["folder_id"],
         )
 
     with ownership_database.transaction() as transaction:

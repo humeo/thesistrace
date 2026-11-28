@@ -9,13 +9,12 @@ from core_runtime import (
     isolated_core_settings,
 )
 from fastapi.testclient import TestClient
+from mcp_http_fixture import _app, _DeterministicOAuthIssuer
+from mcp_stdio_fixture import _mcp_client
 from research_agent_mcp_runtime import (
-    assert_worker_succeeded,
     publish_current_data,
-    run_research_worker_once,
+    publish_next_core_research_run,
 )
-from test_core_research_agent_mcp_http import _app, _DeterministicOAuthIssuer
-from test_core_research_agent_mcp_runs import _mcp_client
 from test_momentum_research import momentum_market
 from test_policy_backtest import monthly_cash
 from test_research_plans import momentum
@@ -93,7 +92,7 @@ async def _exercise(rest, settings, days, tmp_path):
         eid = exp["experiment_id"]
         path = "/api/experiments/" + eid
         assert rest.delete(path, headers=delete_key).status_code == 409
-        assert_worker_succeeded(run_research_worker_once(settings))
+        publish_next_core_research_run(settings)
         before = await read("get_experiment", {"id": eid})
         assert before["folder_id"] == "folder_default"
         moved = rest.patch(

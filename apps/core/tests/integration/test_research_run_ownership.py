@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from uuid import UUID
 
-import anyio
 import pytest
 from psycopg.types.json import Jsonb
 from pydantic import TypeAdapter
@@ -16,7 +15,6 @@ from thesistrace.data.models import DatasetCoverage
 from thesistrace.entrypoints.runtime import CoreSettings
 from thesistrace.entrypoints.schema import CORE_SCHEMAS, initialize_core
 from thesistrace.research_run import (
-    OrganizeResearchRunCommand,
     ResearchRunAdmissionCommand,
     ResearchRunAdmissionConflict,
     ResearchRunCancelCommand,
@@ -111,12 +109,6 @@ def test_research_run_service_scopes_resources_receipts_and_cursors(
     assert service.get(RESEARCHER_A.researcher_id, run_a.id) == run_a
     assert service.get(RESEARCHER_A.researcher_id, run_b.id) is None
     assert service.get_detail(RESEARCHER_A.researcher_id, run_b.id) is None
-    assert service.organize(
-        RESEARCHER_A.researcher_id,
-        run_b.id,
-        OrganizeResearchRunCommand(name="Hidden"),
-    ) is None
-
     first_page = service.list(RESEARCHER_A.researcher_id, limit=1)
     assert len(first_page.items) == 1
     assert first_page.next_cursor is not None
@@ -190,6 +182,7 @@ def test_research_run_service_scopes_resources_receipts_and_cursors(
             transaction.execute(
                 "UPDATE research_runs.runs SET key_metrics = %s WHERE id = %s",
                 (Jsonb({"research_kind": "factor_evaluation",
+                        "rank_ic_by_horizon": {str(h): score for h in (1, 5, 20)},
                         "one_session_rank_ic": score, "five_session_rank_ic": score,
                         "twenty_session_rank_ic": score}), run.id),
             )
@@ -219,13 +212,6 @@ def test_research_run_service_scopes_resources_receipts_and_cursors(
         page = service.list_page(RESEARCHER_A.researcher_id, sort_by="five_session_rank_ic",
                                  sort_direction=direction)
         assert [item.id for item in page.items] == [run_a_second.id, run_a.id]
-
-    service.organize(RESEARCHER_A.researcher_id, run_a_second.id,
-                     OrganizeResearchRunCommand(name="Renamed Search Target"))
-    assert service.list_page(RESEARCHER_A.researcher_id, search="动量").total_count == 0
-    renamed = service.list_page(RESEARCHER_A.researcher_id, search="renamed")
-    assert [item.id for item in renamed.items] == [run_a_second.id]
-    assert service.list_page(RESEARCHER_A.researcher_id, search="成交量").total_count == 1
 
     cancelled_a = service.cancel(
         RESEARCHER_A.researcher_id,
@@ -528,44 +514,6 @@ def test_owned_global_top_ten_precedes_cursor_and_all_filters(ranked_records):
     assert service.list(RESEARCHER_A.researcher_id, **(query | {"status": "failed"})).items == []
     absent = service.list(RESEARCHER_A.researcher_id, **(query | {"universe": "top1000"}))
     assert absent.total_count == 0
-
-
-def test_stdio_mcp_discovers_query_schema_and_returns_global_top_ten(ranked_records, tmp_path):
-    import os
-    import sys
-    from pathlib import Path
-
-    from mcp.client import Client
-    from mcp.client.stdio import StdioServerParameters, stdio_client
-
-    _, records = ranked_records
-
-    async def exercise():
-        with (tmp_path / "mcp-query.stderr.log").open("w+") as errors:
-            async with Client(stdio_client(StdioServerParameters(
-                command=str(Path(sys.executable).with_name("thesistrace-research-agent-mcp")),
-                cwd=Path.cwd(), env={**os.environ,
-                    "THESISTRACE_RESEARCH_AGENT_RESEARCHER_ID": str(RESEARCHER_A.researcher_id)},
-            ), errlog=errors)) as client:
-                inventory = await client.list_tools()
-                tool = next(tool for tool in inventory.tools if tool.name == "list_research_runs")
-                assert {"search", "metric_filters", "sort_by", "research_period", "status"} <= (
-                    set(tool.input_schema["properties"]))
-                result = await client.call_tool("list_research_runs", {
-                    "research_kind": "strategy_backtest", "status": "succeeded",
-                    "sort_by": "sharpe", "sort_direction": "descending", "limit": 10,
-                    "metric_filters": [
-                        {"metric": "sharpe", "operator": "gte", "value": 1},
-                        {"metric": "maximum_drawdown", "operator": "lte", "value": 0.2}],
-                })
-                assert result.is_error is False
-                assert [item["id"] for item in result.structured_content["items"]] == records[:10]
-                assert result.structured_content["total_count"] == 10
-                invalid = await client.call_tool("list_research_runs", {"sort_by": "sharpe"})
-                assert invalid.is_error is True
-                assert "research_kind" in invalid.structured_content["issues"][0]["message"]
-
-    anyio.run(exercise)
 
 
 @pytest.mark.parametrize("direction", ["ascending", "descending"])

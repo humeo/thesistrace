@@ -5,13 +5,13 @@ import anyio
 import pytest
 from core_runtime import create_initialized_test_app, drop_product_schemas, isolated_core_settings
 from fastapi.testclient import TestClient
+from mcp_stdio_fixture import _mcp_client
 from research_agent_mcp_runtime import (
     _weekday_sessions,
     canonical_market,
     publish_current_data,
     publish_next_core_research_run,
 )
-from test_core_research_agent_mcp_runs import _mcp_client
 from test_research_plans import momentum
 
 from thesistrace.entrypoints.runtime import core_environment_is_configured

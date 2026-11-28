@@ -5,8 +5,8 @@ import pytest
 from core_runtime import create_initialized_test_app, drop_product_schemas, isolated_core_settings
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
+from mcp_stdio_fixture import _mcp_client
 from research_agent_mcp_runtime import publish_current_data
-from test_core_research_agent_mcp_runs import _mcp_client
 
 from thesistrace.entrypoints.runtime import core_environment_is_configured
 from thesistrace.entrypoints.schema import initialize_core

@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 import os
-import subprocess
-import sys
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
 
 import boto3
 from core_runtime import TEST_RESEARCHER, internal_api_origin
@@ -220,35 +217,6 @@ def publish_next_core_research_run(settings: CoreSettings) -> None:
 
     with open_core_runtime(settings) as runtime:
         assert runtime.research_runs.process_next()
-
-
-def run_research_worker_once(
-    settings: CoreSettings, *, role: str = "research"
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "thesistrace.entrypoints.worker",
-            "--role",
-            role,
-            "--once",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        cwd=Path.cwd(),
-        env={**os.environ, **core_environment(settings)},
-    )
-
-
-def assert_worker_succeeded(completed: subprocess.CompletedProcess[str]) -> None:
-    assert completed.returncode == 0, {
-        "returncode": completed.returncode,
-        "stdout": completed.stdout[-4096:],
-        "stderr": completed.stderr[-4096:],
-    }
 
 
 def core_environment(settings: CoreSettings) -> dict[str, str]:

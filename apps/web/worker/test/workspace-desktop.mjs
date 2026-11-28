@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {join} from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, expect } from "@playwright/test";
 import { preview } from "vite";
@@ -65,7 +66,7 @@ export async function checkBatchDesktop(t,session,project,chat,summary){
   await page.getByRole("button",{name:"批次成员"}).click();
   await expect(page.getByText("数据快照校验失败",{exact:false}).first()).toBeVisible();
   await expect(page.getByText("计算所需的历史数据不足",{exact:false}).first()).toBeVisible();
-  await page.screenshot({path:".local/issue-11/batch-summary.png"});
+  await page.screenshot({path:join(process.env.THESISTRACE_TEST_EVIDENCE_DIR ?? ".local/issue-11", "batch-summary.png")});
   await link.click();
   await expect(page).toHaveURL(new RegExp(succeeded.result_ref+"$"));
 }
@@ -79,7 +80,7 @@ export async function checkRankingDesktop(t,session){
   const winner=page.getByRole("row").filter({has:page.locator('a[href="/research?report=R1"],a[href^="/research?report=R1&"]')});
   await expect(winner.getByRole("cell",{name:/Rank IC\s+\+0\.080/})).toBeVisible();
   await expect(winner.getByText("2025-01-02 – 2025-06-30")).toBeVisible();
-  await page.screenshot({path:".local/issue-06/ranking.png"});
+  await page.screenshot({path:join(process.env.THESISTRACE_TEST_EVIDENCE_DIR ?? ".local/issue-06", "ranking.png")});
   await winner.getByRole("link").click();
   await expect(page.getByText("0.0800",{exact:true}).first()).toBeVisible();
   await page.goto(origin+"/research");
@@ -233,7 +234,7 @@ export async function checkTrackingDesktop(t,session,id,through){
   await expect(page.getByRole("heading",{name:"追踪报告"})).toBeVisible();
   await expect(page.getByText("本期累计收益",{exact:true})).toBeVisible();
   await expect(page.getByText("截至 "+through+" 收盘",{exact:true})).toBeVisible();
-  await page.screenshot({path:".local/issue-13/published-track.png"});
+  await page.screenshot({path:join(process.env.THESISTRACE_TEST_EVIDENCE_DIR ?? ".local/issue-13", "published-track.png")});
 }
 
 export async function checkFactorBacktestDesktop(t,session,reference,other,derived,thread){
@@ -257,7 +258,7 @@ export async function checkFactorBacktestDesktop(t,session,reference,other,deriv
     await expect(sources.last()).toHaveAttribute("href","/research?"+new URLSearchParams({report:ref}));
   }
   await expect(page).toHaveURL(original);
-  await page.screenshot({path:".local/issue-09/factor-backtest.png"});
+  await page.screenshot({path:join(process.env.THESISTRACE_TEST_EVIDENCE_DIR ?? ".local/issue-09", "factor-backtest.png")});
   await page.goto(origin+"/research?"+new URLSearchParams({experiment:derived}));
   await page.getByRole("tab",{name:"研究设置"}).click();
   await expect(page.getByText("1000000.00 CNY")).toBeVisible();

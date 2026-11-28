@@ -59,8 +59,8 @@ Domain documentation uses a single-context layout. See `docs/agents/domain.md`.
 |---|---|---|
 | `pnpm test` | Python/Node/各应用的快速测试、lint 和类型检查；涉及多个模块的日常快速检查 | 约 4 分 10 秒 |
 | `pnpm test:browser` | Web 组件在真实浏览器中的交互；组件行为变化时运行 | 约 17 秒 |
-| `pnpm test:integration` | Core、Auth、Agent 的真实依赖验证，含事务、权限和故障恢复；跨服务或依赖边界变化时运行 | 上轮累计约 22 分钟，含失败后的补跑，不是单次基线 |
-| `pnpm test:e2e` | 浏览器驱动的产品闭环，含分组隔离环境；关键流程或全面回归时运行 | 约 21 分 50 秒 |
+| `pnpm test:integration` | Core、Gateway、计算节点、Auth 和 Agent 的真实依赖验证，含事务、权限和故障恢复；跨服务或依赖边界变化时运行 | 上轮累计约 22 分钟，含失败后的补跑，不是单次基线 |
+| `pnpm test:e2e` | 桌面 Chromium 驱动当前工作区、Gateway 和计算节点，使用隔离数据；关键流程或全面回归时运行 | 约 2 分 57 秒，含 Web 生产构建 |
 | `pnpm test:image-smoke` | 构建镜像、初始化和服务健康、Caddy 路由、一条真实 API → Research Worker → Result 链路；容器和启动配置变化时运行 | 2026-09-08 实测约 4 分 04 秒，含缓存构建 41 秒、清理 23 秒 |
 | `pnpm test:image:qualification` | 完整镜像验收：故障注入、重启恢复、Operator 流程、日志与凭证边界，以及 Auth、Agent 和 Caddy 独立镜像检查；恢复、安全部署边界变化或发布资格验证时运行 | 拆分前同一完整覆盖约 14 分钟 |
 | `pnpm check` | 快速检查、浏览器组件、集成和 E2E 的完整产品回归；跨模块交付或明确要求全面验证时运行 | 各阶段串行累加 |
@@ -92,7 +92,7 @@ Core 完整集成入口会执行普通集成及专门的依赖重启阶段；不
 
 TuShare 固定原始值回归使用 `tests/fixtures/tushare-recorded-values/` 的本地样本，自动纳入 `pnpm test`。可定向运行 `uv run --project apps/core pytest -c apps/core/pyproject.toml --rootdir . apps/core/tests/adapters/test_tushare_recorded_values.py`。此测试完全离线，禁止网络连接，不读取 Token，也不自动更新基准。更新样本必须显式保存新原始值、参数、抓取时间及哈希，并独立核对差异；不得用当前实现输出覆盖预期值以消除失败。
 
-测试运行器在 `.local/test-runs/` 保存阶段命令、耗时、退出码和诊断证据，E2E 分组汇总在 `.local/e2e-runs/`。失败先读该次证据，再修复和复跑受影响范围；报告区分首次失败、修复后的通过以及未运行的链路。
+测试运行器在 `.local/test-runs/` 保存阶段命令、耗时、退出码和诊断证据，桌面 E2E 的 TAP 结果和截图在 `.local/e2e-runs/`。失败先读该次证据，再修复和复跑受影响范围；报告区分首次失败、修复后的通过以及未运行的链路。
 
 ### 云端发布资格测量
 

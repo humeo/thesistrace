@@ -1,8 +1,25 @@
 import type { Spec } from "@json-render/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import type { UserQuestion } from "./UserQuestionCard";
 import { request, RequestFailure } from "./workspace-request";
+
+export type QuestionAnswer = { option_ids: string[]; text: string };
+export type UserQuestion = {
+  id: number;
+  kind: "question";
+  question: string;
+  question_id: string;
+  target?: string;
+  mode: "approval" | "single_select" | "multi_select" | "free_text";
+  options: {
+    id: string;
+    label: string;
+    experiment_id?: string;
+    period?: { decision_from: string; decision_to: string };
+  }[];
+  closed?: boolean;
+  answer: QuestionAnswer | null;
+};
 
 export type Activity = { call_id: string; name: string; status: string; output: string; duration_ms?: number; truncated?: boolean };
 type Reference = {experiment_id: string; result_ref: string};

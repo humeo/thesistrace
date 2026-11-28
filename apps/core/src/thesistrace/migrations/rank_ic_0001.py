@@ -66,7 +66,9 @@ def migrate(
                     "research_kind": "factor_evaluation",
                     **load_metrics(row),
                 }
-            ).model_dump(exclude={"research_kind"})
+            ).model_dump(include={
+                "one_session_rank_ic", "five_session_rank_ic", "twenty_session_rank_ic",
+            })
             changes.append((Jsonb({**row["key_metrics"], **metrics}), row["id"]))
         report = {
             "migration": MIGRATION,

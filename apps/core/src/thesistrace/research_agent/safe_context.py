@@ -24,10 +24,13 @@ def safe_tool_call_context(
     resources = (
         ("run_id", "experiment_id", {"get_experiment", "cancel_experiment"}),
         ("batch_id", "batch_id", {"get_research_batch", "cancel_research_batch"}),
-        ("track_id", "forward_test_id", {"get_forward_test", "refresh_forward_test", "stop_forward_test"}),
+        ("track_id", "forward_test_id",
+         {"get_forward_test", "refresh_forward_test", "stop_forward_test"}),
     )
     for field, output_key, resource_calls in resources:
-        canonical = structured_response.get(output_key) if isinstance(structured_response, dict) else None
+        canonical = (
+            structured_response.get(output_key) if isinstance(structured_response, dict) else None
+        )
         if isinstance(canonical, str) and canonical:
             values[field] = (
                 canonical if is_safe_event_identifier(canonical)

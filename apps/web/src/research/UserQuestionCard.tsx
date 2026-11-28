@@ -7,15 +7,12 @@ import { Textarea } from "../components/ui/textarea";
 import {useMutation} from "@tanstack/react-query";
 import {useTranslation} from "../i18n";
 import {request} from "./workspace-request";
-
-type QuestionOption={id:string;label:string;experiment_id?:string;period?:{decision_from:string;decision_to:string}};
-type Answer={option_ids:string[];text:string};
-export type UserQuestion={id:number;kind:"question";question:string;question_id:string;target?:string;mode:"approval"|"single_select"|"multi_select"|"free_text";options:QuestionOption[];closed?:boolean;answer:Answer|null};
+import type { QuestionAnswer, UserQuestion } from "./useConversation";
 
 export function UserQuestionCard({item,url,refresh}:{item:UserQuestion;url:string;refresh:()=>Promise<unknown>}){
   const {t}=useTranslation("chat");
-  const [draft,setDraft]=React.useState<Answer>({option_ids:[],text:""});
-  const submit=useMutation({mutationFn:(answer:Answer)=>request(url+"/questions/"+encodeURIComponent(item.question_id)+"/answer",undefined,"POST",answer),onSuccess:refresh});
+  const [draft,setDraft]=React.useState<QuestionAnswer>({option_ids:[],text:""});
+  const submit=useMutation({mutationFn:(answer:QuestionAnswer)=>request(url+"/questions/"+encodeURIComponent(item.question_id)+"/answer",undefined,"POST",answer),onSuccess:refresh});
   const value=item.answer??draft,locked=!!item.answer||item.closed||submit.isPending;
   const options=item.options.map(o=>({value:o.id,label:o.period?
     o.label+" · "+o.period.decision_from+" – "+o.period.decision_to+" · "+o.experiment_id:o.label}));

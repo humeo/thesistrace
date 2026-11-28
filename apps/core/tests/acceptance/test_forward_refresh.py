@@ -6,14 +6,13 @@ import anyio
 import pytest
 from core_runtime import create_initialized_test_app, drop_product_schemas, isolated_core_settings
 from fastapi.testclient import TestClient
+from mcp_stdio_fixture import _mcp_client
 from research_agent_mcp_runtime import (
-    assert_worker_succeeded,
     field_catalog,
     omit_market_session,
     publish_current_data,
-    run_research_worker_once,
+    publish_next_core_research_run,
 )
-from test_core_research_agent_mcp_runs import _mcp_client
 from test_momentum_research import momentum_market
 from test_policy_backtest import monthly_cash
 
@@ -79,7 +78,9 @@ def test_refresh_revalues_the_same_lot_in_the_new_dataset_units(tmp_path):
                 )
                 refreshed = rest.post(route + "/refresh", json={"request_id": day}).json()
                 assert refreshed["outcome"] == "queued", refreshed
-                assert_worker_succeeded(run_research_worker_once(settings, role="tracking"))
+                assert runtime.forward_worker.process_next(
+                    capacity=settings.tracking_execution_memory_bytes,
+                )
                 tracker = rest.get(route).json()
                 assert tracker["decision_through"] == day, tracker
                 return tracker["result_ref"]
@@ -120,7 +121,7 @@ def test_refresh_revalues_the_same_lot_in_the_new_dataset_units(tmp_path):
             )
             child = rest.post("/api/experiments", json=strategy)
             assert child.status_code == 202, child.text
-            assert_worker_succeeded(run_research_worker_once(settings))
+            publish_next_core_research_run(settings)
             detail = rest.get("/api/experiments/" + child.json()["experiment_id"]).json()
             assert detail["state"] == "succeeded", detail
             report = rest.get("/api/results/" + detail["result_ref"]).json()
@@ -217,7 +218,9 @@ async def _advance(rest, settings, days, tmp_path):
                 )
                 retry = rest.post(route + "/refresh", json={"request_id": "restore"}).json()
                 assert retry["outcome"] == "queued" and retry["target"] == receipt["target"]
-            assert_worker_succeeded(run_research_worker_once(settings, role="tracking"))
+            assert runtime.forward_worker.process_next(
+                capacity=settings.tracking_execution_memory_bytes,
+            )
             detail = await call("get_forward_test", id=tid)
             assert detail["decision_through"] == day, detail
             manifest = await call("read_result", result_ref=detail["result_ref"])
@@ -310,7 +313,9 @@ async def _advance(rest, settings, days, tmp_path):
         resumed = rest.post(route + "/refresh", json={"request_id": "filled-gap"}).json()
         assert resumed["target"]["from_session"] == "2025-09-03"
         assert resumed["target"]["data_ref"] != receipt["target"]["data_ref"]
-        assert_worker_succeeded(run_research_worker_once(settings, role="tracking"))
+        assert runtime.forward_worker.process_next(
+            capacity=settings.tracking_execution_memory_bytes,
+        )
         assert rest.get(route).json()["decision_through"] == "2025-09-03"
         assert (
             rest.post(route + "/refresh", json={"request_id": "caught-up"}).json()["outcome"]

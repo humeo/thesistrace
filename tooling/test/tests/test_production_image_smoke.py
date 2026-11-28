@@ -369,7 +369,8 @@ def test_mcp_image_stdio_probe_requires_scoped_tools_and_clean_process_exit() ->
         Path(__file__).resolve().parents[3] / "tests" / "production_mcp_image_smoke.py"
     ).read_text()
 
-    contract = json.loads((Path(__file__).resolve().parents[3] / "docs/research-api.schema.json").read_text())
+    contract_path = Path(__file__).resolve().parents[3] / "docs/research-api.schema.json"
+    contract = json.loads(contract_path.read_text())
     assert smoke.SAFE_STDIO_TOOLS == set(contract["x-tools"]) - smoke.DANGEROUS_TOOLS
     assert "set(names) == SAFE_STDIO_TOOLS" in source
     assert "len(names) == len(SAFE_STDIO_TOOLS)" in source

@@ -14,7 +14,7 @@ export function owners(path, rules = suites) {
 }
 
 export function checkFiles(paths, rules = suites) {
-  return paths.filter(path => /(?:^|\/)test_[^/]+\.py$|\.(?:test|spec)\.(?:ts|tsx|mjs)$/.test(path))
+  return paths.filter(path => /(?:^|\/)test_[^/]+\.py$|\.(?:test|spec|e2e)\.(?:ts|tsx|mjs)$/.test(path))
     .flatMap(path => {
       const found = owners(path, rules);
       return found.length === 1 ? [] : [`${path}: expected one test suite, found ${found.join(', ') || 'none'}`];

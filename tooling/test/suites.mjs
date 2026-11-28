@@ -11,7 +11,7 @@ export const suites = {
   'gateway-worker': ['apps/web/worker/test/*.test.mjs'],
   'gateway-integration': ['apps/web/worker/test/*.integration.mjs'],
   'web-ui-ownership': ['apps/web/scripts/ui-ownership.test.mjs'],
-  'web-e2e': ['tests/e2e/**/*.spec.ts'],
+  'web-e2e': ['apps/web/worker/test/*.e2e.mjs'],
   'web-browser': ['apps/web/browser/**/*.spec.ts'],
   'test-tooling': ['tooling/**/*.test.mjs', 'tooling/test/tests/test_*.py'],
 };
@@ -25,7 +25,6 @@ export const quickCommands = [
   ['uv', ['run', '--project', 'apps/core', 'pytest', '-c', 'apps/core/pyproject.toml', '--rootdir', '.', '-q', '-m', 'bounded_process', 'apps/core/tests/kernel', 'apps/core/tests/entrypoints']],
   ...['typecheck', 'test', 'test:eval-preflight'].map(name => ['pnpm', ['--dir', 'apps/agent', name]]),
   ...['typecheck', 'test'].map(name => ['pnpm', ['--dir', 'apps/auth', name]]),
-  ['pnpm', ['exec', 'tsc', '-p', 'tests/tsconfig.json']],
   ['pnpm', ['--dir', 'apps/web', 'check:ui-ownership']],
   ['node', ['--test', 'apps/web/worker/test/*.test.mjs']],
   ...['typecheck', 'test:shell'].map(name => ['pnpm', ['--dir', 'apps/web', name]]),

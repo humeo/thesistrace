@@ -12,6 +12,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
+
 from thesistrace.research_kernel.batch_program import PreparedProgramBlock
 from thesistrace.research_kernel.daily_strategy import prepare_daily_strategy
 from thesistrace.research_kernel.direct_strategy import PythonProgram

@@ -67,7 +67,7 @@ def _request_status(url: str, *, headers: dict[str, str] | None = None) -> int:
     not core_environment_is_configured(),
     reason="the isolated Core PostgreSQL/RustFS runtime is not configured",
 )
-def test_http_and_worker_process_restarts_reopen_one_prepared_head(tmp_path: Path) -> None:
+def test_http_process_restart_reopens_one_prepared_head(tmp_path: Path) -> None:
     settings = replace(
         CoreSettings.from_environment(),
         data_mount=tmp_path,
@@ -111,9 +111,7 @@ def test_http_and_worker_process_restarts_reopen_one_prepared_head(tmp_path: Pat
     }
     environment.pop("THESISTRACE_TUSHARE_TOKEN", None)
     api_command = shutil.which("thesistrace-core-api")
-    worker_command = shutil.which("thesistrace-core-worker")
     assert api_command is not None
-    assert worker_command is not None
     expected_overview = {
         "market_coverage": {"start": "2026-08-07", "end": "2026-08-07"},
         "financial_coverage": None,
@@ -138,18 +136,10 @@ def test_http_and_worker_process_restarts_reopen_one_prepared_head(tmp_path: Pat
     }
 
     first_overview = None
-    for role in ("research", "tracking"):
+    for _ in range(2):
         port = _free_port()
-        worker_environment = {
-            key: value
-            for key, value in environment.items()
-            if not key.startswith("THESISTRACE_MCP_")
-        }
-        worker_environment["THESISTRACE_INTERNAL_API_ORIGIN"] = (
-            f"http://127.0.0.1:{port}"
-        )
         api_environment = {
-            **worker_environment,
+            **environment,
             "THESISTRACE_INTERNAL_API_ORIGIN": f"http://127.0.0.1:{port}",
             "THESISTRACE_MCP_ALLOWED_HOSTS": json.dumps([f"127.0.0.1:{port}"]),
             "THESISTRACE_MCP_ALLOWED_ORIGINS": json.dumps(["https://core.test"]),
@@ -178,16 +168,6 @@ def test_http_and_worker_process_restarts_reopen_one_prepared_head(tmp_path: Pat
             assert _request_json(f"http://127.0.0.1:{port}/health/live") == {
                 "status": "ok"
             }
-            worker = subprocess.run(
-                [worker_command, "--role", role, "--once"],
-                cwd=ROOT,
-                env=worker_environment,
-                capture_output=True,
-                text=True,
-                timeout=120,
-                check=False,
-            )
-            assert worker.returncode == 0, worker.stderr
             overview = _request_json(
                 f"http://127.0.0.1:{port}/api/data",
                 headers=auth_headers,

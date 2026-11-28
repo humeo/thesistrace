@@ -5,11 +5,11 @@ import pytest
 from core_runtime import create_initialized_test_app, drop_product_schemas, isolated_core_settings
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
+from mcp_stdio_fixture import _mcp_client
 from research_agent_mcp_runtime import (
     publish_current_data,
     publish_next_core_research_run,
 )
-from test_core_research_agent_mcp_runs import _mcp_client
 from test_research_plans import momentum
 
 from thesistrace.entrypoints.runtime import core_environment_is_configured
@@ -279,8 +279,8 @@ async def _restricted_reads(rest, settings, id, ref):
     from uuid import uuid4
 
     from core_runtime import TEST_RESEARCHER
-    from test_core_research_agent_mcp_http import _app, _DeterministicOAuthIssuer
-    from test_core_research_agent_mcp_http import _mcp_client as http_mcp
+    from mcp_http_fixture import _app, _DeterministicOAuthIssuer
+    from mcp_http_fixture import _mcp_client as http_mcp
 
     from thesistrace.entrypoints.http import research_session_actor
     from thesistrace.research_access import ResearchActor, ResearchScope

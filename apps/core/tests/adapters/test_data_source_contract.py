@@ -82,8 +82,8 @@ def test_live_tushare_gate_is_separate_from_the_default_gate(
     default_gate = package["scripts"]["check"]
     live_gate = package["scripts"]["check:live-tushare"]
 
-    assert "apps/core/tools/check_live_tushare.py" not in default_gate
-    assert "uv run --project apps/core python apps/core/tools/check_live_tushare.py" in live_gate
+    assert "live-tushare" not in default_gate
+    assert live_gate == "node tooling/config/cli.mjs live-tushare"
 
     replay = ReplayTushareProvider(
         Path(__file__).resolve().parents[4] / "tests/fixtures" / "tushare-bootstrap-replay-v2.json"

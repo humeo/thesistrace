@@ -5,13 +5,12 @@ import anyio
 import pytest
 from core_runtime import create_initialized_test_app, drop_product_schemas, isolated_core_settings
 from fastapi.testclient import TestClient
+from mcp_stdio_fixture import _mcp_client
 from research_agent_mcp_runtime import (
-    assert_worker_succeeded,
     omit_market_session,
     publish_current_data,
-    run_research_worker_once,
+    publish_next_core_research_run,
 )
-from test_core_research_agent_mcp_runs import _mcp_client
 from test_momentum_research import momentum_market
 from test_policy_backtest import monthly_cash
 
@@ -70,7 +69,7 @@ async def _handover(rest, settings, days, tmp_path):
     }
     submitted = rest.post("/api/experiments", json=source)
     assert submitted.status_code == 202, submitted.text
-    assert_worker_succeeded(run_research_worker_once(settings))
+    publish_next_core_research_run(settings)
     source_detail = rest.get("/api/experiments/" + submitted.json()["experiment_id"]).json()
     assert source_detail["state"] == "succeeded", source_detail
     source_ref = source_detail["result_ref"]
@@ -108,7 +107,7 @@ async def _handover(rest, settings, days, tmp_path):
             assert rest.post("/api/research-plans/validate", json=validation).json() == preview
             command["expected_compile_hash"] = preview["compile_hash"]
             receipt = await call("run_experiment", command)
-            assert_worker_succeeded(run_research_worker_once(settings))
+            publish_next_core_research_run(settings)
             detail = rest.get("/api/experiments/" + receipt["experiment_id"]).json()
             assert detail["state"] == "succeeded", detail
             ref = detail["result_ref"]
@@ -127,19 +126,13 @@ async def _handover(rest, settings, days, tmp_path):
             "net_asset_value": "1100.00",
         }
         assert manifest["benchmark_baseline"]["level"] == 110
+        assert manifest["closing_valuation"]["net_asset_value"] == "1200.00"
+        assert manifest["closing_valuation"]["cash"] == "0.00"
         for name, columns, expected in [
             (
-                "portfolio_daily_account",
-                ["cash", "net_asset_value", "daily_return", "fees", "benchmark_return"],
-                [
-                    {
-                        "cash": "0.00",
-                        "net_asset_value": "1200.00",
-                        "daily_return": pytest.approx(1 / 11),
-                        "fees": "0.00",
-                        "benchmark_return": 0.1,
-                    }
-                ],
+                "portfolio_return_curve",
+                ["strategy_return", "benchmark_return"],
+                [{"strategy_return": pytest.approx(1 / 11), "benchmark_return": 0.1}],
             ),
             (
                 "terminal_holdings",
@@ -223,13 +216,16 @@ async def _handover(rest, settings, days, tmp_path):
         assert carried_report["return_baseline"] == {
             "as_of": days[24] + "T15:00:00+08:00", "net_asset_value": "985.00",
         }
-        daily = await call("read_result", {
-            "result_ref": carried_ref, "table": "portfolio_daily_account",
-            "select": ["net_asset_value"],
+        assert carried_report["closing_valuation"]["net_asset_value"] == "960.00"
+        curve = await call("read_result", {
+            "result_ref": carried_ref, "table": "portfolio_return_curve",
+            "select": ["strategy_return"],
         })
-        assert rest.get(f"/api/results/{carried_ref}/tables/portfolio_daily_account",
-                        params={"select": ["net_asset_value"]}).json() == daily
-        assert [r["values"]["net_asset_value"] for r in daily["rows"]] == ["960.00"]
+        assert rest.get(f"/api/results/{carried_ref}/tables/portfolio_return_curve",
+                        params={"select": ["strategy_return"]}).json() == curve
+        assert [r["values"]["strategy_return"] for r in curve["rows"]] == [
+            pytest.approx(960 / 985 - 1)
+        ]
 
         # Day 24 is still a verified suspension; day 23 now has an unexplained gap.
         for row in suspended["trading_states"]:
@@ -266,17 +262,18 @@ async def _check_hold_interval(run_and_read, rest, mcp, source, target, days):
     assert report["return_baseline"]["net_asset_value"] == "1100.00"
     assert report["account_snapshot"]["as_of"] == days[25] + "T15:00:00+08:00"
     assert report["account_snapshot"]["cash"] == "0.00"
-    fields = ["session", "cash", "net_asset_value", "fees"]
+    fields = ["session", "strategy_return"]
     daily = await mcp.call_tool(
-        "read_result", {"result_ref": ref, "table": "portfolio_daily_account", "select": fields}
+        "read_result", {"result_ref": ref, "table": "portfolio_return_curve", "select": fields}
     )
     assert daily.structured_content == rest.get(
-        f"/api/results/{ref}/tables/portfolio_daily_account", params={"select": fields}
+        f"/api/results/{ref}/tables/portfolio_return_curve", params={"select": fields}
     ).json()
     assert [r["values"] for r in daily.structured_content["rows"]] == [
-        {"session": days[24], "cash": "0.00", "net_asset_value": "1200.00", "fees": "0.00"},
-        {"session": days[25], "cash": "0.00", "net_asset_value": "960.00", "fees": "0.00"},
+        {"session": days[24], "strategy_return": pytest.approx(1200 / 1100 - 1)},
+        {"session": days[25], "strategy_return": pytest.approx(960 / 1100 - 1)},
     ]
+    assert report["closing_valuation"]["net_asset_value"] == "960.00"
     events = rest.get("/api/evidence/" + _execution_evidence(report)).json()
     assert events["availability"] == "available" and events["rows"] == []
     shares = rest.get(
@@ -295,11 +292,11 @@ async def _check_hold_interval(run_and_read, rest, mcp, source, target, days):
     assert result["return_baseline"] == {
         "as_of": days[25] + "T15:00:00+08:00", "net_asset_value": "960.00",
     }
-    summary = rest.get(f"/api/results/{ref}/tables/portfolio_daily_account",
-                       params={"select": ["session", "daily_return", "net_asset_value"]}).json()
-    assert [r["values"] for r in summary["rows"]] == [
-        {"session": days[26], "daily_return": pytest.approx(950 / 960 - 1),
-         "net_asset_value": "950.00"},
+    assert result["closing_valuation"]["net_asset_value"] == "950.00"
+    curve = rest.get(f"/api/results/{ref}/tables/portfolio_return_curve",
+                     params={"select": ["session", "strategy_return"]}).json()
+    assert [r["values"] for r in curve["rows"]] == [
+        {"session": days[26], "strategy_return": pytest.approx(950 / 960 - 1)},
     ]
 
 
@@ -318,8 +315,8 @@ async def _account_permissions(rest, settings, target):
     from uuid import uuid4
 
     from core_runtime import TEST_RESEARCHER
-    from test_core_research_agent_mcp_http import _app, _DeterministicOAuthIssuer
-    from test_core_research_agent_mcp_http import _mcp_client as http_mcp
+    from mcp_http_fixture import _app, _DeterministicOAuthIssuer
+    from mcp_http_fixture import _mcp_client as http_mcp
 
     from thesistrace.entrypoints.http import research_session_actor
     from thesistrace.research_access import ResearchActor, ResearchScope
@@ -385,7 +382,7 @@ def test_switching_adjustment_units_preserves_the_settled_account(
             source["plan"]["task"]["strategy"]["execution"]["cost_model_ref"] = "zero_costs_v1"
             submitted = rest.post("/api/experiments", json=source)
             assert submitted.status_code == 202, submitted.text
-            assert_worker_succeeded(run_research_worker_once(settings))
+            publish_next_core_research_run(settings)
             detail = rest.get("/api/experiments/" + submitted.json()["experiment_id"]).json()
             account = rest.get("/api/results/" + detail["result_ref"]).json()["account_snapshot"]
             assert account["cash"] == "0.00"
@@ -423,7 +420,7 @@ async def _check_rebased_account(rest, settings, target, tmp_path):
     async with _mcp_client(settings, tmp_path / "rebased-account.stderr.log") as mcp:
         submission = await mcp.call_tool("run_experiment", target)
         assert not submission.is_error, submission.structured_content
-        assert_worker_succeeded(run_research_worker_once(settings))
+        publish_next_core_research_run(settings)
         eid = submission.structured_content["experiment_id"]
         detail = rest.get("/api/experiments/" + eid).json()
         assert detail["state"] == "succeeded", detail
@@ -504,7 +501,7 @@ def test_handover_uses_the_settled_close_and_the_exchange_calendar(tmp_path):
                 run["run"]["period"].update(decision_to=days[20], observe_through=cutoff)
                 receipt = rest.post("/api/experiments", json=run)
                 assert receipt.status_code == 202, receipt.text
-                assert_worker_succeeded(run_research_worker_once(settings))
+                publish_next_core_research_run(settings)
                 detail = rest.get("/api/experiments/" + receipt.json()["experiment_id"]).json()
                 report = rest.get("/api/results/" + detail["result_ref"]).json()
                 assert report["account_snapshot"]["as_of"] == cutoff
@@ -513,6 +510,17 @@ def test_handover_uses_the_settled_close_and_the_exchange_calendar(tmp_path):
             monday = settle("monday-close", cat, days[20] + "T15:00:00+08:00")
             at_open = settle("tuesday-open", cat, days[21] + "T09:30:00+08:00")
             tuesday = settle("tuesday-close", cat, days[21] + "T15:00:00+08:00")
+            async def reject_open_account():
+                async with _mcp_client(settings, tmp_path / "unsettled.log") as mcp:
+                    command = monthly_cash(cat, days)
+                    command["request_id"] = "unsettled-open"
+                    command["run"].update(
+                        initial_state={"kind": "snapshot", "account_ref": at_open},
+                        period={"decision_from": days[22], "decision_to": days[22]},
+                    )
+                    await _assert_rejected_run(rest, mcp, command)
+
+            anyio.run(reject_open_account)
             sparse = momentum_market()
             omit_market_session(sparse, days[22])
             _suspend_first_stock(sparse, days[23])
@@ -523,7 +531,6 @@ def test_handover_uses_the_settled_close_and_the_exchange_calendar(tmp_path):
             async def check_calendar():
                 async with _mcp_client(settings, tmp_path / "calendar.log") as mcp:
                     for catalog, account, start, end, field in [
-                        (cat, at_open, 22, 22, "initial_state/account_ref"),
                         (revised, tuesday, 23, 23, "initial_state/account_ref"),
                         (revised, monday, 21, 23, "period"),
                         (revised, suspended_close, 24, 24, "initial_state/account_ref"),
@@ -563,7 +570,7 @@ def test_gains_on_settled_assets_can_exceed_the_new_cash_contribution_limit(tmp_
             source["plan"]["task"]["strategy"]["execution"]["cost_model_ref"] = "zero_costs_v1"
             a = rest.post("/api/experiments", json=source)
             assert a.status_code == 202, a.text
-            assert_worker_succeeded(run_research_worker_once(settings))
+            publish_next_core_research_run(settings)
             a_ref = rest.get("/api/experiments/" + a.json()["experiment_id"]).json()["result_ref"]
             account = rest.get("/api/results/" + a_ref).json()["account_snapshot"]
             assert account["cash"] == "999999000.00"
@@ -575,7 +582,7 @@ def test_gains_on_settled_assets_can_exceed_the_new_cash_contribution_limit(tmp_
             )
             b = rest.post("/api/experiments", json=target)
             assert b.status_code == 202, b.text
-            assert_worker_succeeded(run_research_worker_once(settings))
+            publish_next_core_research_run(settings)
             detail = rest.get("/api/experiments/" + b.json()["experiment_id"]).json()
             assert detail["state"] == "succeeded", detail
             report = rest.get("/api/results/" + detail["result_ref"]).json()
@@ -627,7 +634,7 @@ async def _risk_programs(rest, settings, days, tmp_path):
     }
     seed = rest.post("/api/experiments", json=source)
     assert seed.status_code == 202, seed.text
-    assert_worker_succeeded(run_research_worker_once(settings))
+    publish_next_core_research_run(settings)
     ref = rest.get("/api/experiments/" + seed.json()["experiment_id"]).json()["result_ref"]
     account = rest.get("/api/results/" + ref).json()["account_snapshot"]["account_ref"]
     checks = [
@@ -660,7 +667,7 @@ async def _risk_programs(rest, settings, days, tmp_path):
             )
             receipt = await mcp.call_tool("run_experiment", command)
             assert not receipt.is_error, receipt.structured_content
-            assert_worker_succeeded(run_research_worker_once(settings))
+            publish_next_core_research_run(settings)
             detail = rest.get(
                 "/api/experiments/" + receipt.structured_content["experiment_id"]
             ).json()
@@ -670,13 +677,13 @@ async def _risk_programs(rest, settings, days, tmp_path):
             assert result.structured_content["return_baseline"]["net_asset_value"] == "800.00"
             assert result.structured_content["account_snapshot"]["cash"] == "720.00"
             page = rest.get(
-                "/api/results/" + ref + "/tables/portfolio_daily_account",
-                params={"select": ["session", "cash", "positions_value"]},
+                "/api/results/" + ref + "/tables/portfolio_return_curve",
+                params={"select": ["session", "strategy_return"]},
             ).json()
             assert [r["values"] for r in page["rows"]] == [
-                {"session": days[24], "cash": "0.00", "positions_value": "800.00"},
-                {"session": days[25], "cash": "0.00", "positions_value": "720.00"},
-                {"session": days[26], "cash": "720.00", "positions_value": "0.00"},
+                {"session": days[24], "strategy_return": 0},
+                {"session": days[25], "strategy_return": pytest.approx(-0.1)},
+                {"session": days[26], "strategy_return": pytest.approx(-0.1)},
             ]
             fills = await mcp.call_tool(
                 "read_evidence",

@@ -5,12 +5,11 @@ import anyio
 import pytest
 from core_runtime import create_initialized_test_app, drop_product_schemas, isolated_core_settings
 from fastapi.testclient import TestClient
+from mcp_stdio_fixture import _mcp_client
 from research_agent_mcp_runtime import (
-    assert_worker_succeeded,
     publish_current_data,
-    run_research_worker_once,
+    publish_next_core_research_run,
 )
-from test_core_research_agent_mcp_runs import _mcp_client
 from test_momentum_research import momentum_market
 from test_research_plans import momentum
 
@@ -49,7 +48,7 @@ async def _compare(rest, settings, days, tmp_path):
                 response = rest.post("/api/experiments", json=args)
                 assert response.status_code == 202, response.text
                 receipt = response.json()
-            assert_worker_succeeded(run_research_worker_once(settings))
+            publish_next_core_research_run(settings)
             detail = await tool(
                 "get_experiment", {"id": receipt["experiment_id"], "include_plan": True}
             )
@@ -61,18 +60,9 @@ async def _compare(rest, settings, days, tmp_path):
         )
         signal = source["signals"]["subject"]
         src_ref = source["result_ref"]
-        with rest.app.state.core_runtime.database.transaction() as tx:
-            tx.execute(
-                "UPDATE publication.payload_retention SET "
-                "published_at=published_at-interval '8 days', "
-                "expires_at=expires_at-interval '8 days' WHERE manifest_sha256=%s",
-                (src_ref,),
-            )
         manifest = await tool("read_result", {"result_ref": src_ref})
-        assert (
-            next(t for t in manifest["tables"] if t["name"] == "factor_samples")["availability"]
-            == "expired"
-        )
+        assert "factor_samples" not in {t["name"] for t in manifest["tables"]}
+        assert rest.get(f"/api/evidence/factor_samples.{src_ref}").status_code == 404
         strategy = {
             "language_version": 1,
             "catalog_ref": catalog["catalog_ref"],
@@ -119,11 +109,7 @@ async def _compare(rest, settings, days, tmp_path):
             expected = sorted([f"{i:06}.SZ" for i in [winner, *range(4, 12)]])
             assert sorted(r["values"]["asset"] for r in holdings["rows"]) == expected
             assert all(r["values"]["shares"] == 9900 for r in holdings["rows"])
-            days = rest.get(
-                f"/api/results/{ref}/tables/portfolio_daily_account",
-                params={"select": ["net_asset_value"]},
-            ).json()["rows"]
-            assert days[-1]["values"]["net_asset_value"] == expected_nav
+            assert manifest["closing_valuation"]["net_asset_value"] == expected_nav
             evidence = next(
                 t["evidence_ref"] for t in manifest["tables"] if t["name"] == "execution_events"
             )
@@ -263,7 +249,7 @@ def test_ranked_targets_settle_only_observed_opens(tmp_path):
                 }
                 submitted = rest.post("/api/experiments", json=args)
                 assert submitted.status_code == 202, submitted.text
-                assert_worker_succeeded(run_research_worker_once(settings))
+                publish_next_core_research_run(settings)
                 detail = rest.get("/api/experiments/" + submitted.json()["experiment_id"]).json()
                 if clock == "unknown":
                     assert detail["state"] == "failed" and detail["result_ref"] is None
@@ -359,7 +345,7 @@ def test_later_sale_yields_a_pending_rebalance_before_cash_is_known(tmp_path):
                 args["request_id"] = "stage-" + clock.replace(":", "")
                 receipt = rest.post("/api/experiments", json=args)
                 assert receipt.status_code == 202, receipt.text
-                assert_worker_succeeded(run_research_worker_once(settings))
+                publish_next_core_research_run(settings)
                 detail = rest.get("/api/experiments/" + receipt.json()["experiment_id"]).json()
                 assert detail["state"] == "succeeded", detail
                 report = rest.get("/api/results/" + detail["result_ref"]).json()

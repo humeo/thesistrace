@@ -658,4 +658,4 @@ MCP 的 `run_experiment → get_experiment → read_result` 和 REST 的 `POST /
 
 现有 MCP 注册表声明了 21 个工具。目标工具集见第 3 节，按业务操作和授权逐项切换。编写参考归入目录，单公式诊断归入方案预检，历史及前瞻报告统一按 `result_ref` 读取。批次保留提交、查询和取消，子任务使用同一套编译与受理规则。文件夹由 MCP 列出、由研究者 REST 管理。当前数据重跑通过 `plan_ref` 和新的 `RunSpec` 表达。原跟踪的推进和故障后续算在新契约中统一由手动刷新受理。停止保留独立入口。[当前工具清单](../apps/core/src/thesistrace/research_agent/registry.py) · [批次契约](../apps/core/src/thesistrace/research_batch/models.py)
 
-切换以同一套业务场景验收 REST 和 MCP。先在现有公开契约下完成模块提取，待目标契约覆盖对应能力后切换公开入口和 Agent 后端的工具名、写操作识别及契约测试。历史数据通过带起止版本、备份、回滚和重复执行验证的显式迁移补充定义与引用。既有运行 ID、清单哈希和来源校验保留，历史未采集的逐股样本标记为 `not_recorded`。部署时只提供当期契约。[Agent 工具调用策略](../apps/agent/src/research-code-mode.ts) · [跨进程 MCP 场景](../apps/core/tests/acceptance/test_core_research_agent_mcp_runs.py)
+切换以同一套业务场景验收 REST 和 MCP。先在现有公开契约下完成模块提取，待目标契约覆盖对应能力后切换公开入口和 Agent 后端的工具名、写操作识别及契约测试。历史数据通过带起止版本、备份、回滚和重复执行验证的显式迁移补充定义与引用。既有运行 ID、清单哈希和来源校验保留，历史未采集的逐股样本标记为 `not_recorded`。部署时只提供当期契约。[Agent 工具调用策略](../apps/agent/src/research-code-mode.ts) · [跨进程 MCP 场景](../apps/core/tests/acceptance/test_momentum_research.py)

@@ -241,6 +241,6 @@ AIP-160 反而建议可扩展的字符串过滤语言。这是一个值得保留
 
 ### 验证证据的当前边界
 
-已检查现有[指标排序与 Ownership 集成测试](../../apps/core/tests/integration/test_research_run_ownership.py)、[MCP 分页验收](../../apps/core/tests/acceptance/test_core_research_agent_mcp_runs.py)和[Agent eval 定义](../../apps/agent/src/research-eval.ts)。这些证明有可复用的测试入口与 Fixtures；本次没有重新运行它们，也不能把它们当成新查询契约已通过的证据。
+已检查现有[指标排序与 Ownership 集成测试](../../apps/core/tests/integration/test_research_run_ownership.py)、[MCP 分页验收](../../apps/core/tests/acceptance/test_research_catalog.py)和[Agent eval 定义](../../apps/agent/src/research-eval.ts)。这些证明有可复用的测试入口与 Fixtures；本次没有重新运行它们，也不能把它们当成新查询契约已通过的证据。
 
 现有 Agent eval outcome 主要覆盖创建、纠错、轮询、追踪和解释结果，尚无研究集合查询/排名场景。实施时需要固定包含旧记录高分、NULL、重名、跨 Researcher、不同区间和多页的已知样本，核对真实结果与口径，再独立测模型任务成功率、成本和时延。

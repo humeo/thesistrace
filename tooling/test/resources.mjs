@@ -43,7 +43,6 @@ export class TestRun {
     this.keep_environment = options.keepEnvironment ?? false;
     this.keep_images = ambient.THESISTRACE_TEST_KEEP_IMAGES === '1';
     this.source_project = ambient.THESISTRACE_TEST_IMAGE_SOURCE_PROJECT;
-    this.playwright_grep = ambient.THESISTRACE_TEST_PLAYWRIGHT_GREP;
     this.ambient = deterministicEnvironment(ambient);
     this.controller = new AbortController();
     this.interrupted_status = 0;

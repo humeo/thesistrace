@@ -4,7 +4,6 @@ import ast
 import errno
 import json
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -588,6 +587,7 @@ def test_core_has_one_operational_output_schema_and_no_log_files() -> None:
         "migrations/billing_0011.py",  # Explicit quota migration receipt.
         "migrations/research_search_0010.py",  # Explicit migration CLI JSON receipt.
         "migrations/financial_disclosures_0005.py",  # Explicit data-preserving migration receipt.
+        "entrypoints/market.py",  # Operator-facing market update receipt.
         "migrations/rank_ic_0001.py",  # Explicit migration CLI JSON receipt.
         "migrations/research_contract_cutover.py",  # Explicit scoped retirement CLI receipt.
         "migrations/published_generations_0012.py",
@@ -896,7 +896,7 @@ def test_rustfs_startup_and_restart_wait_for_the_writable_s3_api() -> None:
     assert "is_transient_s3_error" in probe
     for mode, phase_prefix, next_phase in (
         ("integration", "integration", "integration-auth-initialization"),
-        ("e2e", "e2e", "e2e-initializers"),
+        ("agent-eval", "e2e", "e2e-initializers"),
         ("image-smoke", "image-smoke", "image-smoke-initializers"),
         ("image-qualification", "image-smoke", "image-smoke-initializers"),
     ):
@@ -1051,8 +1051,6 @@ def test_shared_browser_control_fixtures_do_not_depend_on_docker_exec() -> None:
     runner = "\n".join(
         (ROOT / "tooling/test" / name).read_text() for name in ("resources.mjs", "environment.mjs")
     )
-    fault_proxy = (ROOT / "tests" / "e2e" / "fault-proxy.ts").read_text()
-    auth_fixture = (ROOT / "tests" / "e2e" / "auth-fixture.ts").read_text()
     auth_control = (ROOT / "apps/auth" / "test-fixtures" / "auth-control.mjs").read_text()
     session_provisioner = (
         ROOT / "apps/auth" / "test-fixtures" / "provision-image-smoke-session.mjs"
@@ -1080,10 +1078,6 @@ def test_shared_browser_control_fixtures_do_not_depend_on_docker_exec() -> None:
     assert "'auth-exchange-proxy': ['auth_proxy_port', 8250]" in runner
     assert "'mcp-fault-proxy': ['mcp_proxy_port', 8150]" in runner
 
-    assert '"docker"' not in fault_proxy
-    assert '"curl"' in fault_proxy
-    assert '"docker"' not in auth_fixture
-    assert '"curl"' in auth_fixture
     assert 'THESISTRACE_ENVIRONMENT !== "test"' in auth_control
     assert '"/__test/provision-session"' in auth_control
     assert '"/__test/operator"' in auth_control
@@ -1386,108 +1380,6 @@ def test_integration_runtime_validates_starts_host_tests_and_cleans(
     assert f"docker volume rm {project_name}_benchmark-data\n" in commands
 
 
-def test_e2e_runtime_starts_full_topology_and_runs_only_host_playwright(
-    tmp_path: Path,
-) -> None:
-    package = json.loads((ROOT / "package.json").read_text())
-    assert package["scripts"]["test:e2e"] == "node tooling/test/run-e2e.mjs"
-    command_log, environment = _fake_test_runtime_commands(tmp_path)
-
-    completed = subprocess.run(
-        [ROOT / "tooling" / "test" / "cli.mjs", "e2e"],
-        cwd=ROOT,
-        env=environment,
-        capture_output=True,
-        check=False,
-        text=True,
-    )
-
-    assert completed.returncode == 0, completed.stderr
-    project_name = completed.stdout.splitlines()[1].removeprefix("Compose project: ")
-    commands = command_log.read_text()
-    assert commands.index("config --quiet") < commands.index("up --detach")
-    assert commands.count("build initialize auth-initialize agent web\n") == 1
-    assert (
-        f"docker image tag {project_name}-initialize {project_name}-api\n" in commands
-    )
-    for role in (
-        "research-worker",
-        "batch-research-worker",
-        "tracking-worker",
-    ):
-        assert (
-            f"docker image tag {project_name}-initialize {project_name}-{role}\n"
-            in commands
-        )
-    assert (
-        "up --detach --no-build --wait --wait-timeout 300 postgres rustfs\n" in commands
-    )
-    assert "up --detach --no-build initialize auth-initialize\n" in commands
-    assert "wait initialize auth-initialize\n" in commands
-    assert (
-        "up --detach --no-build --wait --wait-timeout 300 "
-        "auth auth-fixture-control agent api research-worker "
-        "batch-research-worker tracking-worker web\n" in commands
-    )
-    assert "--build" not in commands
-    assert "uv run thesistrace-initialize" not in commands
-    run_id = project_name.removeprefix("thesistrace-test-")
-    metadata = (tmp_path / "runs" / run_id / "run.txt").read_text()
-    public_origin = next(
-        line.removeprefix("public_origin=")
-        for line in metadata.splitlines()
-        if line.startswith("public_origin=")
-    )
-    assert (
-        f"pnpm exec playwright test --config tests/playwright.config.ts origin={public_origin}"
-        in commands
-    )
-    assert "thesistrace-api" not in commands
-    assert "thesistrace-worker" not in commands
-    assert "vite --host" not in commands
-    for service in (
-        "api",
-        "research-worker",
-        "batch-research-worker",
-        "tracking-worker",
-        "initialize",
-        "agent",
-        "auth",
-        "web",
-    ):
-        assert f"docker image rm {project_name}-{service}\n" in commands
-    assert "down --volumes --remove-orphans" in commands
-
-
-def test_e2e_secret_scope_fails_closed_when_container_inspection_fails(
-    tmp_path: Path,
-) -> None:
-    command_log, environment = _fake_test_runtime_commands(tmp_path)
-    environment["FAKE_ENV_INSPECT_FAILURE_TARGET"] = "api"
-
-    completed = subprocess.run(
-        [ROOT / "tooling" / "test" / "cli.mjs", "e2e"],
-        cwd=ROOT,
-        env=environment,
-        capture_output=True,
-        check=False,
-        text=True,
-    )
-
-    assert completed.returncode != 0
-    commands = command_log.read_text()
-    assert "inspect --format {{range .Config.Env}}" in commands
-    assert (
-        "pnpm exec playwright test --config tests/playwright.config.ts" not in commands
-    )
-    run_id = completed.stdout.splitlines()[0].removeprefix("Test run: ")
-    metadata = (tmp_path / "runs" / run_id / "run.txt").read_text()
-    assert any(
-        line.startswith("phase=e2e-tushare-secret-scope ") and not line.endswith("status=0")
-        for line in metadata.splitlines()
-    )
-
-
 def test_standard_and_release_gates_delegate_without_repeating_the_standard_gate() -> (
     None
 ):
@@ -1563,8 +1455,6 @@ def test_image_smoke_provisions_auth_inside_the_private_compose_network(
     assert "auth auth-fixture-control api research-worker" in commands
     provisioner = (ROOT / "apps/core/tests/acceptance/provision_image_smoke_auth.py").read_text()
     overlay = (ROOT / "deploy/compose.image-smoke.yaml").read_text()
-    browser_fixture = (ROOT / "tests/e2e/auth-fixture.ts").read_text()
-    assert 'authFixtureRequest("/__test/resend-emails"' in browser_fixture
     assert (
         "auth-fixture-control:\n    networks:\n      - default\n      - edge" in overlay
     )
@@ -1616,50 +1506,6 @@ def test_search_performance_runs_only_against_its_isolated_postgres(tmp_path: Pa
     assert "long_research_qualification.py" not in commands
     assert "thesistrace-dev" not in commands
     assert "down --volumes" in commands
-
-
-def test_performance_reprovisions_an_authenticated_researcher_after_each_reset(
-    tmp_path: Path,
-) -> None:
-    command_log, environment = _fake_test_runtime_commands(tmp_path)
-
-    completed = subprocess.run(
-        [ROOT / "tooling" / "test" / "cli.mjs", "performance"],
-        cwd=ROOT,
-        env=environment,
-        capture_output=True,
-        check=False,
-        text=True,
-    )
-
-    assert completed.returncode == 0, completed.stderr
-    commands = command_log.read_text()
-    benchmark_samples = 2 * 5 * 2 + 2
-    assert (
-        commands.count("up --detach --no-build --wait --wait-timeout 120 auth api\n")
-        == benchmark_samples
-    )
-    provision_lines = [
-        line for line in commands.splitlines() if "provision_image_smoke_auth.py" in line
-    ]
-    assert len(provision_lines) == benchmark_samples
-
-    overlay = (ROOT / "deploy" / "compose.image-smoke.yaml").read_text()
-    qualification = (
-        ROOT / "apps/core" / "benchmarks" / "long_research_qualification.py"
-    ).read_text()
-    research_worker = overlay.split("  research-worker:\n", maxsplit=1)[1].split(
-        "  batch-research-worker:\n", maxsplit=1
-    )[0]
-    assert "THESISTRACE_TEST_AUTH_SESSION_FILE: /smoke-secrets/auth-session.json" in (
-        research_worker
-    )
-    assert "${THESISTRACE_TEST_SECRET_DIR}:/smoke-secrets:ro" in research_worker
-    assert "_ensure_researcher_bootstrap(api_origin)" in qualification
-    assert 'headers = {"Cookie": _auth_session()["cookie"]}' in qualification
-    assert 'headers["Origin"]' in qualification
-    assert "is_research_execution_chunk_received_event(event, run_id)" in qualification
-    assert 'event.get("resource_id") == run_id' not in qualification
 
 
 def test_long_research_performance_stops_after_the_first_failed_sample(
@@ -2057,39 +1903,6 @@ def test_web_assets_do_not_depend_on_the_public_network() -> None:
     assert '@import url("http' not in active_web_source
 
 
-def test_failed_e2e_groups_playwright_and_compose_evidence_before_cleanup(
-    tmp_path: Path,
-) -> None:
-    command_log, environment = _fake_test_runtime_commands(tmp_path)
-    environment["FAKE_PLAYWRIGHT_STATUS"] = "6"
-
-    completed = subprocess.run(
-        [ROOT / "tooling" / "test" / "cli.mjs", "e2e"],
-        cwd=ROOT,
-        env=environment,
-        capture_output=True,
-        check=False,
-        text=True,
-    )
-
-    assert completed.returncode == 6
-    run_id = completed.stdout.splitlines()[0].removeprefix("Test run: ")
-    evidence = tmp_path / "runs" / run_id / "evidence"
-    assert (evidence / "playwright-report" / "index.html").exists()
-    failure = evidence / "playwright-results" / "failure"
-    assert (failure / "trace.zip").exists()
-    assert (failure / "test-failed-1.png").exists()
-    assert (failure / "video.webm").exists()
-    assert (evidence / "compose-ps.txt").exists()
-    assert (evidence / "compose-logs.txt").exists()
-    assert (evidence / "container-inspect.txt").exists()
-    commands = command_log.read_text()
-    assert commands.index(
-        "pnpm exec playwright test --config tests/playwright.config.ts"
-    ) < commands.index("ps --all")
-    assert commands.index("ps --all") < commands.index("down --volumes")
-
-
 def test_failed_integration_captures_evidence_before_default_cleanup(
     tmp_path: Path,
 ) -> None:
@@ -2446,25 +2259,6 @@ def test_current_architecture_documents_only_the_active_data_and_schema_contract
         "Rerun always creates a new ResearchRun ID using exactly",
     ):
         assert obsolete not in architecture
-
-
-def test_e2e_gateway_rejects_exposed_private_readiness(tmp_path: Path) -> None:
-    command_log, environment = _fake_test_runtime_commands(tmp_path)
-    environment["FAKE_PUBLIC_HEALTH_EXPOSED"] = "1"
-    completed = subprocess.run(
-        [ROOT / "tooling/test/cli.mjs", "e2e"],
-        cwd=ROOT,
-        env=environment,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert completed.returncode == 1
-    assert "pnpm exec playwright test" not in command_log.read_text()
-    run_id = completed.stdout.splitlines()[0].removeprefix("Test run: ")
-    metadata = (tmp_path / "runs" / run_id / "run.txt").read_text()
-    assert re.search(r"phase=e2e-caddy-single-origin seconds=\d+ status=1", metadata)
-    assert "cleanup_status=0" in metadata
 
 
 def test_short_image_smoke_exercises_startup_without_qualification(

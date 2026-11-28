@@ -91,14 +91,12 @@ def test_console_serves_only_current_workspace_routes() -> None:
     web = ROOT / "apps/web"
     route_source = (web / "src/research/PublishedResearchWorkspace.tsx").read_text()
     main = (web / "src/main.tsx").read_text()
-    browser = (ROOT / "tests/playwright.config.ts").read_text()
+    browser = (web / "playwright.browser.config.ts").read_text()
     vite = (web / "vite.config.ts").read_text()
     assert 'import("./research/PublishedResearchWorkspace")' in main
     assert set(re.findall(r'<Route path="([^"]+)"', route_source)) == {
         "/workspace", "/research", "/data", "/daily-tracks", "*"
     }
-    assert "THESISTRACE_TEST_WEB_ORIGIN" in browser
-    assert "THESISTRACE_TEST_EVIDENCE_DIR" in browser
     assert "retain-on-failure" in browser
     assert "noSnippets: true" in browser
     assert "webServer" not in browser

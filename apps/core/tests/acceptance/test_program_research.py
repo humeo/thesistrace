@@ -4,12 +4,11 @@ import anyio
 import pytest
 from core_runtime import create_initialized_test_app, drop_product_schemas, isolated_core_settings
 from fastapi.testclient import TestClient
+from mcp_stdio_fixture import _mcp_client
 from research_agent_mcp_runtime import (
-    assert_worker_succeeded,
     publish_current_data,
-    run_research_worker_once,
+    publish_next_core_research_run,
 )
-from test_core_research_agent_mcp_runs import _mcp_client
 from test_momentum_research import momentum_market
 from test_policy_backtest import monthly_cash
 from test_research_plans import momentum
@@ -123,7 +122,7 @@ async def _programs(rest, settings, days, tmp_path):
             payload = {**args, "plan": plan, "request_id": key}
             accepted = rest.post("/api/experiments", json=payload)
             assert accepted.status_code == 202, accepted.text
-            assert_worker_succeeded(run_research_worker_once(settings))
+            publish_next_core_research_run(settings)
             detail = await call("get_experiment", {"id": accepted.json()["experiment_id"]})
             assert detail["state"] == "succeeded", detail
             manifest = await call("read_result", {"result_ref": detail["result_ref"]})
@@ -164,7 +163,7 @@ async def _programs(rest, settings, days, tmp_path):
         )
         accepted = rest.post("/api/experiments", json={**unknown, "request_id": "unknown-dynamic"})
         assert accepted.status_code == 202, accepted.text
-        assert_worker_succeeded(run_research_worker_once(settings))
+        publish_next_core_research_run(settings)
         failed = await call("get_experiment", {"id": accepted.json()["experiment_id"]})
         assert failed["state"] == "failed" and failed["result_ref"] is None
         assert failed["error"]["issues"][0]["code"] == "OPEN_TIME_UNVERIFIABLE"
@@ -205,18 +204,21 @@ async def _programs(rest, settings, days, tmp_path):
         detail_ref = d["result_ref"]
         daily = {
             "result_ref": detail_ref,
-            "table": "portfolio_daily_account",
-            "select": ["session", "cash", "net_asset_value"],
+            "table": "portfolio_return_curve",
+            "select": ["session", "strategy_return"],
         }
         days_table = await call("read_result", daily)
         assert (
             days_table
             == rest.get(
-                f"/api/results/{detail_ref}/tables/portfolio_daily_account",
+                f"/api/results/{detail_ref}/tables/portfolio_return_curve",
                 params={"select": daily["select"]},
             ).json()
         )
-        assert days_table["rows"][-1]["values"]["net_asset_value"] == "4999.70"
+        assert manifest["closing_valuation"]["net_asset_value"] == "4999.70"
+        assert days_table["rows"][-1]["values"]["strategy_return"] == pytest.approx(
+            4999.7 / 5000 - 1
+        )
         events_ref = next(
             item["evidence_ref"]
             for item in manifest["tables"]

@@ -475,34 +475,3 @@ def _ready_orphan_scan(database):
             "UPDATE publication.maintenance_state SET next_due_at = now() + interval '1 day' "
             "WHERE job <> 'orphan_scan'"
         )
-
-
-def test_six_idle_product_processes_never_list_publication_objects(core_settings):
-    _reset_core_schemas(core_settings)
-    program = """
-import boto3
-from thesistrace.entrypoints.worker import main
-original = boto3.client
-def client(*args, **kwargs):
-    result = original(*args, **kwargs)
-    def reject(**unused):
-        raise RuntimeError('idle product Worker attempted an object listing')
-    result.meta.events.register('before-call.s3.ListObjectsV2', reject)
-    return result
-boto3.client = client
-main()
-"""
-
-    def poll(role):
-        result = subprocess.run(
-            [sys.executable, "-c", program, "--role", role, "--once"],
-            env={**os.environ, "THESISTRACE_INTERNAL_API_ORIGIN": "http://127.0.0.1:1"},
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        assert result.returncode == 0, result.stderr
-        assert "attempted an object listing" not in result.stderr
-
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        list(pool.map(poll, ["research"] * 3 + ["batch-research"] * 2 + ["tracking"]))

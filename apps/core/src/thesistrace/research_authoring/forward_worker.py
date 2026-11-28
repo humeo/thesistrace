@@ -20,7 +20,7 @@ from thesistrace.research_run.execution import (
     SupervisedResearchExecutor,
 )
 from thesistrace.research_run.planning import ResearchChunkCapacityError
-from thesistrace.research_run.reporting import continue_portfolio_report, report_tables
+from thesistrace.research_run.reporting import continue_portfolio_report
 from thesistrace.research_run.service import ResearchRunAdmissionRejected
 from thesistrace.research_run.versions import record_result
 from thesistrace.strategy_evidence import strategy_event_payload_names
@@ -202,6 +202,7 @@ class ForwardWorker:
             or snapshot.generation_manifest_sha256 != job["planning_data_generation_id"]
         ):
             raise ResearchExecutionError("Tracking plan or market generation changed")
+        frozen = frozen.model_copy(update={"evidence_policy": origin["evidence_policy"]})
         if frozen.program_terms is None:
             command = command.model_copy(
                 update={"config": {**command.config, "forward_plan_ref": frozen.plan_ref}}
@@ -284,15 +285,6 @@ class ForwardWorker:
                         job["target_end_session"].isoformat(),
                         chunk["final_values"]["terminal_strategy_state"],
                     )
-                report["tables"].append(
-                    {
-                        **report_tables()["input_versions"],
-                        "window": report["coverage"]["window"],
-                        "availability": "available",
-                        "expires_at": None,
-                        "evidence_ref": None,
-                    }
-                )
                 payloads["research_report"] = JsonPayload(report)
                 provenance = {
                     "forward_test_id": track["id"],

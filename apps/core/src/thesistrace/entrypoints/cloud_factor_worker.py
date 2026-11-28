@@ -14,10 +14,10 @@ from thesistrace.data.generation_store import GenerationStoreError, MountedGener
 from thesistrace.data.market_catalog import locked_market_directory, read_current
 from thesistrace.data.published_dataset import pinned_published_dataset
 from thesistrace.entrypoints.cloud_node import LeaseLost, active_lease, node_clients
+from thesistrace.entrypoints.cloud_portfolio import run_portfolio
 from thesistrace.publication.serialization import canonical_json_bytes
 from thesistrace.research_kernel.factor import FactorDataError
 from thesistrace.research_run.cloud_factor import calculate_factor, stage_factor
-from thesistrace.research_run.cloud_portfolio import run_portfolio
 from thesistrace.research_run.execution import (
     ResearchExecutionError,
     ResearchExecutionInsufficientWarmup,

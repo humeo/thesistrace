@@ -1,5 +1,6 @@
 import hashlib
 from pathlib import Path
+from uuid import uuid4
 from zipfile import ZipFile
 
 import boto3
@@ -33,6 +34,27 @@ def core_settings() -> CoreSettings:
     if not core_environment_is_configured():
         pytest.skip("the isolated Core PostgreSQL/RustFS runtime is not configured")
     return CoreSettings.from_environment()
+
+
+@pytest.fixture
+def indicator_database(core_settings):
+    from thesistrace._postgres import PostgresDatabase
+    from thesistrace.entrypoints.schema import initialize_core
+
+    initialize_core(core_settings.database_url)
+    database = PostgresDatabase(core_settings.database_url)
+    database.open()
+    instrument = "indicator-" + uuid4().hex
+    try:
+        yield database, instrument
+    finally:
+        try:
+            with database.transaction() as tx:
+                for table in ("financial_report_targets", "financial_indicator_reconciliation",
+                              "financial_indicator_collections"):
+                    tx.execute(f"DELETE FROM data.{table} WHERE instrument_id=%s", (instrument,))
+        finally:
+            database.close()
 
 
 @pytest.fixture

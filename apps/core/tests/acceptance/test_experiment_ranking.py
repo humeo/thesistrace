@@ -10,13 +10,12 @@ from core_runtime import (
     isolated_core_settings,
 )
 from fastapi.testclient import TestClient
+from mcp_stdio_fixture import _mcp_client
 from psycopg.types.json import Jsonb
 from research_agent_mcp_runtime import (
-    assert_worker_succeeded,
     publish_current_data,
-    run_research_worker_once,
+    publish_next_core_research_run,
 )
-from test_core_research_agent_mcp_runs import _mcp_client
 from test_momentum_research import momentum_market
 from test_research_plans import momentum
 
@@ -55,7 +54,7 @@ def test_all_published_horizons_can_rank_and_open_their_original_report(ranked_b
         "/api/experiments", json={"request_id": "all-horizons", "plan": draft["plan"], "run": run}
     )
     assert response.status_code == 202, response.text
-    assert_worker_succeeded(run_research_worker_once(settings))
+    publish_next_core_research_run(settings)
     detail = rest.get("/api/experiments/" + response.json()["experiment_id"]).json()
     assert detail["state"] == "succeeded", detail
     assert [v["key"]["horizon_sessions"] for v in detail["metrics"]] == list(range(1, 65))

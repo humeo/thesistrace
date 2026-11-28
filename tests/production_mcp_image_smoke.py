@@ -243,7 +243,8 @@ async def _http_before() -> dict[str, object]:
         ), "http_result_contract")
         signal = {
             "expression": FORMULA, "universe_ref": "top300", "decision_at": "after_close",
-            "direction": "higher_is_better", "missing": "exclude_and_count", "neutralization": "none",
+            "direction": "higher_is_better", "missing": "exclude_and_count",
+            "neutralization": "none",
         }
         plan = {
             "language_version": 1, "catalog_ref": catalog["catalog_ref"],
@@ -304,7 +305,9 @@ async def _http_after(run_id: str) -> dict[str, object]:
         second = _successful_content(await _call_tool(
             client, "read_result", {**query, "cursor": next_page}, transport="streamable_http",
         ), "http_result_contract")
-        _require(len(second["rows"]) == 1 and second["rows"] != first["rows"], "http_result_contract")
+        _require(
+            len(second["rows"]) == 1 and second["rows"] != first["rows"], "http_result_contract"
+        )
         _require(
             len(json.dumps(summary, separators=(",", ":")).encode()) < 256 * 1024,
             "http_result_contract",
@@ -350,7 +353,9 @@ async def _poll_run_until_succeeded(
                     statuses.append(status)
                 if status == "succeeded":
                     result_ref = detail.get("result_ref")
-                    _require(isinstance(result_ref, str) and bool(result_ref), "http_result_contract")
+                    _require(
+                        isinstance(result_ref, str) and bool(result_ref), "http_result_contract"
+                    )
                     break
                 _require(status in {"queued", "running"}, "http_result_contract")
                 remaining = max(0.0, deadline - anyio.current_time())

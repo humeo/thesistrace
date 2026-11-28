@@ -6,12 +6,11 @@ import anyio
 import pytest
 from core_runtime import create_initialized_test_app, drop_product_schemas, isolated_core_settings
 from fastapi.testclient import TestClient
+from mcp_stdio_fixture import _mcp_client
 from research_agent_mcp_runtime import (
-    assert_worker_succeeded,
     publish_current_data,
-    run_research_worker_once,
+    publish_next_core_research_run,
 )
-from test_core_research_agent_mcp_runs import _mcp_client
 from test_momentum_research import momentum_market
 from test_policy_backtest import monthly_cash
 from test_research_plans import momentum
@@ -104,7 +103,7 @@ async def _batch(rest, settings, days, tmp_path):
             assert tx.execute("SELECT count(*) n FROM research_runs.runs").fetchone()["n"] == 0
         solo = rest.post("/api/experiments", json=cash)
         assert solo.status_code == 202, solo.text
-        assert_worker_succeeded(run_research_worker_once(settings))
+        publish_next_core_research_run(settings)
         a = report(solo.json()["experiment_id"])
         assert a["account_snapshot"]["cash"] == "3999.70"
         first = await call("submit_research_batch", batch)
@@ -160,11 +159,11 @@ async def _batch(rest, settings, days, tmp_path):
             )
             assert data["rows"][0]["values"]["horizon_sessions"] == (5, 2)[index]
             if index == 0:
-                evidence = next(t for t in result["tables"] if t["name"] == "factor_samples")
-                samples = await call(
-                    "read_evidence", {"evidence_ref": evidence["evidence_ref"], "limit": 2}
-                )
-                assert samples["availability"] == "available" and len(samples["rows"]) == 2
+                assert "factor_samples" not in {table["name"] for table in result["tables"]}
+                stats = await call("read_result", {
+                    "result_ref": result["result_ref"], "table": "factor_daily_stats", "limit": 2,
+                })
+                assert len(stats["rows"]) == 2
         sweep = deepcopy(batch)
         sweep.update(batch_kind="strategy_sweep", request_id="signal-sweep")
         sweep["items"][0]["plan"]["task"]["strategy"]["policy"] = {

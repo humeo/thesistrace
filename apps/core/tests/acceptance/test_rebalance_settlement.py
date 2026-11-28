@@ -5,12 +5,11 @@ import anyio
 import pytest
 from core_runtime import create_initialized_test_app, drop_product_schemas, isolated_core_settings
 from fastapi.testclient import TestClient
+from mcp_stdio_fixture import _mcp_client
 from research_agent_mcp_runtime import (
-    assert_worker_succeeded,
     publish_current_data,
-    run_research_worker_once,
+    publish_next_core_research_run,
 )
-from test_core_research_agent_mcp_runs import _mcp_client
 from test_momentum_research import momentum_market
 from test_policy_backtest import monthly_cash
 from test_research_plans import momentum
@@ -111,7 +110,7 @@ async def _verify_rotation(rest, settings, days, case, tmp_path):
     strategy["policy"].update(asset=stock, amount=f"{shares * 10:.2f}")
     seed_receipt = rest.post("/api/experiments", json=seed)
     assert seed_receipt.status_code == 202, seed_receipt.text
-    assert_worker_succeeded(run_research_worker_once(settings))
+    publish_next_core_research_run(settings)
     detail = rest.get("/api/experiments/" + seed_receipt.json()["experiment_id"]).json()
     assert detail["state"] == "succeeded", detail
     account = rest.get("/api/results/" + detail["result_ref"]).json()["account_snapshot"]
@@ -153,7 +152,7 @@ async def _verify_rotation(rest, settings, days, case, tmp_path):
                 if transport == "mcp"
                 else rest.post("/api/experiments", json=args).json()
             )
-            assert_worker_succeeded(run_research_worker_once(settings))
+            publish_next_core_research_run(settings)
             result = await call("get_experiment", {"id": receipt["experiment_id"]})
             assert result == rest.get("/api/experiments/" + receipt["experiment_id"]).json()
             assert result["state"] == "succeeded", result
@@ -174,17 +173,7 @@ async def _verify_rotation(rest, settings, days, case, tmp_path):
                 holdings, cash, nav = {winner: 100, "000003.SZ": 100}, "0.00", "2000.00"
             for table, columns in [
                 ("terminal_holdings", ["asset", "shares", "sellable_shares", "close_value"]),
-                (
-                    "portfolio_daily_account",
-                    [
-                        "session",
-                        "cash",
-                        "net_asset_value",
-                        "positions_value",
-                        "fees",
-                        "daily_return",
-                    ],
-                ),
+                ("portfolio_return_curve", ["session", "strategy_return"]),
             ]:
                 page = await call(
                     "read_result", {"result_ref": ref, "table": table, "select": columns}
@@ -215,11 +204,20 @@ async def _verify_rotation(rest, settings, days, case, tmp_path):
                         fee = "0.90" if opening else "1.26"
                     assert [row["session"] for row in values] == [days[20], days[21]]
                     base = Decimal(shares * 10 + reserve)
-                    assert values[-1] == {
-                        "session": days[21],
-                        "cash": cash,
-                        "net_asset_value": nav,
+                    assert values[-1]["strategy_return"] == pytest.approx(
+                        float(Decimal(nav) / base - 1), rel=0, abs=1e-12,
+                    )
+                    manifest = await call("read_result", {"result_ref": ref})
+                    assert manifest["closing_valuation"] == {
+                        "cash": cash, "net_asset_value": nav,
                         "positions_value": f"{Decimal(nav) - Decimal(cash):.2f}",
-                        "fees": fee,
-                        "daily_return": pytest.approx(float(Decimal(nav) / base - 1), rel=0, abs=1e-12),
                     }
+                    totals = await call(
+                        "read_result",
+                        {"result_ref": ref, "table": "portfolio_summary",
+                         "select": ["metric_id", "value"]},
+                    )
+                    metrics = {
+                        row["values"]["metric_id"]: row["values"]["value"] for row in totals["rows"]
+                    }
+                    assert metrics["total_fees"] == pytest.approx(float(fee))

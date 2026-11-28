@@ -5,8 +5,8 @@ import anyio
 import pytest
 from core_runtime import create_initialized_test_app, drop_product_schemas, isolated_core_settings
 from fastapi.testclient import TestClient
-from research_agent_mcp_runtime import assert_worker_succeeded, run_research_worker_once
-from test_core_research_agent_mcp_http import _app, _DeterministicOAuthIssuer, _mcp_client
+from mcp_http_fixture import _app, _DeterministicOAuthIssuer, _mcp_client
+from research_agent_mcp_runtime import publish_next_core_research_run
 from test_forward_refresh import publish_tracking_data
 from test_policy_backtest import monthly_cash
 
@@ -101,9 +101,16 @@ async def _exercise(rest, delegate, issuer, days, settings):
             "run": run,
             "derived_from": {"kind": "forward_result", "result_ref": refs[0]},
         }
+        missing_folder = {
+            **command, "request_id": "tracked-account-missing-folder", "folder_id": "missing",
+        }
+        for _ in range(2):
+            refusal = await mcp.call_tool("run_experiment", missing_folder)
+            error = refusal.structured_content["error"]
+            assert (error["code"], error["path"]) == ("NOT_FOUND", "/folder_id")
         child = await call("run_experiment", command)
         assert (await call("run_experiment", command)) == {**child, "replayed": True}
-        assert_worker_succeeded(run_research_worker_once(settings))
+        publish_next_core_research_run(settings)
         detail = rest.get("/api/experiments/" + child["experiment_id"]).json()
         assert detail["state"] == "succeeded", detail
         result = "/api/results/" + detail["result_ref"]
@@ -143,6 +150,8 @@ async def _exercise(rest, delegate, issuer, days, settings):
 
         expiry = retention()
         issuer.replace_grant(token, ("research:read", "research:execute"))
+        refusal = await mcp.call_tool("run_experiment", missing_folder)
+        assert refusal.structured_content["error"]["code"] == "FORBIDDEN"
         revoked = await mcp.call_tool(
             "read_result",
             {

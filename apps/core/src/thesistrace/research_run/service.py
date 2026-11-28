@@ -1222,7 +1222,9 @@ class ResearchRunService:
     ) -> ResearchRunAdmissionOutcome:
         fingerprint = request_fingerprint or _admission_fingerprint(command)
         try:
-            return self._admit_with_outcome(researcher_id, command, prepare, fingerprint)
+            return self._admit_with_outcome(
+                researcher_id, command, prepare, fingerprint, source_grants
+            )
         except ResearchRunAdmissionRejected as error:
             return self._record_admission_rejection(
                 researcher_id,
@@ -1248,6 +1250,7 @@ class ResearchRunService:
         command: ResearchRunSubmissionCommand,
         prepare: Callable[[], PreparedResearchRunAdmission] | None,
         fingerprint: str,
+        source_grants: Sequence[Sequence[str]],
     ) -> ResearchRunAdmissionOutcome:
         if self._compile_formula is None or self._current_dataset is None:
             raise RuntimeError("ResearchRun admission dependencies are not configured")
@@ -1312,13 +1315,9 @@ class ResearchRunService:
                     ],
                     replayed=False,
                 )
-                _insert_admission_receipt(
-                    transaction,
-                    researcher_id=researcher_id,
-                    request_id=command.request_id,
-                    request_fingerprint=fingerprint,
-                    run_id=None,
-                    outcome=rejection.model_dump(mode="json", exclude={"replayed"}),
+                _insert_rejection(
+                    transaction, researcher_id, command.request_id, fingerprint,
+                    rejection, source_grants,
                 )
                 return rejection
             row = self.admit_prepared_child_in_transaction(
@@ -1451,16 +1450,9 @@ class ResearchRunService:
                     request_fingerprint=request_fingerprint,
                     replayed=True,
                 )
-            _insert_admission_receipt(
-                transaction,
-                researcher_id=researcher_id,
-                request_id=command.request_id,
-                request_fingerprint=request_fingerprint,
-                run_id=None,
-                outcome={
-                    **rejection.model_dump(mode="json", exclude={"replayed"}),
-                    "source_grants": list(source_grants),
-                },
+            _insert_rejection(
+                transaction, researcher_id, command.request_id, request_fingerprint,
+                rejection, source_grants,
             )
         return rejection
 
@@ -4066,9 +4058,34 @@ def _admission_receipt(
         SELECT fingerprint, '{"outcome":"accepted"}'::jsonb, outcome->'summary'->>'id',
                NULL, NULL, NULL, NULL, outcome FROM research_runs.owner_receipts
         WHERE researcher_id=%s AND request_id=%s AND operation='deleted_submission'
+        UNION ALL
+        SELECT fingerprint, outcome, NULL, NULL, NULL, NULL, NULL, NULL
+        FROM research_runs.owner_receipts
+        WHERE researcher_id=%s AND request_id=%s AND operation='rejected_submission'
         """,
-        (researcher_id, request_id, researcher_id, request_id),
+        (researcher_id, request_id, researcher_id, request_id, researcher_id, request_id),
     ).fetchone()
+
+
+def _insert_rejection(
+    tx: PostgresTransaction,
+    owner: UUID,
+    request_id: str,
+    fingerprint: str,
+    rejection: ResearchRunAdmissionRejectedOutcome,
+    source_grants: Sequence[Sequence[str]],
+) -> None:
+    # The owner receipt keeps the permissions needed to replay a source-backed refusal.
+    outcome = {
+        **rejection.model_dump(mode="json", exclude={"replayed"}),
+        "source_grants": list(source_grants),
+    }
+    tx.execute(
+        "INSERT INTO research_runs.owner_receipts "
+        "(researcher_id, operation, request_id, fingerprint, outcome) "
+        "VALUES (%s, 'rejected_submission', %s, %s, %s)",
+        (owner, request_id, fingerprint, Jsonb(outcome)),
+    )
 
 
 def _insert_admission_receipt(

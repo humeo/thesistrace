@@ -4,7 +4,7 @@ import { TestRun, runId } from './resources.mjs';
 import { cleanupProject, finish } from './cleanup.mjs';
 import { mkdirSync } from 'node:fs';
 
-const phases = { integration: 'integration', e2e: 'e2e', 'agent-eval': 'e2e', 'image-smoke': 'image-smoke', 'image-qualification': 'image-qualification', performance: 'performance', 'codex-mcp': 'codex', 'integration-batch-cancel': 'batch-cancel' };
+const phases = { integration: 'integration', 'agent-eval': 'agent-eval', 'image-smoke': 'image-smoke', 'image-qualification': 'image-qualification', performance: 'performance', 'codex-mcp': 'codex' };
 let run;
 try {
   const [command, ...args] = process.argv.slice(2);

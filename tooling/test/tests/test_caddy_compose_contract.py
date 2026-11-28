@@ -311,7 +311,7 @@ def test_isolated_origin_is_exact_before_compose_rendering() -> None:
             "cli.mjs",
             "environment.mjs",
             "resources.mjs",
-            "phases/e2e.mjs",
+            "phases/agent-eval.mjs",
             "phases/image-smoke.mjs",
             "phases/image-qualification.mjs",
         )
@@ -332,7 +332,7 @@ def test_isolated_origin_is_exact_before_compose_rendering() -> None:
             (
                 "import {TestRun} from './tooling/test/resources.mjs'; "
                 "import {composeEnvironment} from './tooling/test/environment.mjs'; "
-                "const run=new TestRun('e2e'); run.setOrigin(5180); "
+                "const run=new TestRun('agent-eval'); run.setOrigin(5180); "
                 "console.log(JSON.stringify(composeEnvironment(run)));"
             ),
         ],
@@ -394,7 +394,7 @@ def test_eval_endpoint_is_explicit_and_deterministic_test_endpoint_is_inert() ->
             "cli.mjs",
             "environment.mjs",
             "resources.mjs",
-            "phases/e2e.mjs",
+            "phases/agent-eval.mjs",
             "phases/image-smoke.mjs",
             "phases/image-qualification.mjs",
         )

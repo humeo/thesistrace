@@ -73,7 +73,13 @@ test("both transports rank individual experiments, project actual report periods
   const firstNumbered=await numbered(1);
   assert.deepEqual(firstNumbered.items,first.items);
   assert.ok(firstNumbered.total>10);
-  assert.deepEqual(await read(q),first);
+  // A later first-page request receives its own cursor deadline.
+  const laterRequest = Date.now() + 2000;
+  const clock = t.mock.method(Date, "now", () => laterRequest);
+  const restFirst = await read(q).finally(() => clock.mock.restore());
+  assert.deepEqual(restFirst.items, first.items);
+  assert.equal(typeof restFirst.next_cursor, "string");
+  assert.equal(typeof first.next_cursor, "string");
   assert.deepEqual(first.items.map(row=>row.experiment_id),Array.from({length:10},(_,i)=>named(i+1)));
   assert.deepEqual(first.items.slice(0,3).map(r=>r.metrics[0].value),[.08,.06,0]);
   for(const row of first.items){
@@ -98,6 +104,8 @@ test("both transports rank individual experiments, project actual report periods
   assert.equal(change.status,200);
   await publish(101,1);
   const next=await read({...q,cursor:first.next_cursor,order_by:{field:"metric",direction:"desc"}});
+  const mcpNext = await list({...q, cursor: restFirst.next_cursor});
+  assert.deepEqual(mcpNext.items, next.items);
   const secondNumbered=await numbered(2,firstNumbered.snapshot);
   assert.deepEqual(secondNumbered.items,next.items);
   assert.equal(secondNumbered.total,firstNumbered.total);

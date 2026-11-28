@@ -58,7 +58,8 @@ def _check_funding_limit(value: str, info: ValidationInfo) -> str:
 
 
 StartingEquity = Annotated[
-    str, Field(strict=True, pattern=r"^[0-9]+(?:\.[0-9]{1,2})?$"), AfterValidator(_normalize_equity),
+    str, Field(strict=True, pattern=r"^[0-9]+(?:\.[0-9]{1,2})?$"),
+    AfterValidator(_normalize_equity),
 ]
 InitialCash = Annotated[
     StartingEquity, AfterValidator(_check_funding_limit),

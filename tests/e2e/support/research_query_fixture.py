@@ -52,7 +52,8 @@ def main():
                      Jsonb([metric])))
                 if index < 10:
                     expected.append(run_id)
-                    expected_rows.append({"name": f"固定策略 {index + 1:02d}", "total_return": score / 100,
+                    expected_rows.append({
+                        "name": f"固定策略 {index + 1:02d}", "total_return": score / 100,
                         "start_date": template["requested_start_date"].isoformat(),
                         "end_date": template["requested_end_date"].isoformat()})
             # Keep the real template available for selected detail reads, but

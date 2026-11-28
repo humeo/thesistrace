@@ -85,7 +85,8 @@ class ErrorResponse(BaseModel):
     ) -> Self:
         return cls(error=BusinessError(
             code=code, message=message, retryable=code == "TEMPORARILY_UNAVAILABLE",
-            path=path, issues=issues or [], retry_after_ms=retry_after_ms, trace_id=trace_id, missing_input=missing_input,
+            path=path, issues=issues or [], retry_after_ms=retry_after_ms,
+            trace_id=trace_id, missing_input=missing_input,
         ))
 
 

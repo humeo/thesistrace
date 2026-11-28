@@ -104,7 +104,9 @@ def test_final_images_share_exact_agent_stack_versions() -> None:
         "pg": "8.23.0",
     }
     assert web_dependencies["@earendil-works/pi-durable"] == "1.6.0"
-    assert web_dependencies["@json-render/core"] == web_dependencies["@json-render/react"] == "0.23.2"
+    assert (
+        web_dependencies["@json-render/core"] == web_dependencies["@json-render/react"] == "0.23.2"
+    )
     assert auth_dependencies["better-auth"] == web_dependencies["better-auth"]
 
 

@@ -52,7 +52,8 @@ def tool_schema(name: str, side: str) -> dict:
 
 
 def shared_rest_contracts():
-    return [deepcopy(op) for op in _contract()["x-acceptance"]["operations"].values() if "mcp" in op]
+    operations = _contract()["x-acceptance"]["operations"].values()
+    return [deepcopy(op) for op in operations if "mcp" in op]
 
 
 @cache

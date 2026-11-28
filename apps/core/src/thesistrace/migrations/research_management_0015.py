@@ -82,7 +82,8 @@ def migrate(database, *, apply=False):
             "(b.scope->>'research_scope' IS NOT NULL) AS public_batch "
             "FROM research_batches.items i JOIN research_runs.run_ownership own "
             "ON (own.researcher_id,own.run_id)=(i.researcher_id,i.research_run_id) "
-            "JOIN research_batches.batches b ON (b.researcher_id,b.id)=(i.researcher_id,i.batch_id) "
+            "JOIN research_batches.batches b "
+            "ON (b.researcher_id,b.id)=(i.researcher_id,i.batch_id) "
             "LEFT JOIN research_runs.runs r ON r.id=i.research_run_id "
             "WHERE i.outcome='succeeded' AND r.id IS NULL "
             + missing_ref

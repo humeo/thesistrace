@@ -181,6 +181,7 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
             "research_series",
         },
         "research_authoring": {
+            "industry_catalog",
             "research_management",
             "researcher",
             "daily_track",
@@ -218,6 +219,8 @@ def test_internal_import_graph_is_layered_and_acyclic() -> None:
         "fixture": {"data"},
         "adapters": {"benchmark", "data", "fixture", "operational_events"},
         "entrypoints": {
+            "research_series",
+            "research_definition",
             "research_management",
             "research_contract",
             "research_errors",
@@ -1006,7 +1009,7 @@ def test_obsolete_authoring_contract_cannot_reenter_the_active_runtime() -> None
 
 def test_browser_only_plots_backend_precomputed_strategy_comparison_curves() -> None:
     web_root = ROOT / "apps/web" / "src"
-    chart_source = (web_root / "analysis" / "StrategyPerformanceChart.tsx").read_text()
+    chart_source = (web_root / "research" / "HistoricalOverview.tsx").read_text()
     product_source = "\n".join(
         path.read_text()
         for path in web_root.rglob("*")
@@ -1014,8 +1017,8 @@ def test_browser_only_plots_backend_precomputed_strategy_comparison_curves() -> 
     )
 
     for precomputed_field in (
-        "net_strategy_return",
-        "benchmark_relative_return",
+        "strategy_return",
+        "benchmark_return",
     ):
         assert precomputed_field in chart_source
     for forbidden_financial_input in (

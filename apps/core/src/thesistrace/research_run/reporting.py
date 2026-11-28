@@ -258,7 +258,8 @@ def portfolio_report(
             "1",
             "ratio",
             metrics["net_cagr"],
-            "Compound annual growth of net assets after costs, using 252 trading intervals per year.",
+            "Compound annual growth of net assets after costs, "
+            "using 252 trading intervals per year.",
         )
     tables = frozen.evidence_policy["tables"]
     closing_valuation = (
