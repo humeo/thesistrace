@@ -269,9 +269,10 @@ verify_worker_capacity_rejection() {
 }
 
 verify_tushare_secret_scope() {
+  compose_run --entrypoint /bin/sh research-worker -ec 'test -z "${THESISTRACE_TUSHARE_TOKEN+x}"' || return 1
   for service in \
-    postgres rustfs initialize auth-initialize auth api research-worker \
-    batch-research-worker tracking-worker web; do
+    postgres rustfs initialize auth-initialize auth agent api \
+    batch-research-worker tracking-worker publication-maintenance-worker web; do
     container_id="$project_name-$service-1"
     container_environment=$(docker inspect \
       --format '{{range .Config.Env}}{{println .}}{{end}}' "$container_id") \

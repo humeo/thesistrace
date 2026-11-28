@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import json
 import subprocess
 import sys
@@ -28,40 +27,17 @@ from thesistrace.entrypoints.runtime import CoreSettings
 
 START = "2009-12-07"
 END = "2026-08-05"
-LAGGED_END = "2026-08-11"
 QUALIFICATION_INSTRUMENT_COUNT = 30
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "mode",
-        choices=("initial", "lagged", "recovered"),
-        nargs="?",
-        default="initial",
-    )
-    mode = parser.parse_args().mode
     settings = CoreSettings.from_environment()
-    if mode == "initial":
-        _ensure_bucket(settings)
-        # Dataset Refresh validates every financial identity in this 30-stock
-        # qualification universe. Use the same expansion as its bootstrap.
-        fixture_root = Path(__file__).resolve().parents[2] / "fixtures"
-        refresh_replay = _qualification_financial_replay(
-            fixture_root / "tushare-image-smoke-dataset-refresh-replay.json"
-        )
-        Path("/smoke-evidence/tushare-image-smoke-dataset-refresh-replay.json").write_text(
-            json.dumps(refresh_replay, sort_keys=True), encoding="utf-8"
-        )
-    if mode == "recovered":
-        _publish_financial_candidate(settings, LAGGED_END, "recovered")
-        return
-    end = END if mode == "initial" else LAGGED_END
-    sessions = _weekdays(START, end)
+    _ensure_bucket(settings)
+    sessions = _weekdays(START, END)
     store = MountedGenerationStore(settings.data_mount)
     market = store.materialize_bootstrap_stream(
         _qualification_market_stream(sessions),
-        prepared_at=datetime.fromisoformat(f"{end}T10:00:00+00:00"),
+        prepared_at=datetime.fromisoformat(f"{END}T10:00:00+00:00"),
     )
     database = PostgresDatabase(settings.database_url)
     database.open()
@@ -70,7 +46,7 @@ def main() -> None:
         current = lifecycle.current_pointer()
         if current is None:
             raise RuntimeError("Image Smoke bootstrap Head is unavailable")
-        operation_id = f"production-image-smoke-market-head-{mode}"
+        operation_id = "production-image-smoke-market-head"
         lifecycle.protect_candidate(
             operation_id=operation_id,
             generation_manifest_sha256=market.manifest_sha256,
@@ -83,24 +59,10 @@ def main() -> None:
         )
     finally:
         database.close()
-    if mode == "lagged":
-        print(
-            json.dumps(
-                {
-                    "coverage_start": START,
-                    "data_through_session": end,
-                    "generation_manifest_sha256": market.manifest_sha256,
-                    "mode": mode,
-                    "research_session_count": len(sessions),
-                },
-                sort_keys=True,
-            )
-        )
-        return
-    _publish_financial_candidate(settings, end, mode)
+    _publish_financial_candidate(settings)
 
 
-def _publish_financial_candidate(settings: CoreSettings, end: str, mode: str) -> None:
+def _publish_financial_candidate(settings: CoreSettings) -> None:
     database = PostgresDatabase(settings.database_url)
     database.open()
     try:
@@ -114,7 +76,7 @@ def _publish_financial_candidate(settings: CoreSettings, end: str, mode: str) ->
     replay = _qualification_financial_replay(
         fixture_root / "tushare-financial-product-replay.json"
     )
-    replay["request_end"] = end
+    replay["request_end"] = END
     with tempfile.NamedTemporaryFile(mode="w", suffix=".json", encoding="utf-8") as file:
         json.dump(replay, file, sort_keys=True)
         file.flush()
@@ -123,13 +85,13 @@ def _publish_financial_candidate(settings: CoreSettings, end: str, mode: str) ->
                 "thesistrace-data-operator",
                 "bootstrap-financial",
                 "--idempotency-key",
-                f"production-image-smoke-financial-publication-{mode}",
+                "production-image-smoke-financial-publication",
                 "--generation-manifest-sha256",
                 generation_manifest_sha256,
                 "--capability-report",
                 str(fixture_root / "tushare-financial-capability.json"),
                 "--observation-through-session",
-                end,
+                END,
                 "--replay",
                 file.name,
             ],
@@ -148,9 +110,8 @@ def _publish_financial_candidate(settings: CoreSettings, end: str, mode: str) ->
         json.dumps(
             {
                 "coverage_start": START,
-                "data_through_session": end,
+                "data_through_session": END,
                 "generation_manifest_sha256": generation_manifest_sha256,
-                "mode": mode,
                 "operator_status": outcome["status"],
             },
             sort_keys=True,

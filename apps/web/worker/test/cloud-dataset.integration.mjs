@@ -10,7 +10,6 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import {mountedDatasetBinding} from "./mounted-dataset-server.mjs";
 import { nodeBridge } from "./cloud-node-bridge.mjs";
-import gateway from "../index.mjs";
 import schema from "../../../core/src/thesistrace/research-api.schema.json" with {type:"json"};
 import { workspaceClient } from "./workspace-client.mjs";
 
@@ -20,28 +19,14 @@ const fixtures=path.join(root,"tests/fixtures");
 const inputPrefixes=["data/","data-refresh/"];
 const isDatasetInput=key=>inputPrefixes.some(prefix=>key.startsWith(prefix));
 
-test("offline publication selects data at execution and preserves published reports",{timeout:120_000},async t=>{
-  const {env,rest,subject,clientFor}=await workspaceClient(t);
-  const researchToken=crypto.randomUUID(),secondToken=crypto.randomUUID();
-  for(const [name,token] of [["research-a",researchToken],["research-b",secondToken]]){
-    await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256) VALUES(?,?)")
-      .bind(name,createHash("sha256").update(token).digest("hex")).run();
-  }
+async function marketFixture(t) {
+  const workspace = await workspaceClient(t);
+  const {env, rest} = workspace;
   const dir=await mkdtemp(path.join(tmpdir(),"dataset-node-"));
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const mount=path.join(dir,"node-a");
   env.DATASETS=await mountedDatasetBinding(t,mount);
-  const reached=Promise.withResolvers(),resume=Promise.withResolvers();
-  t.signal.addEventListener("abort",resume.resolve,{once:true});
-  let oldExperiment;
-  const origin=await nodeBridge(t,env,{rejectRead:isDatasetInput,rejectUpload:isDatasetInput,
-    async beforeGateway(route){
-      if(oldExperiment && route.includes("/experiments/"+oldExperiment+"/") && route.endsWith("/publish")){
-        reached.resolve();
-        await resume.promise;
-      }
-    }});
-  function python(market,args,token=researchToken) {
+  function python(market, args, origin = "", token) {
     const module=market?"thesistrace.entrypoints.market":"thesistrace.entrypoints.worker";
     const image=process.env.THESISTRACE_TEST_COMPUTE_IMAGE;
     const host=image?origin.replace("127.0.0.1","host.docker.internal"):origin;
@@ -71,7 +56,7 @@ test("offline publication selects data at execution and preserves published repo
     const {stdout}=await process;
     return JSON.parse(stdout);
   }
-  const compute=token=>python(false,["--role","research","--once"],token);
+  const compute=(origin, token)=>python(false,["--role","research","--once"],origin,token);
   const bootstrap=JSON.parse(await readFile(path.join(fixtures,"tushare-financial-product-replay.json")));
   const updatePath=path.join(fixtures,"tushare-financial-dataset-refresh-replay.json");
   const update=JSON.parse(await readFile(updatePath));
@@ -85,14 +70,57 @@ test("offline publication selects data at execution and preserves published repo
   const head=async()=>(await (await rest("/api/data")).json()).data_ref;
   assert.equal(await head(),v1);
   const localJson=async key=>JSON.parse(await readFile(path.join(mount,key)));
+  const adopt=async()=>JSON.parse((await python(true,["adopt","--data-ref",v1])).stdout);
+  return { ...workspace, dir, mount, collect, compute, head, v1, localJson, adopt, update, updatePath };
+}
+
+test("a retained market is adopted idempotently and an incomplete update preserves it", {timeout:120_000}, async t => {
+  const {env, dir, mount, adopt, head, v1, collect, update} = await marketFixture(t);
   // A retained volume already contains immutable research inputs but no local publication index.
   await unlink(path.join(mount,"market-catalog.json"));
   assert.equal(await head(),null);
   assert.equal((await env.DATASETS.fetch("http://dataset.internal/data/versions/"+v1+".json")).status,404);
-  const adopt=async()=>JSON.parse((await python(true,["adopt","--data-ref",v1])).stdout);
   assert.equal((await adopt()).data_ref,v1);
   assert.equal((await adopt()).outcome,"no_change");
   assert.equal(await head(),v1);
+  const brokenPath=path.join(dir,"failed-source.json");
+  update.snapshot.industry_classification=[];
+  await writeFile(brokenPath,JSON.stringify(update));
+  await assert.rejects(collect("2026-08-11", brokenPath), error => {
+    assert.equal(error.code, 2);
+    assert.equal(JSON.parse(error.stderr.trim().split("\n").at(-1)).phase, "industry");
+    return true;
+  });
+  assert.equal(await head(),v1);
+});
+
+test("publication selects data at execution and preserves reports across Worker recovery", {timeout:120_000}, async t => {
+  const {env, rest, subject, clientFor, head, v1, collect, compute, localJson, updatePath} = await marketFixture(t);
+  const researchToken = crypto.randomUUID(), secondToken = crypto.randomUUID();
+  for (const [name, token] of [["research-a",researchToken],["research-b",secondToken]]) {
+    await env.DB.prepare("INSERT INTO compute_nodes(node_id,token_sha256) VALUES(?,?)")
+      .bind(name,createHash("sha256").update(token).digest("hex")).run();
+  }
+  let oldExperiment, interruptedId, interruptedClaim;
+  const reached = Promise.withResolvers(), resume = Promise.withResolvers();
+  t.signal.addEventListener("abort", resume.resolve, {once:true});
+  const origin = await nodeBridge(t, env, {
+    rejectRead: isDatasetInput, rejectUpload: isDatasetInput,
+    async observe(route, response) {
+      if (!route.endsWith("/claim") || response.status !== 200) return;
+      const claim = await response.json();
+      if (claim.experiment_id === interruptedId && !interruptedClaim) {
+        interruptedClaim = claim;
+        throw new Error("Injected lost claim response");
+      }
+    },
+    async beforeGateway(route) {
+      if (oldExperiment && route.includes("/experiments/"+oldExperiment+"/") && route.endsWith("/publish")) {
+        reached.resolve();
+        await resume.promise;
+      }
+    },
+  });
   const fieldPage=await rest("/api/catalog/entries?ids=close&data_ref="+v1);
   assert.equal(fieldPage.status,200,await fieldPage.clone().text());
   assert.ok((await fieldPage.json()).items[0].detail.coverage.published_through);
@@ -108,21 +136,14 @@ test("offline publication selects data at execution and preserves published repo
   const experimentDetail=async id=>(await rest("/api/experiments/"+id)).json();
   const read=async ref=>(await rest("/api/results/"+ref)).json();
   const stranded=await submit({...experiment,request_id:"interrupted-research"});
-  const claim=await gateway.fetch(new Request("https://product.example/internal/compute/claim",{method:"POST",headers:{Authorization:"Bearer "+researchToken}}),env);
-  const firstAttempt=await claim.json();
-  assert.equal(firstAttempt.experiment_id,stranded.experiment_id);
-  assert.equal(firstAttempt.frozen.run.data_ref,v1);
-  const brokenPath=path.join(dir,"failed-source.json");
-  update.snapshot.industry_classification=[];
-  await writeFile(brokenPath,JSON.stringify(update));
-  await assert.rejects(collect("2026-08-11", brokenPath), error => {
-    assert.equal(error.code, 2);
-    assert.equal(JSON.parse(error.stderr.trim().split("\n").at(-1)).phase, "industry");
-    return true;
-  });
-  assert.equal(await head(),v1);
+  interruptedId = stranded.experiment_id;
+  // Losing the committed claim response makes the real Worker exit before it can publish.
+  await assert.rejects(compute(origin, researchToken), error => error.code === 1 && /500/.test(error.stderr));
+  assert.equal(interruptedClaim.experiment_id, interruptedId);
+  assert.equal(interruptedClaim.frozen.run.data_ref, v1);
+  assert.equal((await experimentDetail(interruptedId)).state, "running");
   oldExperiment=(await submit({...experiment,request_id:"old-market-reader"})).experiment_id;
-  const oldWorker=compute(secondToken);
+  const oldWorker=compute(origin, secondToken);
   await Promise.race([reached.promise,oldWorker.then(()=>assert.fail("V1 worker exited before publication"))]);
   const newCommand={...experiment,request_id:"queued-before-publication"};
   let final,fresh;
@@ -136,7 +157,7 @@ test("offline publication selects data at execution and preserves published repo
     const v2=await head();
     assert.notEqual(v2,v1);
     assert.equal((await localJson("versions/"+v1+".json")).data_ref,v1);
-    await compute();
+    await compute(origin, researchToken);
     const current=await experimentDetail(fresh.experiment_id);
     assert.equal(current.state,"succeeded",JSON.stringify(current.error));
     assert.equal((await read(current.result_ref)).data_ref,v2);
@@ -158,7 +179,7 @@ test("offline publication selects data at execution and preserves published repo
   const retry=await client.callTool({name:"run_experiment",arguments:newCommand});
   assert.deepEqual(retry.structuredContent,{...fresh,replayed:true});
   await env.DB.prepare("UPDATE experiments SET lease_expires=0 WHERE experiment_id=?").bind(stranded.experiment_id).run();
-  await compute();
+  await compute(origin, researchToken);
   const resumed=await experimentDetail(stranded.experiment_id);
   assert.equal(resumed.state,"succeeded");
   assert.equal((await read(resumed.result_ref)).data_ref,final.data_ref);

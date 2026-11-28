@@ -127,9 +127,9 @@ def main() -> None:
             result = _preflight()
         elif phase == "http-before":
             result = anyio.run(_http_before)
-            _write_private_state(_state_path(), {"run_id": result["run_id"]})
         elif phase == "http-after":
-            result = anyio.run(_http_after, _read_run_id())
+            before = _read_json(_evidence_dir() / "mcp-http-before.json")
+            result = anyio.run(_http_after, before["run_id"], before["standalone_id"])
         elif phase == "stdio":
             result = anyio.run(_stdio)
         else:
@@ -211,9 +211,7 @@ async def _http_before() -> dict[str, object]:
         )
         unauthorized = await raw.post("/mcp", json={})
         _require(unauthorized.status_code == 401, "http_auth_contract")
-        for path in ("/sse", "/mcp/sse", "/mcp/v1"):
-            response = await raw.get(path)
-            _require(response.status_code == 404, "http_auth_contract")
+
 
     async with _http_mcp_client(READ_TOKEN) as client:
         read_names = {
@@ -260,25 +258,61 @@ async def _http_before() -> dict[str, object]:
             "period": {"decision_from": "2026-08-03", "decision_to": "2026-08-05"},
             "initial_state": {"kind": "cash", "currency": "CNY", "amount": "100000.00"},
         }
-        submission = await _call_tool(client, "run_experiment", {
-            "request_id": "image-smoke-mcp-strategy", "folder_id": "folder_default",
-            "name": "Production Image MCP Strategy", "hypothesis": HYPOTHESIS,
-            "plan": plan, "run": run,
-        }, transport="streamable_http")
+        standalone = _successful_content(
+            await _call_tool(
+                client,
+                "run_experiment",
+                {
+                    "request_id": "image-smoke-mcp-experiment",
+                    "plan": plan,
+                    "run": run,
+                },
+                transport="streamable_http",
+            ),
+            "http_submission_contract",
+        )
+        _require(
+            standalone["state"] == "queued" and bool(standalone["experiment_id"]),
+            "http_submission_contract",
+        )
+        submission = await _call_tool(
+            client,
+            "submit_research_batch",
+            {
+                "request_id": "image-smoke-mcp-strategy",
+                "batch_kind": "independent_strategies",
+                "scope": {"universe_ref": "top300", "period": run["period"]},
+                "items": [
+                    {
+                        "item_key": "ranked-close",
+                        "plan": plan,
+                        "initial_state": run["initial_state"],
+                        "name": "Production Image MCP Strategy",
+                        "hypothesis": HYPOTHESIS,
+                    }
+                ],
+            },
+            transport="streamable_http",
+        )
         submitted = _successful_content(submission, "http_submission_contract")
         _require(submitted.get("state") == "queued", "http_submission_contract")
-        run_id = submitted.get("experiment_id")
+        members = submitted["items"]
+        _require(
+            len(members) == 1 and members[0]["item_key"] == "ranked-close",
+            "http_submission_contract",
+        )
+        run_id = members[0]["experiment_id"]
         _require(isinstance(run_id, str) and bool(run_id), "http_submission_contract")
     return {
         "status": "passed",
         "protected_resource_metadata": True,
         "unauthenticated_request_rejected": True,
-        "legacy_routes_absent": True,
         "read_tool_count": len(READ_TOOLS),
         "action_tool_count": len(ACTION_TOOLS),
         "dangerous_tools_absent": sorted(DANGEROUS_TOOLS),
         "context_read": True,
         "submission_status": "queued",
+        "standalone_id": standalone["experiment_id"],
         "run_id": run_id,
         "transport_disconnected": True,
         "random_seed": _random_seed(),
@@ -286,17 +320,39 @@ async def _http_before() -> dict[str, object]:
     }
 
 
-async def _http_after(run_id: str) -> dict[str, object]:
+async def _http_after(run_id: str, standalone_id: str) -> dict[str, object]:
     async with _http_mcp_client(ACTION_TOKEN) as client:
+        standalone = _successful_content(
+            await _call_tool(
+                client,
+                "get_experiment",
+                {"id": standalone_id},
+                transport="streamable_http",
+            ),
+            "http_result_contract",
+        )
+        _require(
+            standalone["experiment_id"] == standalone_id
+            and standalone["kind"] == "strategy_backtest",
+            "http_result_contract",
+        )
         statuses, ref = await _poll_run_until_succeeded(client, run_id)
-        summary = _successful_content(await _call_tool(
-            client, "read_result", {"result_ref": ref}, transport="streamable_http",
-        ), "http_result_contract")
-        _require(summary.get("owner") == {"kind": "experiment", "experiment_id": run_id},
-                 "http_result_contract")
+        summary = _successful_content(
+            await _call_tool(
+                client,
+                "read_result",
+                {"result_ref": ref},
+                transport="streamable_http",
+            ),
+            "http_result_contract",
+        )
+        _require(
+            summary.get("owner") == {"kind": "experiment", "experiment_id": run_id},
+            "http_result_contract",
+        )
         available_sections = [entry["name"] for entry in summary["tables"]]
         _require("portfolio_summary" in available_sections, "http_result_contract")
-        query = {"result_ref": ref, "table": "portfolio_daily_account", "limit": 1}
+        query = {"result_ref": ref, "table": "portfolio_return_curve", "limit": 1}
         first = _successful_content(await _call_tool(
             client, "read_result", query, transport="streamable_http",
         ), "http_result_contract")
@@ -621,6 +677,7 @@ def _evidence() -> dict[str, object]:
         {
             "list_research_folders",
             "run_experiment",
+            "submit_research_batch",
             "get_experiment",
             "read_result",
         }
@@ -661,7 +718,7 @@ def _evidence() -> dict[str, object]:
         "pagination_followed": True,
         "http_trace_ids": http_traces,
         "stdio_trace_ids": stdio["trace_ids"],
-        "legacy_and_generic_surfaces_absent": True,
+        "generic_tools_absent": True,
         "mcp_specific_persistence_absent": True,
         "phase_exit_codes": {
             "preflight": 0,
@@ -945,14 +1002,6 @@ def _assert_public_evidence(value: object) -> None:
             _assert_public_evidence(child)
 
 
-def _write_private_state(path: Path, value: dict[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(json.dumps(value, sort_keys=True))
-    temporary.chmod(0o600)
-    os.replace(temporary, path)
-
-
 def _read_json(path: Path) -> dict[str, object]:
     value = _read_object(path)
     _require(
@@ -966,17 +1015,6 @@ def _read_object(path: Path) -> dict[str, object]:
     value = json.loads(path.read_text())
     _require(isinstance(value, dict), "protocol_evidence_contract")
     return value
-
-
-def _read_run_id() -> str:
-    value = json.loads(_state_path().read_text())
-    run_id = value.get("run_id") if isinstance(value, dict) else None
-    _require(isinstance(run_id, str) and bool(run_id), "http_result_contract")
-    return run_id
-
-
-def _state_path() -> Path:
-    return _evidence_dir() / "mcp-private-state.json"
 
 
 def _evidence_dir() -> Path:

@@ -341,7 +341,7 @@ printf 'node %s\\n' "$*" >> "$TEST_COMMAND_LOG"
 case "${1##*/}" in
   cli.mjs|product-state-volumes.mjs) exec "$TEST_REAL_NODE" "$@" ;;
 esac
-if [ "$*" = "--test --test-reporter=tap apps/web/worker/test/cloud-factor.integration.mjs" ]; then
+if [ "$1" = "--test" ] && [ "${THESISTRACE_TEST_COMPUTE_IMAGE:-}" ]; then
   expected="$THESISTRACE_TEST_PROJECT_NAME-research-worker"
   test "$THESISTRACE_TEST_COMPUTE_IMAGE" = "$expected" || exit 96
   if [ "${FAKE_IMAGE_SMOKE_PHASE:-}" = startup ]; then
@@ -1452,7 +1452,7 @@ def test_image_smoke_provisions_auth_inside_the_private_compose_network(
     commands = command_log.read_text()
     assert "port auth 8200" not in commands
     assert "port resend-fake 8300" not in commands
-    assert "auth auth-fixture-control api research-worker" in commands
+    assert "provision_image_smoke_auth.py" in commands
     provisioner = (ROOT / "apps/core/tests/acceptance/provision_image_smoke_auth.py").read_text()
     overlay = (ROOT / "deploy/compose.image-smoke.yaml").read_text()
     assert (
@@ -1476,7 +1476,7 @@ def test_test_volume_cleanup_rejects_persistent_projects(tmp_path: Path, project
     assert not any(line.startswith("docker ") for line in command_log.read_text().splitlines())
 
 
-def test_product_state_reset_recreates_the_auth_fixture_network_namespace(
+def test_product_state_reset_releases_agent_storage_and_recreates_auth_fixtures(
     tmp_path: Path,
 ) -> None:
     command_log, environment = _fake_test_runtime_commands(tmp_path)
@@ -1489,8 +1489,15 @@ def test_product_state_reset_recreates_the_auth_fixture_network_namespace(
     )
     assert completed.returncode == 0, completed.stderr
     commands = command_log.read_text()
-    assert "stop auth auth-fixture-control" in commands
-    assert "rm --force auth auth-fixture-control" in commands
+    lines = commands.splitlines()
+    stop = next(line for line in lines if " stop auth " in line)
+    removal = next(line for line in lines if " rm --force " in line)
+    settlement = next(
+        line for line in lines if "volume rm" in line and "_model-settlements" in line
+    )
+    assert {"auth", "auth-fixture-control", "agent"} <= set(stop.split())
+    assert {"auth", "auth-fixture-control", "agent", "agent-initialize"} <= set(removal.split())
+    assert lines.index(stop) < lines.index(removal) < lines.index(settlement)
 
 
 def test_search_performance_runs_only_against_its_isolated_postgres(tmp_path: Path) -> None:
@@ -1597,7 +1604,7 @@ def test_production_image_smoke_builds_once_and_reuses_the_images(
     )
     assert (
         "up --detach --no-build --wait --wait-timeout 120 "
-        "research-worker batch-research-worker tracking-worker "
+        "batch-research-worker tracking-worker "
         "publication-maintenance-worker\n" in commands
     )
     assert "production_mcp_image_smoke.py preflight" in commands
@@ -1619,9 +1626,17 @@ def test_production_image_smoke_builds_once_and_reuses_the_images(
         assert "-e THESISTRACE_MCP_ALLOWED_ORIGINS=" in mcp_smoke_command
     assert (
         "up --detach --no-build --wait --wait-timeout 120 "
-        "api research-worker batch-research-worker tracking-worker "
+        "api batch-research-worker tracking-worker "
         "publication-maintenance-worker\n" in commands
     )
+    assert commands.index("pnpm --dir apps/web build") < commands.index(
+        "cloud-dataset.integration.mjs"
+    )
+    for suite in ("cloud-dataset", "lease-publication", "forward-recovery"):
+        assert f"apps/web/worker/test/{suite}.integration.mjs" in commands
+    assert commands.index("production_image_smoke.py before") < commands.index(
+        "restart postgres rustfs"
+    ) < commands.index("production_image_smoke.py persisted")
     provision_lines = [
         line for line in commands.splitlines() if "provision_image_smoke_auth.py" in line
     ]

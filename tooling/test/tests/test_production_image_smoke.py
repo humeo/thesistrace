@@ -69,18 +69,11 @@ def test_image_smoke_allows_one_bounded_slow_result_response() -> None:
     assert smoke.HTTP_REQUEST_TIMEOUT_SECONDS == 10
 
 
-def test_image_smoke_run_polling_retries_exact_auth_unavailability(
+def test_image_smoke_batch_polling_retries_exact_auth_unavailability(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     smoke = _load_smoke_module()
-    terminal = {
-        "status": "succeeded",
-        "research_kind": "factor_evaluation",
-        "result": {
-            "factor": {},
-            "provenance": {"research_kind": "factor_evaluation"},
-        },
-    }
+    terminal = {"state": "succeeded", "batch_id": "batch_retryable_auth"}
     responses = iter(
         (
             (503, {"detail": "Authentication unavailable"}, "unavailable"),
@@ -95,11 +88,7 @@ def test_image_smoke_run_polling_retries_exact_auth_unavailability(
     )
 
     assert (
-        smoke._wait_for_run(
-            "http://api:8100",
-            "run_retryable_auth",
-            research_kind="factor_evaluation",
-        )
+        smoke._wait_for_success("http://api:8100", "/api/research-batches/batch_retryable_auth")
         == terminal
     )
 
@@ -119,24 +108,6 @@ def test_image_smoke_polling_does_not_hide_a_request_timeout(
             "http://api:8100",
             "/api/research-batches/batch_timeout",
         )
-
-
-@pytest.mark.parametrize("cycle_attempt_ordinal", [1, 2])
-def test_image_smoke_accepts_any_pre_exhaustion_transient_retry_attempt(
-    cycle_attempt_ordinal: int,
-) -> None:
-    smoke = _load_smoke_module()
-    row = {
-        "blocked_reason": "Financial Coverage ends before the next Research Session.",
-        "cycle_attempt_ordinal": cycle_attempt_ordinal,
-        "failure_reason": "InfrastructureFailure",
-    }
-
-    smoke._assert_transient_retry_state(row)
-
-    row["cycle_attempt_ordinal"] = smoke.MAX_TRACKING_CYCLE_ATTEMPTS
-    with pytest.raises(AssertionError):
-        smoke._assert_transient_retry_state(row)
 
 
 def test_image_smoke_wraps_empty_gateway_error_as_retryable_assertion(

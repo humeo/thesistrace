@@ -19,6 +19,7 @@ export async function imageSmoke(run) {
   await run.phase("image-smoke-auth-session", () => run.provisionAuth());
   await run.phase("image-smoke-health", () => run.check("verify_image_health", ["initial"]));
   await run.phase("image-smoke-caddy-single-origin", () => run.check("verify_caddy_single_origin", [mcpResource]));
+  await run.phase("image-smoke-gateway-assets", () => run.host(["pnpm", "--dir", "apps/web", "build"]));
   await run.phase("image-smoke-startup", () => run.host([
     "node", "--test", "--test-reporter=tap", "apps/web/worker/test/cloud-factor.integration.mjs",
   ], {
