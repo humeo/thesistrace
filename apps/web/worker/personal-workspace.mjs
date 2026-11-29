@@ -16,7 +16,6 @@ import { ResearchError } from "./errors.mjs";
 import { bootstrap, readResult, reportReferences } from "./reports.mjs";
 import {factorBacktestSource} from "./factor-backtest.mjs";
 import {answerQuestion} from "./user-questions.mjs";
-import {sha256} from "./sha256.mjs";
 
 const title = z.object({title:z.string().trim().min(1).max(160)}).strict();
 const input = z.object({request_id:z.string().uuid(),text:z.string().trim().min(1).max(32000),
@@ -92,30 +91,6 @@ export function mountWorkspace(app) {
 const api = new Hono();
 const service = c => c.env.workspace.conversations;
 const thread = "/projects/:project/conversations/:id";
-async function measureOpenAIEgress() {
-  const measured_at_utc = new Date().toISOString();
-  try {
-    const response = await fetch("https://api.openai.com/cdn-cgi/trace", {
-      method: "GET", redirect: "manual", signal: AbortSignal.timeout(15000),
-    });
-    if (!response.ok) return {state:"failed", http:response.status};
-    const trace = Object.fromEntries((await response.text()).trim().split(/\r?\n/).map(line => line.split("=",2)));
-    if (trace.h !== "api.openai.com" || !trace.ip || !trace.loc || !trace.colo) return {state:"invalid_trace", http:response.status};
-    return {state:"complete", http:response.status, host:trace.h, ip:trace.ip, country:trace.loc, colo:trace.colo, measured_at_utc};
-  } catch {
-    return {state:"fetch_failed", measured_at_utc};
-  }
-}
-api.on(["GET","POST"],"/projects/standalone/diagnostics/openai-egress",async c => {
-  const workspace = c.env.workspace;
-  const researcher = c.req.header("x-workspace-researcher");
-  if (!researcher || !c.req.header("x-workspace-session") ||
-    await sha256(new TextEncoder().encode(researcher)) !== "71979c9d7bc664cf695cfda0396d32e5260cb329041972bccc2cf5532674a455") return c.notFound();
-  c.header("Cache-Control","no-store");
-  if (c.req.method === "POST") workspace.openaiEgressSample ??= measureOpenAIEgress();
-  const result = workspace.openaiEgressSample ? await workspace.openaiEgressSample : {state:"ready"};
-  return c.json({object_id:workspace.state.id.toString(), ...result});
-});
 api.post("/events",async c=>c.json(await receiveCompletion(c.env.workspace,await c.req.json(),context),202));
 api.get("/projects",async c => c.json({items:await service(c).list()}));
 api.get("/conversations",async c => c.json({items:await service(c).allConversations()}));
