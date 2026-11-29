@@ -11,7 +11,7 @@ export const computeDefaults = {
   THESISTRACE_ENVIRONMENT: 'production',
   THESISTRACE_COMPUTE_IMAGE: '',
   THESISTRACE_DATA_VOLUME: '',
-  THESISTRACE_INTERNAL_API_ORIGIN: 'https://thesistrace.com',
+  THESISTRACE_INTERNAL_API_ORIGIN: 'https://qagentis.com',
   THESISTRACE_S3_ENDPOINT_URL: '',
   THESISTRACE_S3_BUCKET: 'thesistrace-research',
   THESISTRACE_S3_ACCESS_KEY_ID: '',

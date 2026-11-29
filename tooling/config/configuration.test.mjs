@@ -64,7 +64,10 @@ test('production init creates independent private credentials and requires expli
   assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.equal(values.THESISTRACE_ENVIRONMENT, 'production');
   assert.equal(values.THESISTRACE_COMPUTE_IMAGE,"");
-  assert.equal(values.THESISTRACE_INTERNAL_API_ORIGIN,"https://thesistrace.com");
+  const gateway = JSON.parse(readFileSync(resolve(root, 'apps/web/wrangler.jsonc'), 'utf8'));
+  assert.deepEqual(gateway.routes, [{ pattern: 'qagentis.com', custom_domain: true }]);
+  assert.equal(gateway.vars.THESISTRACE_PUBLIC_ORIGIN, 'https://qagentis.com');
+  assert.equal(values.THESISTRACE_INTERNAL_API_ORIGIN, gateway.vars.THESISTRACE_PUBLIC_ORIGIN);
   const tokens=["THESISTRACE_RESEARCH_NODE_A_TOKEN","THESISTRACE_RESEARCH_NODE_B_TOKEN"].map(name=>values[name]);
   assert.equal(new Set(tokens).size,2);
   for(const token of tokens){assert.match(token,/^[a-f0-9]{64}$/);assert.ok(!result.stdout.includes(token));}

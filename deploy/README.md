@@ -1,16 +1,16 @@
 # ThesisTrace 开发期部署
 
-`https://thesistrace.com` 是网页、Chat、本人 REST 与第三方 MCP 的共同入口。Cloudflare Worker 提供网关和网页，每位研究者的 Durable Object 保存对话。D1 保存研究记录、任务及其执行使用的数据版本。Contabo 的本地卷保存当前发布的行情、财务、行业、指数及其索引。私有 R2 保存研究报告、证据和跟踪检查点。[部署决策](../docs/adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
+`https://qagentis.com` 是网页、Chat、本人 REST 与第三方 MCP 的共同入口。Cloudflare Worker 提供网关和网页，每位研究者的 Durable Object 保存对话。D1 保存研究记录、任务及其执行使用的数据版本。Contabo 的本地卷保存当前发布的行情、财务、行业、指数及其索引。私有 R2 保存研究报告、证据和跟踪检查点。[部署决策](../docs/adr/0264-run-research-apis-on-cloudflare-and-compute-on-contabo.md)
 
 ## Cloudflare 和 WorkOS
 
-个人开发在[本机](../README.md#local-development)运行。需要测试真实登录、私有行情读取或云端计算时，把这次改动发布到内测域名，按[日常更新步骤](#更新已有环境)验证受影响的功能。决定对外开放时，再配置正式域名和计算节点，并执行[首次上线验收](#部署验收)。各类改动的测试选择见 [AGENTS.md](../AGENTS.md#testing)。
+个人开发在[本机](../README.md#local-development)运行。自用阶段只运行正式环境，在 `main` 验证并提交后，从部署分支直发 `qagentis.com`。首次部署按[部署验收](#部署验收)接入保留行情、登录并跑通一条回测，后续按[日常更新步骤](#更新已有环境)验证受影响的功能。需要独立云端演练时可使用资格环境。各类改动的测试选择见 [AGENTS.md](../AGENTS.md#testing)。
 
 部署配置为 [apps/web/wrangler.jsonc](../apps/web/wrangler.jsonc)。D1 绑定为 `DB`，研究桶和独立恢复桶分别绑定为 `REPORTS`、`RECOVERY`。生产部署以 `main` 已验收版本为基准，再从 `main` 合并到 `codex/contabo-deployment`，推送该分支并从该提交发布。资格环境使用自己的域名、D1、两个私有桶和 Durable Object 命名空间；记录实际绑定和版本。
 
 | 位置 | 配置 |
 |---|---|
-| WorkOS Staging AuthKit | 网页回调为 `https://thesistrace.com/auth/callback`，退出返回 `https://thesistrace.com`。资格环境单独登记自己的回调和返回地址。 |
+| WorkOS Staging AuthKit | 自用阶段沿用 Staging 账号。网页回调为 `https://qagentis.com/auth/callback`，退出返回 `https://qagentis.com`。启用资格环境时单独登记其回调和返回地址。 |
 | WorkOS Connect | 手动注册两个公共 PKCE 客户端，分别授予 `research:read` 和 `research:read research:execute`。回调地址按客户端登记。Gateway 使用另一个机密客户端实时内省令牌。 |
 | Worker 变量 | 核对 `WORKOS_CLIENT_ID`、`WORKOS_SESSION_ISSUER`、`WORKOS_CONNECT_ISSUER`、`WORKOS_CONNECT_CLIENT_ID`、`THESISTRACE_PUBLIC_ORIGIN` 和 `THESISTRACE_CHAT_MODEL`。 |
 | Worker secrets | 在选定环境写入 `WORKOS_API_KEY`、`WORKOS_CONNECT_CLIENT_SECRET`、`WORKOS_COOKIE_PASSWORD`、`THESISTRACE_AGENT_OPENAI_API_KEY`、`RESEND_API_KEY` 和已验证的发件地址 `RESEND_FROM_EMAIL`。发布时从当前环境的私有 JSON 文件一并提供这些值。其中 cookie 密钥也用于签署列表游标，发布新版本时沿用。 |
@@ -121,11 +121,11 @@ node tooling/dev/runtime.mjs production update-data 2026-11-20
 
 ### 部署验收
 
-首次对外开放前，在内测域名完成真实授权、双节点争领和接手、跨云耗时、研究发布、通知及恢复验收，记录镜像摘要、Worker 版本和测量样本。核对正式计算节点读取的行情版本、交易截止日和指数快照。研究者从空工作区开始使用。[工作区验收](../docs/design/personal-research-workspace.md#开发期切换与部署验收)
+自用首次发布后，在 `qagentis.com` 登录，核对行情版本和交易截止日，提交一条小回测并从工作区读回报告。记录实际的 Git 提交、Worker 版本和计算镜像。对外开放前补验真实授权、双节点争领和接手、跨云耗时、通知及恢复。[工作区验收](../docs/design/personal-research-workspace.md#开发期切换与部署验收)
 
-结束验收计算任务后，在 Contabo 用 `pnpm qualification down` 停止资格节点。为正式环境选择 `/etc/thesistrace/compute.env` 并执行 `pnpm config:init --production`，填写正式网关及存储凭据。用 `node tooling/dev/runtime.mjs production node-identities` 生成正式节点指纹。进入切换窗口后从通过验收的部署分支执行下列命令。需要接入保留数据时，先用 `node tooling/dev/runtime.mjs production adopt-data` 完成[首次接入保留的回测输入](#首次接入保留的回测输入)，再用 `pnpm prod validate` 和 `pnpm prod up` 启动正式计算节点。
+在 Contabo 为正式环境选择 `/etc/thesistrace/compute.env` 并执行 `pnpm config:init --production`，填写正式网关及存储凭据。用 `node tooling/dev/runtime.mjs production node-identities` 生成正式节点指纹。进入切换窗口后从通过验收的部署分支执行下列命令。需要接入保留数据时，先用 `node tooling/dev/runtime.mjs production adopt-data` 完成[首次接入保留的回测输入](#首次接入保留的回测输入)，再用 `pnpm prod validate` 和 `pnpm prod up` 启动正式计算节点。
 
-进入正式切换前，先在 `apps/web/wrangler.jsonc` 配置并核对正式环境的 `DATASETS` 绑定。配置检查通过后再执行 D1 迁移及节点登记。
+正式 Worker 的 `DATASETS` 绑定指向私有服务 `qagentis-production-datasets`。发布前核对该隧道已连接正式计算网络中的 `dataset-documents:8080`。配置检查通过后执行 D1 初始化或本次升级所需的迁移，以及节点登记。
 
 ```sh
 node apps/web/scripts/cloud-release.mjs check product &&

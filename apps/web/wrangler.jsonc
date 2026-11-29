@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "thesistrace-workspace",
-  "routes": [{ "pattern": "thesistrace.com", "custom_domain": true }],
+  "routes": [{ "pattern": "qagentis.com", "custom_domain": true }],
   "workers_dev": false,
   "preview_urls": false,
   "main": "worker/index.mjs",
@@ -17,6 +17,7 @@
   "d1_databases": [{ "binding": "DB", "database_name": "thesistrace-workspace", "database_id": "ae3cc24d-db5a-49aa-bf86-311a18ed0f34", "migrations_dir": "./migrations" }],
   "r2_buckets": [{ "binding": "REPORTS", "bucket_name": "thesistrace-research" },
     { "binding": "RECOVERY", "bucket_name": "thesistrace-recovery" }],
+  "vpc_services": [{ "binding": "DATASETS", "service_id": "01a224f1-57e9-7d03-b916-54640f817b6d" }],
   "durable_objects": { "bindings": [{ "name": "WORKSPACES", "class_name": "PersonalWorkspace" },{ "name":"RESTORE_COORDINATOR","class_name":"RestoreCoordinator" }] },
   "ratelimits": [
     { "name": "AUTH_IP_LIMIT", "namespace_id": "1102701", "simple": { "limit": 10, "period": 60 } },
@@ -27,7 +28,7 @@
     "required": ["WORKOS_COOKIE_PASSWORD", "WORKOS_API_KEY", "WORKOS_CONNECT_CLIENT_SECRET", "THESISTRACE_AGENT_OPENAI_API_KEY", "RESEND_API_KEY", "RESEND_FROM_EMAIL"]
   },
   "vars": {
-    "THESISTRACE_PUBLIC_ORIGIN": "https://thesistrace.com",
+    "THESISTRACE_PUBLIC_ORIGIN": "https://qagentis.com",
     "THESISTRACE_CHAT_MODEL": "gpt-6.1-sol",
     "WORKOS_CLIENT_ID": "client_01M840DWQM6FGY8DMJC0832YKR",
     "WORKOS_CONNECT_ISSUER": "https://reflective-paradox-34-staging.authkit.app",
