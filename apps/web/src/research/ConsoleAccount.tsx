@@ -1,4 +1,5 @@
-import { CaretRight, CaretUpDown, ChatCircle, CreditCard, Monitor, Moon, Smiley, SmileyAngry, SmileyMeh, SmileySad, Sun } from "@phosphor-icons/react";
+import { CaretRight, ChatCircle, CreditCard, Monitor, Moon, Smiley, SmileyAngry, SmileyMeh, SmileySad, Sun } from "@phosphor-icons/react";
+import { ConsoleIcon } from "./ConsoleIcon";
 import { useMutation } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import limits from "../../../auth/src/quota-policy.config.json";
@@ -84,7 +85,7 @@ export function ConsoleAccount({ account, theme, onTheme, collapsed }: {
   return <><Popover open={view !== null} onOpenChange={open => setView(open ? "account" : null)}>
     <PopoverTrigger render={<Button ref={trigger} variant="ghost" className="h-10 w-full justify-start gap-2.5" aria-label="个人账户" />}>
       <span className="grid size-7 shrink-0 place-items-center rounded-full bg-muted text-xs text-foreground">{avatar}</span>
-      {!collapsed && <><span className="min-w-0 flex-1 truncate text-left">{displayName}</span><CaretUpDown size={14} /></>}
+      {!collapsed && <><span className="min-w-0 flex-1 truncate text-left">{displayName}</span><ConsoleIcon name="chevrons" /></>}
     </PopoverTrigger>
     <PopoverContent side="top" align="start" sideOffset={12} aria-label={view === "feedback" ? "意见反馈" : "个人账户"}
       className={view === "feedback" ? "w-86 p-0" : "w-62 gap-1 p-1.5"}>

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { serveBrandAssets } from "./brand-assets";
 import { buildModuleProductFixture } from "./build-product-fixture";
 
 let files: Awaited<ReturnType<typeof buildModuleProductFixture>>;
@@ -13,6 +14,7 @@ test.beforeEach(async ({ page }) => {
     const asset = files.get(path);
     return asset ? route.fulfill(asset) : route.fulfill({ status: 404, body: "" });
   });
+  await serveBrandAssets(page);
 });
 
 for (const streaming of [false, true]) {

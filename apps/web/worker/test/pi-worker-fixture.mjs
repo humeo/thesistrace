@@ -75,7 +75,12 @@ export class TestWorkspace extends PersonalWorkspace {
     if (path==="/fixture/responses") {
       await this.ready;
       const steps=await request.json();
-      this.faux.setResponses(steps.map(step=>step.followUp ? transcript=>followUpModel(transcript,this.decision,item=>(this.observations??=[]).push(item)) : step.verifyToolAnswer ? transcript=>{
+      this.faux.setResponses(steps.map(step=>step.followUp ? transcript=>followUpModel(transcript,this.decision,item=>(this.observations??=[]).push(item)) : step.verifyMaterials ? transcript=>{
+        const content=transcript.messages.filter(m=>m.role==="user").at(-1)?.content;
+        const match=Array.isArray(content) && content.some(p=>p.type==="text" && p.text.includes(step.verifyMaterials.text)) &&
+          content.some(p=>p.type==="image" && p.data===step.verifyMaterials.png && p.mimeType==="image/png");
+        return fauxAssistantMessage(match?"收到文件内容与原图":"附件内容缺失");
+      } : step.verifyToolAnswer ? transcript=>{
         const result=transcript.messages.filter(m=>m.role==="toolResult" && m.toolName==="ask_user");
         const valid=result.length===1 && result[0].toolCallId===step.callId && result[0].content.some(p=>p.type==="text" && p.text.includes(step.verifyToolAnswer));
         return fauxAssistantMessage(valid?"Received the original tool result":"Missing original tool result");

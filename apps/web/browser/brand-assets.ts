@@ -8,7 +8,7 @@ const contentTypes: Record<string, string> = {
 };
 
 export async function serveBrandAssets(page: Page): Promise<void> {
-  await page.route(/\/(?:brand|fonts)\/[a-z0-9-]+\.(?:css|woff2|svg|png|jpg|webp)$/, route => {
+  await page.route(/\/(?:brand|fonts|console-icons)\/[a-z0-9-]+\.(?:css|woff2|svg|png|jpg|webp)$/, route => {
     const pathname = new URL(route.request().url()).pathname;
     const extension = pathname.split(".").at(-1)!;
     return route.fulfill({

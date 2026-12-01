@@ -1,7 +1,9 @@
+import { ConsoleIcon } from "./ConsoleIcon";
 import { defineCatalog, type Spec } from "@json-render/core";
 import { createRenderer } from "@json-render/react";
 import { schema } from "@json-render/react/schema";
 import { createContext, useContext } from "react";
+import { CopyButton } from "../mcp/CopyButton";
 import { Link } from "react-router";
 import { z } from "zod";
 import { useTranslation } from "../i18n";
@@ -32,16 +34,16 @@ function Details({ id }: { id: string }) {
 
 const Surface = createRenderer(catalog, {
   Findings:({children})=><div className="grid gap-4">{children}</div>,
-  ResultSummary:({element:{props}})=><section className="console-result-card"><h3>{props.title}</h3><p>{props.description}</p></section>,
-  ComparisonTable:({element:{props}})=><section className="console-result-card"><h3>{props.caption}</h3><Table aria-label={props.caption}>
+  ResultSummary:({element:{props}})=><section className="console-finding-summary"><h3>{props.title}</h3><p>{props.description}</p></section>,
+  ComparisonTable:({element:{props}})=><section className="console-result-card"><header className="console-finding-tools"><h3>{props.caption}</h3><CopyButton icon={<ConsoleIcon name="copy"/>} label="复制表格" iconOnly text={[props.columns,...props.rows].map(row=>row.join("\t")).join("\n")}/></header><Table aria-label={props.caption}>
     <TableHeader><TableRow>{props.columns.map((name,i)=><TableHead key={i}>{name}</TableHead>)}</TableRow></TableHeader>
     <TableBody>{props.rows.map((row,i)=><TableRow key={i}>{row.map((cell,j)=><TableCell key={j}>{cell}</TableCell>)}</TableRow>)}</TableBody>
   </Table></section>,
-  SourceList:({element:{props}})=><section className="console-result-card"><h3>来源</h3><ul>{props.items.map(item=>{
-    if(item.url.startsWith("/research?"))return <li key={item.url}><Link to={item.url}>{item.title}</Link><small>研究记录</small></li>;
+  SourceList:({element:{props}})=><section className="console-finding-sources"><h3>来源</h3><ul>{props.items.map(item=>{
+    if(item.url.startsWith("/research?"))return <li key={item.url}><Link to={item.url}>{item.title}</Link></li>;
     const url=new URL(item.url);
-    return <li key={item.url}><a href={url.href} target="_blank" rel="noreferrer">{item.title}</a><small>{url.hostname}</small></li>;
-  })}</ul></section>,
+    return <li key={item.url}><a href={url.href} target="_blank" rel="noreferrer">{item.title}</a></li>;
+  })}</ul><CopyButton icon={<ConsoleIcon name="copy"/>} label="复制来源引用" text={props.items.map(item=>item.title+" "+new URL(item.url,location.origin).href).join("\n")} iconOnly/></section>,
   Experiment: ({ element: {props} }) => {
     const expanded = useContext(Expanded);
     const { t } = useTranslation("projects");

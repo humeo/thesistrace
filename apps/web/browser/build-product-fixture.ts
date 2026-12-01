@@ -51,6 +51,6 @@ export async function buildModuleProductFixture(entry: URL) {
     contentType: item.fileName.endsWith(".js") ? "text/javascript" : item.fileName.endsWith(".css") ? "text/css" : "application/octet-stream",
   }]));
   const styles = output.filter(item => item.fileName.endsWith(".css")).map(item => `<link rel="stylesheet" href="/${item.fileName}">`).join("");
-  files.set("index.html", { body: `<!doctype html><html><head><meta charset="utf-8">${styles}</head><body><div id="root"></div><script type="module" src="/${chunk.fileName}"></script></body></html>`, contentType: "text/html" });
+  files.set("index.html", { body: `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/fonts/quantgrove.css">${styles}</head><body><div id="root"></div><script type="module" src="/${chunk.fileName}"></script></body></html>`, contentType: "text/html" });
   return files;
 }

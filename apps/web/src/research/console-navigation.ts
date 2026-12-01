@@ -4,7 +4,7 @@ import { request } from "./workspace-request";
 export const projectsUrl = "/api/workspace/projects";
 export const standalone = "standalone";
 export type ProjectLink = { id: string; title: string };
-export type ChatLink = { id: string; title: string | null; project: string; updated_at: number; status: "unread" | "running" | "question" | "approval" | "failed" | "idle" };
+export type ChatLink = { id: string; family?:string; title: string | null; project: string; updated_at: number; status: "unread" | "running" | "question" | "approval" | "failed" | "idle" };
 export type ProjectRecord = ProjectLink & {
   instructions: string;
   conversations: Omit<ChatLink, "project">[];

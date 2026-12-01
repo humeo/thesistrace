@@ -106,6 +106,10 @@ test("a researcher's projects, independent Pi transcripts and report references 
   await send(rest,freshPath+"/messages",{...makeInput("一项可停止的研究"),delivery:"message"});
   await until(freshPath,h=>h.running);
   const follow=await send(rest,freshPath+"/messages",{...makeInput("下一轮的补充"),delivery:"followUp"});
+  const next=await send(rest,freshPath+"/messages",{...makeInput("第二条问题"),delivery:"followUp"});
+  assert.deepEqual((await send(device,freshPath)).queued.map(m=>m.text),["下一轮的补充","第二条问题"]);
+  await sendNoContent(freshPath+"/queue/withdraw",{id:next.submission_id});
+  assert.deepEqual((await send(device,freshPath)).queued.map(m=>m.id),[follow.submission_id]);
   await sendNoContent(freshPath+"/queue/steer",{id:follow.submission_id});
   assert.equal((await send(rest,freshPath)).queued[0].mode,"steer");
   const stopping=send(rest,freshPath+"/stop",{});
@@ -156,4 +160,57 @@ test("a researcher's projects, independent Pi transcripts and report references 
   await env.DB.prepare("DELETE FROM published_results WHERE result_ref=?").bind(result_ref).run();
   assert.equal((await device("/api/results/" + result_ref)).status,404);
   assert.equal((await device("/api/results/" + newer)).status,200);
+});
+
+test("private chat materials and edited Pi message versions persist across devices",async t=>{
+  const {runtime,account,rest,restFor,subject}=await personalWorkspaceClient(t,{simulateStreaming:false});
+  const other=await restFor("user_other_materials"),device=await restFor(subject);
+  const post=async(path,body)=>{
+    const response=await rest(path,{method:"POST",body:JSON.stringify(body)});
+    const result=await response.json();assert.ok(response.ok,JSON.stringify(result));return result;
+  };
+  const path="/api/workspace/chat-materials", csv="条件,要求\n环境,单机";
+  const uploaded=await rest(path+"?name=conditions.csv",{method:"POST",body:csv});
+  assert.equal(uploaded.status,201);const file=await uploaded.json();
+  assert.equal(await (await device(path+"/"+file.id)).text(),csv);
+  assert.equal((await other(path+"/"+file.id)).status,404);
+  const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4n2YMAAQAAZnapz5oAAAAAElFTkSuQmCC","base64");
+  const picture=await rest(path+"?name=chart.png",{method:"POST",body:png});
+  assert.equal(picture.status,201);const image=await picture.json();
+  assert.equal(image.type,"image/png");
+  const base="/api/workspace/projects/standalone/conversations";
+  const requestId=crypto.randomUUID();
+  const chat=await post(base,{request_id:requestId}), original=base+"/"+chat.id;
+  const done=async path=>{
+    const end=Date.now()+15000;
+    do {
+      const snapshot=await (await device(path)).json();
+      if (!snapshot.running && snapshot.messages?.some(m=>m.kind==="assistant")) return snapshot;
+      await delay(30);
+    } while(Date.now()<end);
+    assert.fail("Expected an assistant reply at "+path);
+  };
+  const scripted=await runtime.fetch("https://fixture.invalid/fixture/responses",{method:"POST",headers:{"x-fixture-object":account.researcher_id},
+    body:JSON.stringify([{verifyMaterials:{text:csv,png:png.toString("base64")}},{text:"第二版答复"}])});
+  assert.equal(scripted.status,204);
+  await post(original+"/messages",{request_id:crypto.randomUUID(),text:"查看材料",material_ids:[file.id,image.id]});
+  const before=await done(original), user=before.messages.find(m=>m.kind==="user");
+  assert.equal(before.messages.find(m=>m.kind==="assistant").text,"收到文件内容与原图");
+  assert.equal(user.text,"查看材料");assert.deepEqual(user.materials,[file,image]);
+  const revision={entry_id:user.id,request_id:crypto.randomUUID(),text:"再比较备份方式"};
+  const fork=await post(original+"/revisions",revision);
+  assert.deepEqual(await post(original+"/revisions",revision),fork);
+  const after=await done(base+"/"+fork.id),edited=after.messages.find(m=>m.kind==="user");
+  assert.equal(edited.text,revision.text);assert.deepEqual(edited.materials,[file,image]);
+  assert.deepEqual(edited.versions,[chat.id,fork.id]);
+  assert.equal((await post(base,{request_id:requestId})).id,chat.id);
+  const prior=await done(original);
+  assert.deepEqual(prior.messages.find(m=>m.kind==="user").versions,edited.versions);
+  assert.equal(prior.messages.find(m=>m.kind==="assistant").text,before.messages.find(m=>m.kind==="assistant").text);
+  assert.equal((await (await device("/api/workspace/conversations")).json()).items.length,1);
+  assert.equal((await other(base+"/"+fork.id)).status,404);
+  if(process.env.THESISTRACE_TEST_DESKTOP==="1"){
+    const {checkMessageVersionsDesktop}=await import("./workspace-desktop.mjs");
+    await checkMessageVersionsDesktop(t,device,chat.id,fork.id);
+  }
 });

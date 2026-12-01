@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { request, RequestFailure } from "./workspace-request";
 
+import type { Material } from "./chat-draft";
+
 export type QuestionAnswer = { option_ids: string[]; text: string };
 export type UserQuestion = {
   id: number;
@@ -21,15 +23,15 @@ export type UserQuestion = {
   answer: QuestionAnswer | null;
 };
 
-export type Activity = { call_id: string; name: string; status: string; output: string; duration_ms?: number; truncated?: boolean };
+export type Activity = { timestamp?:number; call_id: string; name: string; status: string; output: string; duration_ms?: number; truncated?: boolean };
 type Reference = {experiment_id: string; result_ref: string};
-export type Entry = {id: number; kind: "user" | "assistant"; text: string; failure?: string}
+export type Entry = {id: number; kind: "user" | "assistant"; text: string; materials?: Material[]; steered?:boolean; can_edit?:boolean; versions?:string[]; version?:string; timestamp?:number; failure?: string}
   | ({id: number; kind: "report"; research_kind: string} & Reference)
   | ({id: number; kind: "factor-backtest"; run: {period: {decision_from: string; decision_to: string}}} & Reference)
   | UserQuestion | ({id: number; kind: "activity"} & Activity)
   | {id: number; kind: "experiment" | "batch" | "findings"; surface: Spec; result_ref?: string; research_kind?: string; starts_turn?: boolean};
-export type QueueItem = {id: number; kind: "user"; text: string; mode: string} | Extract<Entry, {surface: Spec}>;
-export type History = {id: string; last_entry: number; messages: Entry[]; before: number | null; running: boolean; partial: string;
+export type QueueItem = {id: number; kind: "user"; text: string; materials?: Material[]; mode: string} | Extract<Entry, {surface: Spec}>;
+export type History = {id: string; title?:string; family?:string; started_at?:number|null; last_entry: number; messages: Entry[]; before: number | null; running: boolean; partial: string;
   activities: Activity[]; queued: QueueItem[]; awaiting_completion: boolean; failure: string | null; can_continue: boolean};
 
 function mergeEntries(older: Entry[], newer: Entry[]) {

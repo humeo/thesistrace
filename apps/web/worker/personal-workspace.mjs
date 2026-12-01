@@ -1,3 +1,5 @@
+import materialLimits from "../shared/chat-material-limits.json" with {type:"json"};
+import {mountChatMaterials,resolveMaterials} from "./chat-materials.mjs";
 import {capturePiPage,captureOrigin,eventProof,repairCompletion} from "./pi-recovery.mjs";
 import {restoreControl} from "./recovery-records.mjs";
 import {requireOpen} from "./recovery-records.mjs";
@@ -18,8 +20,8 @@ import {factorBacktestSource} from "./factor-backtest.mjs";
 import {answerQuestion} from "./user-questions.mjs";
 
 const title = z.object({title:z.string().trim().min(1).max(160)}).strict();
-const input = z.object({request_id:z.string().uuid(),text:z.string().trim().min(1).max(32000),
-  delivery:z.enum(["message","followUp","steer"]).optional()}).strict();
+const input = z.object({request_id:z.string().uuid(),text:z.string().trim().max(32000),material_ids:z.array(z.string().uuid()).max(materialLimits.maxFiles).optional(),
+  delivery:z.enum(["message","followUp","steer"]).optional()}).strict().refine(v=>v.text || v.material_ids?.length);
 const requestId = z.object({request_id:z.string().uuid()}).strict();
 const instructions = z.object({instructions:z.string().trim().max(16000)}).strict();
 const queueItem = z.object({id:z.number().int().positive().safe()}).strict();
@@ -36,6 +38,7 @@ async function body(c,schema) {
 }
 
 export function mountWorkspace(app) {
+  mountChatMaterials(app);
   app.get(prefix+"/report-references",async c=>c.json(await reportReferences(c.env,c.get("actor"),c.req.query("cursor"))));
   app.get(prefix+"/recovery/inputs/:id",async c=>{
     const actor=c.get("actor");
@@ -112,9 +115,20 @@ api.post(thread + "/messages",async c => {
   const value = await body(c,input);
   const workspace = c.env.workspace;
   await workspace.arm();
+  if (value.material_ids?.length) Object.assign(value,await resolveMaterials(workspace.env,workspace.researcher,value.material_ids,value.text));
   const receipt = await service(c).submit(c.req.param("project"),c.req.param("id"),value,c.req.header("x-workspace-session"));
   workspace.state.waitUntil(workspace.harness.waitForIdle(context));
   return c.json(receipt,202);
+});
+api.post(thread+"/revisions",async c=>{
+  const value=await body(c,z.object({request_id:z.string().uuid(),entry_id:z.number().int().positive(),text:z.string().trim().min(1).max(32000)}).strict());
+  const workspace=c.env.workspace, project=c.req.param("project");
+  await workspace.arm();
+  const branch=await service(c).revise(project,c.req.param("id"),value.entry_id,value);
+  const material=branch.materialIds.length ? await resolveMaterials(workspace.env,workspace.researcher,branch.materialIds,value.text) : {};
+  await service(c).submit(project,branch.id,{...value,...material,revision_of:branch.original},c.req.header("x-workspace-session"));
+  workspace.state.waitUntil(workspace.harness.waitForIdle(context));
+  return c.json({id:branch.id},202);
 });
 api.get(thread + "/live",async c => {
   const workspace = c.env.workspace;

@@ -1,4 +1,4 @@
-import { FileText } from "@phosphor-icons/react";
+import { ConsoleIcon } from "./ConsoleIcon";
 import { Link } from "react-router";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { ConversationActions } from "./ConversationActions";
@@ -21,7 +21,7 @@ export function ConversationList({items,label,attach}:{items:ChatLink[];label:st
   return <Table aria-label={label} className="console-conversation-list"><TableHeader><TableRow>
     <TableHead>会话</TableHead><TableHead>状态</TableHead><TableHead>最近活动</TableHead><TableHead><span className="sr-only">操作</span></TableHead>
   </TableRow></TableHeader><TableBody>{items.map(chat=><TableRow key={chat.id}>
-    <TableCell><Link to={chatLink(chat.project,chat.id,attach)}><FileText/>{chat.title||"新建会话"}</Link></TableCell>
+    <TableCell><Link to={chatLink(chat.project,chat.id,attach)}><ConsoleIcon name="document"/>{chat.title||"新建会话"}</Link></TableCell>
     <TableCell><ConversationStatus status={chat.status}/></TableCell>
     <TableCell>{chat.updated_at ? <time dateTime={new Date(chat.updated_at).toISOString()} title={new Date(chat.updated_at).toLocaleString("zh-CN")}>{lastActive(chat.updated_at)}</time> : "—"}</TableCell>
     <TableCell><ConversationActions chat={chat}/></TableCell>

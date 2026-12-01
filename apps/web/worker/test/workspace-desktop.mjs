@@ -18,9 +18,9 @@ async function desktop(t) {
       const req = route.request();
       const path = new URL(req.url());
       const key=await req.headerValue("Idempotency-Key");
-      const response = await rest(path.pathname + path.search,{method:req.method(),body:req.postData(),
+      const response = await rest(path.pathname + path.search,{method:req.method(),body:req.postDataBuffer(),
         ...(key && {headers:{"Idempotency-Key":key}})});
-      await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:await response.text()});
+      await route.fulfill({status:response.status,headers:Object.fromEntries(response.headers),body:Buffer.from(await response.arrayBuffer())});
     });
     await context.routeWebSocket(/\/api\/workspace\/projects\/[^/]+\/conversations\/[^/]+\/live$/,async client=>{
       const upgrade=await rest(new URL(client.url()).pathname,{headers:{Upgrade:"websocket"}});
@@ -322,7 +322,8 @@ export async function checkWorkspaceDesktop(t, firstDevice, secondDevice, result
   await expect(second.getByText("请解释这份动量报告",{exact:true}).last()).toBeVisible();
   await expect(second.locator(".console-markdown").last()).toHaveText(savedReply);
   if (process.env.THESISTRACE_DESKTOP_EVIDENCE) await second.screenshot({path:process.env.THESISTRACE_DESKTOP_EVIDENCE});
-  await second.getByRole("button",{name:"引用研究报告",exact:true}).click();
+  await second.getByRole("button",{name:"添加材料",exact:true}).click();
+  await second.getByRole("menuitem",{name:"引用研究报告",exact:true}).click();
   await second.getByRole("button",{name:"20 日动量 · "+newerRef,exact:true}).click();
   await expect(second.getByRole("link",reportCard)).toHaveCount(2);
   await expect(second.getByRole("link",reportCard).last()).toHaveAttribute("href","/research?report=" + newerRef);
@@ -367,5 +368,63 @@ export async function answerOperationDesktop(t,session,id,choice){
   await page.reload();
   await page.getByRole("button",{name:choice==="allow"?"允许本次":"拒绝",exact:true}).click();
   await expect(page.getByText(choice==="allow"?"已允许本次操作":"已拒绝本次操作",{exact:true})).toBeVisible();
+  await page.context().close();
+}
+
+export async function checkMessageVersionsDesktop(t,session,originalId,editedId) {
+  const {origin,device}=await desktop(t);
+  const page=await device(session);
+  await page.context().grantPermissions(["clipboard-read","clipboard-write"]);
+  await page.goto(origin+"/workspace?chat="+editedId);
+  await page.getByRole("button",{name:"预览 conditions.csv"}).click();
+  await expect(page.getByRole("cell",{name:"单机"})).toBeVisible();
+  await page.getByRole("button",{name:"关闭预览"}).click();
+  await page.getByRole("link",{name:"上一版"}).click();
+  await expect(page).toHaveURL(origin+"/workspace?chat="+originalId);
+  const user=page.locator('[data-slot="message"][data-align="end"]').first();
+  await expect(user).toContainText("查看材料");
+  await user.getByRole("button",{name:"消息操作"}).click();
+  await page.getByRole("menuitem",{name:"复制消息链接"}).click();
+  const anchor=await page.evaluate(()=>navigator.clipboard.readText());
+  assert.ok(anchor.startsWith(page.url()+"#message-"));
+  await page.goto(anchor);
+  await expect(user).toBeInViewport();
+  await page.getByRole("button",{name:"复制",exact:true}).click();
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),"收到文件内容与原图");
+  await user.getByRole("button",{name:"编辑消息"}).click();
+  await page.getByRole("textbox",{name:"编辑消息"}).fill("只看恢复流程");
+  await page.getByRole("button",{name:"发送修改"}).click();
+  await expect(page.getByText("3 / 3",{exact:true})).toBeVisible();
+  await expect(page.locator('[data-slot="message"][data-align="end"]').first()).toContainText("只看恢复流程");
+  await page.getByRole("link",{name:"上一版"}).click();
+  await expect(page).toHaveURL(origin+"/workspace?chat="+editedId);
+  await expect(page.getByText("2 / 3",{exact:true})).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("再比较备份方式",{exact:true})).toBeVisible();
+  await page.getByRole("link",{name:"最近会话中新建会话"}).click();
+  await page.getByRole("button",{name:"新建项目"}).click();
+  const dialog=page.getByRole("dialog",{name:"创建项目"});
+  await dialog.getByRole("textbox",{name:"项目名称"}).fill("验收项目");
+  await dialog.getByRole("button",{name:"创建",exact:true}).click();
+  await expect(page.getByText("在这里新建的会话都会保存在「验收项目」中。")).toBeVisible();
+  await page.getByRole("link",{name:"项目指令"}).click();
+  await page.getByRole("textbox",{name:"共同指令"}).fill("报告中列出来源");
+  await page.getByRole("button",{name:"保存指令"}).click();
+  await page.getByRole("link",{name:"项目指令"}).click();
+  await expect(page.getByRole("textbox",{name:"共同指令"})).toHaveValue("报告中列出来源");
+  await page.getByRole("button",{name:"取消"}).click();
+  await page.locator("main").getByRole("link",{name:"新建会话"}).click();
+  await expect(page.getByRole("heading",{name:"在这个项目里研究什么？"})).toBeVisible();
+  const upload=page.waitForEvent("filechooser");
+  await page.getByRole("button",{name:"添加材料"}).click();
+  await page.getByRole("menuitem",{name:"上传文件"}).click();
+  await (await upload).setFiles({name:"首条.csv",mimeType:"text/csv",buffer:Buffer.from("条件,数量\n单机,1")});
+  await page.getByRole("button",{name:"发送",exact:true}).click();
+  await expect(page.locator('[data-slot="message"][data-align="end"]').getByRole("button",{name:"预览 首条.csv"})).toBeVisible();
+  await page.getByRole("link",{name:"最近会话中新建会话"}).click();
+  await expect(page).toHaveURL(origin+"/workspace");
+  await expect(page.getByRole("heading",{name:"今天想研究什么？"})).toBeVisible();
+  await page.locator('[data-slot="sidebar-content"]').getByRole("link",{name:"验收项目",exact:true}).click();
+  await expect(page.getByRole("table",{name:"项目会话"}).getByRole("link",{name:"首条.csv"})).toBeVisible();
   await page.context().close();
 }

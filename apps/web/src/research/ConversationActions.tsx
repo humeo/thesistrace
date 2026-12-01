@@ -1,4 +1,4 @@
-import { DotsThree } from "@phosphor-icons/react";
+import { ConsoleIcon } from "./ConsoleIcon";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
@@ -28,7 +28,7 @@ export function ConversationActions({chat}:{chat:ChatLink}) {
     }
     await Promise.all([cache.invalidateQueries({queryKey:["project",chat.project]}),cache.invalidateQueries({queryKey:["conversations"]})]);
   }});
-  return <><DropdownMenu><DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" aria-label={(chat.title??"新建会话")+"的操作"}/>}><DotsThree/></DropdownMenuTrigger>
+  return <><DropdownMenu><DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" aria-label={(chat.title??"新建会话")+"的操作"}/>}><ConsoleIcon name="more"/></DropdownMenuTrigger>
     <DropdownMenuContent><DropdownMenuItem onClick={()=>{setTitle(chat.title??"");setRename(true);}}>重命名</DropdownMenuItem>
       <DropdownMenuItem variant="destructive" disabled={save.isPending} onClick={()=>save.mutate("delete")}>删除</DropdownMenuItem></DropdownMenuContent>
   </DropdownMenu>
