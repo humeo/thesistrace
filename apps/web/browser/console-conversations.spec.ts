@@ -144,6 +144,131 @@ test("从会话菜单查看更早消息，在原位展开过程后回到最新",
   await expect(page.getByText("研究记录 39",{exact:true})).toBeInViewport();
 });
 
+test("消息操作按条悬停显示，键盘聚焦与打开菜单时保持可见", async ({ page }) => {
+  await page.route(url => url.pathname === chatPath, route => route.fulfill({ json: {
+    id: "c1", last_entry: 2, messages: [
+      { id: 1, kind: "user", text: "解释动量", can_edit: true },
+      { id: 2, kind: "assistant", text: "动量通常指一段时期内的价格趋势。" },
+    ],
+    before: null, running: false, partial: "", activities: [], queued: [], awaiting_completion: false, failure: null, can_continue: false,
+  } satisfies History }));
+  await page.goto(origin + "/workspace?chat=c1");
+  const user = page.locator("#message-1");
+  const assistant = page.locator("#message-2");
+  const userCopy = user.getByRole("button", { name: "复制用户消息" });
+  const assistantCopy = assistant.getByRole("button", { name: "复制", exact: true });
+  const header = page.locator(".console-header");
+  const opacity = (message: typeof user) => message.locator(".console-message-controls").evaluate(controls =>
+    getComputedStyle(controls).opacity);
+  await header.hover();
+  await expect.poll(() => opacity(user)).toBe("0");
+  await expect.poll(() => opacity(assistant)).toBe("0");
+  const before = await assistant.boundingBox();
+  await user.getByText("解释动量").hover();
+  await expect.poll(() => opacity(user)).toBe("1");
+  await expect.poll(() => opacity(assistant)).toBe("0");
+  await userCopy.click();
+  await header.hover();
+  await expect.poll(() => opacity(user)).toBe("0");
+  await user.getByText("解释动量").hover();
+  await user.getByRole("button", { name: "消息操作" }).click();
+  const copyLink = page.getByRole("menuitem", { name: "复制消息链接" });
+  await copyLink.hover();
+  await expect.poll(() => opacity(user)).toBe("1");
+  await page.keyboard.press("Escape");
+  await header.hover();
+  await expect(user.getByRole("button", { name: "消息操作" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(assistantCopy).toBeFocused();
+  await expect.poll(() => opacity(assistant)).toBe("1");
+  await expect.poll(() => opacity(user)).toBe("0");
+  expect((await assistant.boundingBox())?.y).toBe(before?.y);
+  await page.getByRole("textbox", { name: "消息" }).focus();
+  await expect.poll(() => opacity(assistant)).toBe("0");
+});
+
+test("侧栏所有分组共享行距和标题高度", async ({ page }, info) => {
+  await page.route("**/api/workspace/projects", route => route.fulfill({ json: { items: [
+    { id: "p1", title: "研究项目甲" },
+    { id: "p2", title: "研究项目乙" },
+  ] } }));
+  await page.route("**/api/workspace/conversations", route => route.fulfill({ json: { items: [
+    { id: "c1", project: "standalone", title: "会话甲", status: "idle", updated_at: 2 },
+    { id: "c2", project: "standalone", title: "会话乙", status: "idle", updated_at: 1 },
+  ] satisfies ChatLink[] } }));
+  await page.goto(origin + "/workspace");
+  await expect(page.getByRole("link", { name: "研究项目乙" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "会话乙" })).toBeVisible();
+  const sidebar = page.locator('[data-slot="sidebar-content"]');
+  const geometry = await sidebar.evaluate(container => {
+    const distance = (above: Element, below: Element) => below.getBoundingClientRect().top - above.getBoundingClientRect().bottom;
+    const groups = Array.from(container.querySelectorAll('[data-slot="sidebar-group"]'));
+    return {
+      gaps: groups.slice(1).map((group, index) => distance(groups[index], group)),
+      rows: groups.map(group => {
+        const rows = Array.from(group.querySelectorAll('[data-slot="sidebar-menu-button"]'));
+        return { heights: rows.map(row => row.getBoundingClientRect().height),
+          gaps: rows.slice(1).map((row, index) => distance(rows[index], row)) };
+      }),
+      headings: Array.from(container.querySelectorAll('[data-slot="sidebar-group-label"]'), heading => ({
+        height: heading.getBoundingClientRect().height,
+        gap: distance(heading, heading.parentElement!.querySelector('[data-slot="sidebar-menu-button"]')!),
+      })),
+    };
+  });
+  expect(geometry.gaps).toEqual([8, 8, 8]);
+  expect(geometry.rows).toEqual([
+    { heights: [36, 36], gaps: [4] }, { heights: [36, 36, 36], gaps: [4, 4] },
+    { heights: [36, 36], gaps: [4] }, { heights: [36, 36], gaps: [4] },
+  ]);
+  expect(geometry.headings).toEqual(Array.from({ length: 3 }, () => ({ height: 24, gap: 4 })));
+  await page.getByRole("link", { name: "每日追踪" }).focus();
+  await expect(page.getByRole("link", { name: "每日追踪" })).toHaveCSS("outline-offset", "-2px");
+  await sidebar.screenshot({ path: info.outputPath("sidebar-spacing.png") });
+});
+
+test("长表格的复制按钮在表头内，回复和输入框在滚动时对齐", async ({page, context}, info) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const tableRows = Array.from({ length: 24 }, (_, index) => ["目录查询", "lookup_catalog_" + index, "查询研究数据字段与使用范围"]);
+  const tableText = [["类别", "工具", "用途"], ...tableRows].map(row => row.join("\t")).join("\n");
+  const markdown = [
+    "当前可用的研究工具",
+    ["| 类别 | 工具 | 用途 |", "| --- | --- | --- |",
+      ...tableRows.map(([category, tool, purpose]) => `| ${category} | \`${tool}\` | ${purpose} |`)].join("\n"),
+    "表格说明结束。",
+  ].join("\n\n");
+  await page.route(url => url.pathname === chatPath, route => route.fulfill({ json: {
+    id: "c1", last_entry: 2, messages: [{ id: 1, kind: "user", text: "有哪些工具？" }, { id: 2, kind: "assistant", text: markdown }],
+    before: null, running: false, partial: "", activities: [], queued: [], awaiting_completion: false, failure: null, can_continue: false,
+  } satisfies History }));
+  await page.goto(origin + "/workspace?chat=c1");
+  await page.addStyleTag({ content: ".console-transcript::-webkit-scrollbar { width: 16px; }" });
+  const reply = page.locator("#message-2");
+  const body = reply.locator(".console-markdown");
+  const actions = reply.locator(".console-message-actions");
+  const composer = page.locator(".console-composer");
+  await body.getByText("表格说明结束。").scrollIntoViewIfNeeded();
+  const [textBounds, actionBounds, composerBounds] = await Promise.all([body.boundingBox(), actions.boundingBox(), composer.boundingBox()]);
+  expect(Math.abs(textBounds!.x - composerBounds!.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(actionBounds!.x - composerBounds!.x)).toBeLessThanOrEqual(1);
+  const copyReply = await actions.getByRole("button", { name: "复制", exact: true }).boundingBox();
+  expect(copyReply!.width).toBe(32);
+
+  const tableCopy = body.getByRole("button", { name: "复制表格" });
+  await tableCopy.focus();
+  const [copyBounds, headerBounds, tableBounds] = await Promise.all([
+    tableCopy.boundingBox(), body.getByRole("row").first().boundingBox(), body.getByRole("table").boundingBox(),
+  ]);
+  expect(headerBounds!.y - tableBounds!.y).toBeLessThanOrEqual(1);
+  expect(copyBounds!.y).toBeGreaterThanOrEqual(headerBounds!.y);
+  expect(copyBounds!.y + copyBounds!.height).toBeLessThanOrEqual(headerBounds!.y + headerBounds!.height);
+  expect(copyBounds!.x + copyBounds!.width).toBeLessThan(tableBounds!.x + tableBounds!.width);
+  await expect(body.getByRole("columnheader", { name: "用途", exact: true })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("table-copy.png") });
+  await tableCopy.press("Enter");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(tableText);
+});
+
 test("两条排队消息可分别编辑、重排、Steer 和撤回",async ({page},info)=>{
   await page.goto(origin+"/workspace?chat=c1");
   const editor=page.getByRole("textbox",{name:"消息"});
@@ -182,7 +307,7 @@ test("首次进入保留项目与最近会话的入口，并对齐桌面设计�
   expect(rect?.width).toBe(768);expect(rect?.x).toBe(470);expect(Math.abs(rect!.y-365)).toBeLessThanOrEqual(2);
   expect(rect?.height).toBe(106);
   const [a,b]=await Promise.all([project.boundingBox(),plus.boundingBox()]);
-  expect(a!.x).toBe(b!.x);expect(b!.width).toBe(32);expect(b!.y-a!.y).toBe(40);
+  expect(a!.x).toBe(b!.x);expect(b!.width).toBe(32);expect(b!.y-a!.y).toBe(32);
   await page.screenshot({path:info.outputPath("first-visit.png")});
   await plus.click();
   await expect(page.getByRole("heading",{name:"今天想研究什么？"})).toBeVisible();

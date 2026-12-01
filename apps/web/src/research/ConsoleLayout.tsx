@@ -21,8 +21,10 @@ const destinations = [
   { to: "/data", label: "数据", icon: "database" },
 ] as const;
 
-function NavItem({ to, label, icon, active, close, status }: { to: string; label: string; icon: ConsoleIconName; active?: boolean; close?: () => void; status?: ReactNode }) {
-  return <SidebarMenuButton render={<Link to={to} />} title={label} aria-label={label}
+function NavItem({ to, label, icon, active, close, status, showTitle }: {
+  to: string; label: string; icon: ConsoleIconName; active?: boolean; close?: () => void; status?: ReactNode; showTitle?: boolean;
+}) {
+  return <SidebarMenuButton render={<Link to={to} />} title={showTitle ? label : undefined} aria-label={label}
     aria-current={active ? "page" : undefined} isActive={active} onClick={close}>
     <ConsoleIcon name={icon} /><span>{label}</span>{status}
   </SidebarMenuButton>;
@@ -120,20 +122,20 @@ export function ConsoleLayout({ account }: { account: ConsoleIdentity }) {
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup>
-          <NavItem to="/workspace" label="新建会话" icon="square-pen" active={inWorkspace && !project && !chat && !history} />
-          <NavItem to="/workspace?view=history" label="会话历史" icon="history" active={inWorkspace && history} />
+          <NavItem to="/workspace" label="新建会话" icon="square-pen" active={inWorkspace && !project && !chat && !history} showTitle={!open} />
+          <NavItem to="/workspace?view=history" label="会话历史" icon="history" active={inWorkspace && history} showTitle={!open} />
         </SidebarGroup>
         <SidebarGroup>{open && <SidebarGroupLabel>研究工作区</SidebarGroupLabel>}
-          {destinations.map(d => <NavItem key={d.to} {...d} active={pathname === d.to} />)}
+          {destinations.map(d => <NavItem key={d.to} {...d} active={pathname === d.to} showTitle={!open} />)}
         </SidebarGroup>
         {open && <><SidebarGroup><SidebarGroupLabel>项目</SidebarGroupLabel>
           <SidebarGroupAction aria-label="新建项目" onClick={() => setDialog("project")}><ConsoleIcon name="plus"/></SidebarGroupAction>
-          {projects.data?.items.map(p => <NavItem key={p.id} to={chatLink(p.id)} label={p.title} icon="folder" active={inWorkspace && project === p.id && !chat} />)}
+          {projects.data?.items.map(p => <NavItem key={p.id} to={chatLink(p.id)} label={p.title} icon="folder" active={inWorkspace && project === p.id && !chat} showTitle />)}
           {projects.isError && <Button variant="ghost" onClick={() => void projects.refetch()}>重新读取项目</Button>}
         </SidebarGroup>
         <SidebarGroup><SidebarGroupLabel>最近会话</SidebarGroupLabel>
           <SidebarGroupAction render={<Link to="/workspace" />} aria-label="最近会话中新建会话" title="新建会话"><ConsoleIcon name="plus" /></SidebarGroupAction>
-          {chats.data?.items.slice(0, 12).map(c => <NavItem key={c.id} to={chatLink(c.project, c.id)} label={c.title || "新建会话"} icon="document" status={<ConversationStatus status={c.status}/>} active={inWorkspace && (c.id === chat || (!!family && c.family===family))} />)}
+          {chats.data?.items.slice(0, 12).map(c => <NavItem key={c.id} to={chatLink(c.project, c.id)} label={c.title || "新建会话"} icon="document" status={<ConversationStatus status={c.status}/>} active={inWorkspace && (c.id === chat || (!!family && c.family===family))} showTitle />)}
           {chats.isError && <Button variant="ghost" onClick={() => void chats.refetch()}>重新读取会话</Button>}
         </SidebarGroup></>}
       </SidebarContent>

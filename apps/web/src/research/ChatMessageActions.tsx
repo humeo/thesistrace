@@ -26,11 +26,13 @@ export function MessageActions({item,edit,project,chat}:{item:Extract<Entry,{tex
       {selected+1} / {versions.length}
       {selected<versions.length-1 && <Link to={chatLink(project,versions[selected+1])} aria-label="下一版"><ConsoleIcon name="chevron-right"/></Link>}
     </span>}
-    <CopyButton icon={<ConsoleIcon name="copy"/>} text={item.text} label={item.kind==="user"?"复制用户消息":"复制"} iconOnly={item.kind==="user"}/>
-    {edit && <Button variant="ghost" size="icon-sm" aria-label="编辑消息" onClick={edit}><ConsoleIcon name="edit"/></Button>}
-    <DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="消息操作"/>}><ConsoleIcon name="more"/></DropdownMenuTrigger>
-      <DropdownMenuContent><DropdownMenuItem onClick={()=>void copyLink("message-"+item.id)}><ConsoleIcon name="link"/>复制消息链接</DropdownMenuItem></DropdownMenuContent>
-    </DropdownMenu>
+    <div className="console-message-controls">
+      <CopyButton icon={<ConsoleIcon name="copy"/>} text={item.text} label={item.kind==="user"?"复制用户消息":"复制"} iconOnly/>
+      {edit && <Button variant="ghost" size="icon-sm" aria-label="编辑消息" onClick={edit}><ConsoleIcon name="edit"/></Button>}
+      <DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="消息操作"/>}><ConsoleIcon name="more"/></DropdownMenuTrigger>
+        <DropdownMenuContent><DropdownMenuItem onClick={()=>void copyLink("message-"+item.id)}><ConsoleIcon name="link"/>复制消息链接</DropdownMenuItem></DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   </div>;
 }
 
