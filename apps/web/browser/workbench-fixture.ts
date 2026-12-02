@@ -4,8 +4,7 @@ import { join } from "node:path";
 import { serveBrandAssets } from "./brand-assets";
 // Use the actual entry point: route changes, Auth boundary and CSS are production code.
 // Only HTTP facts are fixtures. Each Playwright context owns its mutable state.
-export const test = base.extend<{ workbench: void }, { bundle: Map<string, { body: string | Buffer; contentType: string; modules: string[] }> }>({
-  baseURL: "https://workbench.fixture",
+export const productTest = base.extend<object, { bundle: Map<string, { body: Buffer; contentType: string; modules: string[] }> }>({
   bundle: [async ({}, use) => {
     const directory = process.env.THESISTRACE_PLAYWRIGHT_WORKBENCH_DIR;
     if (!directory) throw new Error("Playwright workbench build is missing");
@@ -18,6 +17,10 @@ export const test = base.extend<{ workbench: void }, { bundle: Map<string, { bod
     }] as const)));
     await use(files);
   }, { scope: "worker" }],
+});
+
+export const test = productTest.extend<{ workbench: void }>({
+  baseURL: "https://workbench.fixture",
   workbench: [async ({ page, context, bundle }, use) => {
     const unexpected: string[] = [];
     page.on("pageerror", error => unexpected.push(error.message));

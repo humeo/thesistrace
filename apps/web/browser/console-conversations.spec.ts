@@ -1,19 +1,12 @@
 import { serveBrandAssets } from "./brand-assets";
-import { expect, test } from "@playwright/test";
-import { buildModuleProductFixture } from "./build-product-fixture";
+import { expect, productTest as test } from "./workbench-fixture";
 import type { ChatLink } from "../src/research/console-navigation";
 import type { History } from "../src/research/useConversation";
 
-let files: Awaited<ReturnType<typeof buildModuleProductFixture>>;
 const origin = "https://console.fixture";
 const chatPath = "/api/workspace/projects/standalone/conversations/c1";
 test.use({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
-test.beforeAll(async () => {
-  test.setTimeout(120_000);
-  files = await buildModuleProductFixture(new URL("../src/main.tsx", import.meta.url));
-});
-
-test.beforeEach(async ({ page }) => {
+test.beforeEach(async ({ page, bundle }) => {
   let nextId = 2;
   let chats: ChatLink[] = [{ id: "c1", project: "standalone", title: "动量研究", status: "running", updated_at: Date.UTC(2026, 10, 25) }];
   const history: History = { id: "c1", last_entry: 1, messages: [{ id: 1, kind: "user", text: "解释动量" }],
@@ -50,7 +43,7 @@ test.beforeEach(async ({ page }) => {
       Object.assign(history, { running: false, partial: "", queued: [], failure: "aborted" });
       return route.fulfill({ json: { withdrawn } });
     }
-    const asset = files.get(path === "/workspace" ? "index.html" : path.slice(1));
+    const asset = bundle.get(path === "/workspace" ? "index.html" : path.slice(1));
     if (asset) return route.fulfill(asset);
     return route.fulfill({ status: 404, body: "" });
   });
@@ -110,7 +103,11 @@ test("最近会话的加号打开独立会话，切回原会话恢复草稿", as
   await expect(editor).toHaveValue("");
   await page.getByRole("link", {name:"动量研究",exact:true}).click();
   await expect(editor).toHaveValue("先保留这段草稿");
-  await page.reload();
+  await expect(page.getByText("解释动量",{exact:true})).toBeVisible();
+  await Promise.all([
+    page.waitForResponse(response=>response.url()===origin+chatPath && response.ok()),
+    page.reload(),
+  ]);
   await expect(editor).toHaveValue("先保留这段草稿");
 });
 
