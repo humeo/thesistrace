@@ -8,6 +8,7 @@ import { messageSessionTitle } from "@thesistrace/contracts/chat-title";
 import { originDoc, pendingExperiments } from "./chat-research.mjs";
 import {factorSourceEntry} from "./factor-backtest.mjs";
 import {questionDoc} from "./user-questions.mjs";
+import { releaseChatMaterials, retainChatMaterials } from "./chat-materials.mjs";
 
 const directory = defineDoc({kind:"workspace.projects",version:1,checkpointWhen,scope:"session",initial:() => ({items:[]})});
 const standalone = "standalone";
@@ -167,6 +168,8 @@ export class Conversations {
       const family = record.family ?? record.id;
       const members = group.conversations.filter(row=>(row.family ?? row.id)===family);
       const ids = members.map(row=>row.piId);
+      const materials = new Set(members.flatMap(row => row.materialIds ?? []));
+      await releaseChatMaterials(tx,projectId,family,materials);
       for (const row of members) Object.assign(await tx.doc(deletedChat,row.id,null),{project:projectId,piId:row.piId,piIds:ids});
       group.conversations = group.conversations.filter(row=>(row.family ?? row.id)!==family);
       return ids;
@@ -180,7 +183,14 @@ export class Conversations {
   async submitIfPresent(chat, projectId, submission) {
     return chat.commit(async tx=>{
       const group=await tx.doc(projectDoc,projectId,"");
-      if (!group.conversations.some(c=>c.piId===chat.id)) return null;
+      const row = group.conversations.find(c => c.piId === chat.id);
+      if (!row) return null;
+      const materials = submission.entry?.data?.materials;
+      if (materials?.length && !await tx.submissionByRequest(chat.id,submission.requestId)) {
+        const ids = materials.map(material => material.id);
+        await retainChatMaterials(tx,projectId,row.family ?? row.id,ids);
+        row.materialIds = [...new Set([...(row.materialIds ?? []),...ids])];
+      }
       return chat.submit(tx,submission);
     },context);
   }

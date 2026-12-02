@@ -117,6 +117,17 @@ export class TestWorkspace extends PersonalWorkspace {
       await this.state.storage.sync();
       this.state.abort("Acceptance restart");
     }
+    if (path === "/fixture/expire-draft-materials") {
+      const clock = Date.now;
+      const expiry = clock() + 25 * 60 * 60 * 1000;
+      try {
+        Date.now = () => expiry;
+        await this.alarm();
+      } finally {
+        Date.now = clock;
+      }
+      return new Response(null,{status:204});
+    }
     const sid=request.headers.get("x-workspace-session"),researcher=request.headers.get("x-workspace-researcher");
     if(sid && researcher && !await this.state.storage.get("fixture-session:"+sid)){
       const userId=await this.env.DB.prepare("SELECT workos_subject FROM researchers WHERE id=?").bind(researcher).first("workos_subject");

@@ -158,7 +158,8 @@ function Thread({project,chat,initialRef}:{project:string;chat:string;initialRef
   },[anchor,state,messages,older]);
   const error = action.error instanceof RequestFailure && action.error.status===409 ?
     "会话状态已更新，请核对消息队列。" : action.error instanceof RequestFailure && action.error.status===422 && draft.files.length ?
-    "材料无法发送，请检查文件格式和大小。" : "操作失败，请重试。";
+    "材料无法发送，请检查文件格式和大小。" : action.error instanceof RequestFailure && action.error.status===404 && draft.files.length ?
+    "会话或附件已失效。请重新打开会话，或移除失效的附件后重新上传。" : "操作失败，请重试。";
   const composer = <><ConsoleComposer draft={draft} existing={!!chat} busy={action.isPending || (!!url && !state)}
     running={!!state?.running} queue={state?.queued ?? []} send={send} stop={stop} updateQueue={updateQueue} report={report}
     chooseReport={url ? ref=>action.mutate(async()=>{await request(url+"/reports",undefined,"POST",{result_ref:ref});await refresh();}) : setReport}/>

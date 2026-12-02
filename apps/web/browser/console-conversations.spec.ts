@@ -325,8 +325,10 @@ test("添加材料支持粘贴、拖放、重试和逐个移除，CSV 可预览"
     if(!image && !attempts++)return route.fulfill({status:503});
     return route.fulfill({status:201,json:image?png:file});
   });
-  await page.route("**/chat-materials/table",route=>route.fulfill({contentType:"text/plain",body:csv}));
-  await page.route("**/chat-materials/picture",route=>route.fulfill({contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4n2YMAAQAAZnapz5oAAAAAElFTkSuQmCC","base64")}));
+  await page.route("**/chat-materials/table",route=>route.request().method()==="DELETE" ?
+    route.fulfill({status:204}) : route.fulfill({contentType:"text/plain",body:csv}));
+  await page.route("**/chat-materials/picture",route=>route.request().method()==="DELETE" ?
+    route.fulfill({status:204}) : route.fulfill({contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4n2YMAAQAAZnapz5oAAAAAElFTkSuQmCC","base64")}));
   await page.goto(origin+"/workspace");
   await page.getByRole("button",{name:"添加材料"}).click();
   await expect(page.getByRole("menuitem",{name:"添加图片"})).toBeVisible();
@@ -346,7 +348,11 @@ test("添加材料支持粘贴、拖放、重试和逐个移除，CSV 可预览"
   await expect(page.getByRole("button",{name:"预览 chart.png"})).toBeEnabled();
   await page.reload();
   await expect(page.getByRole("button",{name:"预览 chart.png"})).toBeEnabled();
+  const discarded = page.waitForResponse(response => response.url().endsWith("/chat-materials/picture") &&
+    response.request().method()==="DELETE");
   await page.getByRole("button",{name:"移除 chart.png"}).click();
+  expect((await discarded).status()).toBe(204);
+  await expect(page.getByRole("button",{name:"预览 chart.png"})).toHaveCount(0);
   await editor.evaluate(el=>{
     const data=new DataTransfer();data.items.add(new File(["png"],"chart.png",{type:"image/png"}));
     el.dispatchEvent(new DragEvent("drop",{bubbles:true,dataTransfer:data}));

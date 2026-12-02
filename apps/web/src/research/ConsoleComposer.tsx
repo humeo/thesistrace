@@ -39,7 +39,7 @@ export function ConsoleComposer({ draft, running, busy, queue, send, stop, updat
   const fileInput = useRef<HTMLInputElement>(null);
   const [reportOpen,setReportOpen] = useState(false);
   const [dragging,setDragging] = useState(false);
-  const isReady = draft.files.every(f=>!!f.material);
+  const isReady = draft.files.every(f=>!!f.material && !f.removing);
   const hasPayload = !!draft.text.trim() || draft.files.length>0;
   const oversize = draft.files.length>limits.maxFiles || draft.files.reduce((total,f)=>total+(f.material?.size ?? f.file?.size ?? 0),0)>limits.maxUploadBytes;
   const textTooLarge = draft.files.reduce((total,f)=>total+(f.material && !f.material.type.startsWith("image/") ? f.material.size : 0),0)>limits.maxTextBytes;

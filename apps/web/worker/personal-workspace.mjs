@@ -1,5 +1,5 @@
 import materialLimits from "../shared/chat-material-limits.json" with {type:"json"};
-import {mountChatMaterials,resolveMaterials} from "./chat-materials.mjs";
+import {cleanChatMaterials,mountChatMaterials,nextMaterialCleanup,resolveMaterials} from "./chat-materials.mjs";
 import {capturePiPage,captureOrigin,eventProof,repairCompletion} from "./pi-recovery.mjs";
 import {restoreControl} from "./recovery-records.mjs";
 import {requireOpen} from "./recovery-records.mjs";
@@ -10,6 +10,7 @@ import { ConversationBusy, ConversationIdle, createRegistry, Harness } from "@ea
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import {WorkOS} from "@workos-inc/node";
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { z } from "zod/v3";
 import { Conversations, projectInstructions } from "./conversations.mjs";
 import { chatResearch, receiveCompletion } from "./chat-research.mjs";
@@ -38,7 +39,10 @@ async function body(c,schema) {
 }
 
 export function mountWorkspace(app) {
-  mountChatMaterials(app);
+  const materials = prefix + "/chat-materials";
+  app.post(materials,bodyLimit({maxSize:materialLimits.maxUploadBytes}),forward);
+  app.get(materials+"/:id",forward);
+  app.delete(materials+"/:id",forward);
   app.get(prefix+"/report-references",async c=>c.json(await reportReferences(c.env,c.get("actor"),c.req.query("cursor"))));
   app.get(prefix+"/recovery/inputs/:id",async c=>{
     const actor=c.get("actor");
@@ -61,6 +65,9 @@ export function mountWorkspace(app) {
   });
   app.all(prefix + "/*",async c => {
     if (!/^\/api\/workspace\/(?:projects(?:\/|$)|conversations$)/.test(c.req.path)) return c.body(null,404);
+    return forward(c);
+  });
+  async function forward(c) {
     const actor = c.get("actor");
     const known = await c.env.DB.prepare("SELECT id FROM researchers WHERE workos_subject=?").bind(actor.subject).first("id");
     const researcher = known ?? (await bootstrap(c.env,actor.subject)).researcher_id;
@@ -85,13 +92,14 @@ export function mountWorkspace(app) {
       if (report.owner.kind !== "experiment") throw new ResearchError("INVALID_INPUT","Choose an experiment report");
       options.body = JSON.stringify({result_ref,experiment_id:report.owner.experiment_id,research_kind:report.kind});
     } else if (c.req.method === "POST") {
-      options.body = await c.req.text();
+      options.body = url.pathname === "/chat-materials" ? await c.req.arrayBuffer() : await c.req.text();
     }
     return stub.fetch(new Request(url,options));
-  });
+  }
 }
 
 const api = new Hono();
+mountChatMaterials(api);
 const service = c => c.env.workspace.conversations;
 const thread = "/projects/:project/conversations/:id";
 api.post("/events",async c=>c.json(await receiveCompletion(c.env.workspace,await c.req.json(),context),202));
@@ -115,7 +123,7 @@ api.post(thread + "/messages",async c => {
   const value = await body(c,input);
   const workspace = c.env.workspace;
   await workspace.arm();
-  if (value.material_ids?.length) Object.assign(value,await resolveMaterials(workspace.env,workspace.researcher,value.material_ids,value.text));
+  if (value.material_ids?.length) Object.assign(value,await resolveMaterials(workspace,value.material_ids,value.text));
   const receipt = await service(c).submit(c.req.param("project"),c.req.param("id"),value,c.req.header("x-workspace-session"));
   workspace.state.waitUntil(workspace.harness.waitForIdle(context));
   return c.json(receipt,202);
@@ -125,7 +133,7 @@ api.post(thread+"/revisions",async c=>{
   const workspace=c.env.workspace, project=c.req.param("project");
   await workspace.arm();
   const branch=await service(c).revise(project,c.req.param("id"),value.entry_id,value);
-  const material=branch.materialIds.length ? await resolveMaterials(workspace.env,workspace.researcher,branch.materialIds,value.text) : {};
+  const material=branch.materialIds.length ? await resolveMaterials(workspace,branch.materialIds,value.text) : {};
   await service(c).submit(project,branch.id,{...value,...material,revision_of:branch.original},c.req.header("x-workspace-session"));
   workspace.state.waitUntil(workspace.harness.waitForIdle(context));
   return c.json({id:branch.id},202);
@@ -139,7 +147,10 @@ api.get(thread + "/live",async c => {
 });
 api.post(thread + "/title",async c => c.json(await service(c).rename(c.req.param("project"),c.req.param("id"),(await body(c,title)).title)));
 api.delete(thread,async c=>{
+  const workspace = c.env.workspace;
+  await workspace.arm();
   await service(c).remove(c.req.param("project"),c.req.param("id"));
+  await workspace.cleanMaterials();
   return c.body(null,204);
 });
 api.post(thread + "/read",async c => {
@@ -224,10 +235,20 @@ export class PersonalWorkspace {
     if (scheduled === null || scheduled > at) await this.state.storage.setAlarm(at);
   }
   async schedule(wake){
-    const heartbeat=wake.active?Date.now()+60_000:Infinity;
-    const at=Math.min(heartbeat,wake.at??Infinity);
+    const retry = Date.now() + 60_000;
+    const heartbeat = wake.active ? retry : Infinity;
+    const cleanup = this.harness ? await nextMaterialCleanup(this.harness) : Infinity;
+    const at = Math.min(heartbeat,wake.at ?? Infinity,cleanup <= Date.now() ? retry : cleanup);
     if(Number.isFinite(at))await this.state.storage.setAlarm(at);
     else await this.state.storage.deleteAlarm();
+  }
+  async cleanMaterials() {
+    try {
+      await cleanChatMaterials(this);
+    } catch {
+      console.warn("Workspace attachment cleanup will retry");
+    }
+    await this.schedule(this.harness.wake());
   }
   async resumeIfOpen(){
     try{await requireOpen(this.env);}catch(error){
@@ -242,7 +263,7 @@ export class PersonalWorkspace {
     await this.ready;
     await this.arm();
     if(!await this.resumeIfOpen())return;
-    await this.schedule(this.harness.wake());
+    await this.cleanMaterials();
   }
   async watchConversation(project,id,expiresAt) {
     const chat = await this.conversations.find(project,id);

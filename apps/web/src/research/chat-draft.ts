@@ -1,7 +1,10 @@
 import { useRef, useSyncExternalStore } from "react";
+import { toast } from "../components/ui/toast";
+import { request } from "./workspace-request";
 
 export type Material = {id:string; name:string; type:string; size:number};
-export type DraftFile = {key:string; name:string; file?:File; material?:Material; progress?:number; error?:string};
+export type DraftFile = {key:string; name:string; file?:File; material?:Material; progress?:number; error?:string; removing?:boolean};
+export const materialUrl = (id:string) => "/api/workspace/chat-materials/" + encodeURIComponent(id);
 type Draft = {text:string; files:DraftFile[]; saved?:boolean};
 const uploads = new Map<string,XMLHttpRequest>();
 const drafts = new Map<string,Draft>();
@@ -73,6 +76,25 @@ export function useChatDraft(key:string) {
     const sent = new Set(files.map(item=>item.key));
     change(key,old=>({text:old.text.trim()===text ? "" : old.text, files:old.files.filter(item=>!sent.has(item.key))}));
   }
-  const remove = (id:string) => { uploads.get(id)?.abort(); change(key,old=>({...old,files:old.files.filter(item=>item.key!==id)})); };
+  async function remove(id:string) {
+    const item = read(key).files.find(file=>file.key===id);
+    if (!item || item.removing) return;
+    if (item.material) {
+      const markRemoving = (removing:boolean) => change(key,old=>({...old,
+        files:old.files.map(file=>file.key===id ? {...file,removing} : file),
+      }));
+      markRemoving(true);
+      try {
+        await request<void>(materialUrl(item.material.id),undefined,"DELETE");
+      } catch {
+        markRemoving(false);
+        toast.add({title:"未能移除材料，请重试",type:"error"});
+        return;
+      }
+    } else {
+      uploads.get(id)?.abort();
+    }
+    change(key,old=>({...old,files:old.files.filter(file=>file.key!==id)}));
+  }
   return {...draft,restored,setText,restore,add,retry,remove,clearSent};
 }

@@ -5,12 +5,10 @@ import { useState } from "react";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "../components/ui/dialog";
 import { ConsoleIcon } from "./ConsoleIcon";
-import type { DraftFile, Material } from "./chat-draft";
-
-const url = (m:Material) => "/api/workspace/chat-materials/" + encodeURIComponent(m.id);
+import { materialUrl, type DraftFile, type Material } from "./chat-draft";
 function FilePreview({material}:{material:Material}) {
   const result = useQuery({queryKey:["chat-material",material.id], queryFn:async({signal})=>{
-    const response = await fetch(url(material),{signal});
+    const response = await fetch(materialUrl(material.id),{signal});
     if (!response.ok) throw new Error("preview");
     return response.text();
   }});
@@ -31,17 +29,17 @@ export function ChatMaterials({items,remove,retry}:{items:DraftFile[];remove?:(i
     const material=item.material, isImage=material?.type.startsWith("image/");
     const category=isImage ? "图片" : item.name.split(".").pop()?.toUpperCase();
     return <div className="console-material" key={item.key}>
-      <Button variant="ghost" className="console-material-open" aria-label={"预览 "+item.name} disabled={!material}
+      <Button variant="ghost" className="console-material-open" aria-label={"预览 "+item.name} disabled={!material || item.removing}
         onClick={()=>setPreview(material!)}>
-        {isImage ? <img src={url(material!)} alt=""/> : <span className="console-file-type"><ConsoleIcon name="document"/></span>}
+        {isImage ? <img src={materialUrl(material!.id)} alt=""/> : <span className="console-file-type"><ConsoleIcon name="document"/></span>}
         <span><strong>{item.name}</strong><small>{material ? category+" · "+Math.max(.1,Math.round(material.size/102.4)/10)+" KB" : item.error || (item.progress!=null ? "上传中 · "+item.progress+"%" : "正在上传…")}</small></span>
       </Button>
       {item.error && retry && <Button variant="ghost" size="xs" onClick={()=>retry(item)}>重试</Button>}
-      {remove && <Button variant="ghost" size="icon-xs" aria-label={"移除 "+item.name} onClick={()=>remove(item.key)}><ConsoleIcon name="close"/></Button>}
+      {remove && <Button variant="ghost" size="icon-xs" aria-label={"移除 "+item.name} disabled={item.removing} onClick={()=>remove(item.key)}><ConsoleIcon name="close"/></Button>}
     </div>;
   })}
     {preview && <Dialog open onOpenChange={open=>{if (!open) setPreview(null);}}><DialogContent closeLabel="关闭预览">
-      <DialogTitle>{preview.name}</DialogTitle>{preview.type.startsWith("image/") ? <img className="console-image-preview" alt={preview.name} src={url(preview)}/> : <FilePreview material={preview}/>}
+      <DialogTitle>{preview.name}</DialogTitle>{preview.type.startsWith("image/") ? <img className="console-image-preview" alt={preview.name} src={materialUrl(preview.id)}/> : <FilePreview material={preview}/>}
     </DialogContent></Dialog>}
   </div>;
 }

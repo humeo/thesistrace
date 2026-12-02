@@ -171,7 +171,7 @@ test("private chat materials and edited Pi message versions persist across devic
   };
   const path="/api/workspace/chat-materials", csv="条件,要求\n环境,单机";
   const uploaded=await rest(path+"?name=conditions.csv",{method:"POST",body:csv});
-  assert.equal(uploaded.status,201);const file=await uploaded.json();
+  assert.equal(uploaded.status,201,uploaded.ok ? "" : await uploaded.text());const file=await uploaded.json();
   assert.equal(await (await device(path+"/"+file.id)).text(),csv);
   assert.equal((await other(path+"/"+file.id)).status,404);
   const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4n2YMAAQAAZnapz5oAAAAAElFTkSuQmCC","base64");
@@ -213,4 +213,56 @@ test("private chat materials and edited Pi message versions persist across devic
     const {checkMessageVersionsDesktop}=await import("./workspace-desktop.mjs");
     await checkMessageVersionsDesktop(t,device,chat.id,fork.id);
   }
+  const editedPath = base + "/" + fork.id;
+  assert.equal((await rest(editedPath,{method:"DELETE"})).status,204);
+  assert.equal((await device(original)).status,404);
+  assert.equal((await device(editedPath)).status,404);
+  assert.equal((await device(path+"/"+file.id)).status,404);
+  assert.equal((await device(path+"/"+image.id)).status,404);
+  assert.equal((await rest(editedPath,{method:"DELETE"})).status,204);
+});
+
+test("shared chat materials survive until the last conversation is deleted and unused drafts can be discarded",async t=>{
+  const {env,runtime,account,rest,restFor} = await personalWorkspaceClient(t,{simulateStreaming:false});
+  const other = await restFor("user_other_draft");
+  const path = "/api/workspace/chat-materials";
+  const post = async (route, body, status) => {
+    const response = await rest(route,{method:"POST",body:JSON.stringify(body)});
+    assert.equal(response.status,status);
+    return response.json();
+  };
+  const upload = async name => {
+    const response = await rest(path+"?name="+name,{method:"POST",body:"合成测试材料"});
+    assert.equal(response.status,201);
+    return path+"/"+(await response.json()).id;
+  };
+  const discard = route => rest(route,{method:"DELETE"});
+  const draft = await upload("draft.txt");
+  assert.equal((await other(draft,{method:"DELETE"})).status,204);
+  assert.equal((await rest(draft)).status,200);
+  assert.equal((await discard(draft)).status,204);
+  assert.equal((await rest(draft)).status,404);
+  assert.equal((await discard(draft)).status,204);
+  const base = "/api/workspace/projects/standalone/conversations";
+  const project = await post("/api/workspace/projects",{title:"材料复用"},201);
+  const projectBase = "/api/workspace/projects/"+project.id+"/conversations";
+  const first = base+"/"+(await post(base,{title:"独立会话"},201)).id;
+  const second = projectBase+"/"+(await post(projectBase,{title:"项目会话"},201)).id;
+  const shared = await upload("shared.txt"), id = shared.split("/").at(-1);
+  for (const chat of [first,second]) {
+    await post(chat+"/messages",{request_id:crypto.randomUUID(),text:"读材料",material_ids:[id]},202);
+  }
+  const abandoned = await upload("abandoned.txt");
+  const elapsed = await runtime.fetch("https://fixture.invalid/fixture/expire-draft-materials",{
+    headers:{"x-fixture-object":account.researcher_id},
+  });
+  assert.equal(elapsed.status,204);
+  assert.equal((await rest(abandoned)).status,404);
+  assert.equal(await env.REPORTS.head("chat-materials/"+account.researcher_id+"/"+abandoned.split("/").at(-1)),null);
+  assert.equal((await discard(shared)).status,204);
+  assert.equal((await discard(first)).status,204);
+  assert.equal((await rest(shared)).status,200);
+  assert.equal((await discard(second)).status,204);
+  assert.equal((await rest(shared)).status,404);
+  assert.equal(await env.REPORTS.head("chat-materials/"+account.researcher_id+"/"+id),null);
 });

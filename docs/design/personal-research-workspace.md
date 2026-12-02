@@ -21,7 +21,7 @@ flowchart TB
         Gateway["Gateway Worker + Static Assets<br/>Web、Chat、REST、MCP、共用研究服务"]
         Workspace["每位研究者一个 Durable Object<br/>pi-durable · 项目、对话和工具收据"]
         DB[("D1 · 研究记录、任务、摘要和报告索引")]
-        Files[("R2 · 研究报告、限期执行事件和续算检查点")]
+        Files[("R2 · 研究报告、限期执行事件、续算检查点和聊天附件")]
     end
     subgraph Contabo["Contabo"]
         Compute["研究执行器"]
@@ -38,6 +38,7 @@ flowchart TB
     Workspace <-->|推理| Model["模型供应商"]
     Gateway <-->|受理、读取、发布| DB
     Gateway -->|按权限读报告| Files
+    Workspace -->|按会话引用保存和清理附件| Files
     Compute <-->|内部接口领任务和回报| Gateway
     Compute <-->|研究报告和续算检查点| Files
     Compute -->|按本次领取的版本读取| Data
@@ -52,6 +53,20 @@ flowchart TB
 WorkOS 管网页登录和 MCP 的标准 OAuth 授权。Gateway 提供 MCP 受保护资源元数据，验证令牌签名、签发方、有效期和接收方。工具按实际授权范围核对操作，按业务记录核对资源归属。权限不足时返回授权错误。本轮在 WorkOS Staging 手动注册公共 PKCE 客户端，用同一研究者分别验收只读和可执行授权。只读客户端能打开本人报告，提交实验会被拒绝；撤权后，已有游标的下一页同样需要重新授权。自动注册客户端的验收延期。[WorkOS MCP 授权](https://workos.com/docs/authkit/mcp) · [客户端可申请的权限](https://workos.com/docs/authkit/connect/token-claims#configure-client-scopes)
 
 D1 保存研究方案、实验和批次、所用数据版本引用、任务、可排序的摘要、报告版本和待投递事件。Contabo 在本地保存行情、财务、行业、指数及其索引。服务器命令将完整行情版本登记在挂载卷的发布目录。Gateway 通过私有只读入口读取字段目录、可用区间和研究所需的索引。研究执行器通过内部 API 领取任务，按本次领取的版本读取本地数据并回报状态。R2 保存正式报告分片、自回测完成起保留七天的执行事件（查看不续期），以及跟踪继续计算所需的账户和策略状态。每位研究者的 Durable Object 在自己的 SQLite 中保存项目、对话和 Pi 工具收据。[R2 的 S3 接口](https://developers.cloudflare.com/r2/api/s3/api/)
+
+## 聊天附件与消息版本
+
+浏览器可以上传并预览 PNG、JPEG、WebP 和 UTF-8 的 TXT、MD、CSV、JSON。每条消息最多带 8 个文件，合计最多 8 MiB，其中文本合计最多 256 KiB。发送时，工作区将相关附件的内容传给模型。修改已发消息会生成同一会话的新版本，保留原消息版本及其附件。
+
+| 工作区接口 | 行为 |
+| --- | --- |
+| `POST /api/workspace/chat-materials?name=…` | 上传原始文件，返回 201 及文件 ID、名称、类型和大小。格式无效和超限分别返回 422 和 413。 |
+| `GET /api/workspace/chat-materials/:id` | 登录后预览本人的文件。文件不存在、已移除或已到期时返回 404。 |
+| `DELETE /api/workspace/chat-materials/:id` | 移除尚未被消息引用的草稿文件。重复移除返回 204。已经被会话引用的文件由会话保留。 |
+| `POST /api/workspace/projects/:project/conversations/:id/messages` | 消息可带 `material_ids`。工作区在接纳消息的同一次持久化操作中登记附件引用。 |
+| `POST /api/workspace/projects/:project/conversations/:id/revisions` | 用 `entry_id`、`request_id` 和 `text` 修改消息，返回 202 及新版本 ID。对话历史返回附件及可选的消息版本。 |
+
+草稿原件自上传起可预览 24 小时，用户也可主动移除。发送后，任何一个仍保留该文件的会话都能继续预览。删除会话会移除该会话的所有消息版本。最后一个引用被删除时，原附件链接立即失效。Durable Object 负责清理私有 R2 中的原件，遇到暂时的存储故障会继续重试。
 
 ## 一、在项目里找回研究
 
