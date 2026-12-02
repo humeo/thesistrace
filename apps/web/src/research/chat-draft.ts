@@ -1,5 +1,4 @@
 import { useRef, useSyncExternalStore } from "react";
-import { toast } from "../components/ui/toast";
 import { request } from "./workspace-request";
 
 export type Material = {id:string; name:string; type:string; size:number};
@@ -86,10 +85,9 @@ export function useChatDraft(key:string) {
       markRemoving(true);
       try {
         await request<void>(materialUrl(item.material.id),undefined,"DELETE");
-      } catch {
+      } catch (error) {
         markRemoving(false);
-        toast.add({title:"未能移除材料，请重试",type:"error"});
-        return;
+        throw error;
       }
     } else {
       uploads.get(id)?.abort();

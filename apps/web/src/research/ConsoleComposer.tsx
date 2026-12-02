@@ -1,6 +1,7 @@
 import limits from "../../shared/chat-material-limits.json";
 import { ConsoleIcon } from "./ConsoleIcon";
 import { Input } from "../components/ui/input";
+import { toast } from "../components/ui/toast";
 import { ChatMaterials } from "./ChatMaterials";
 import type { useChatDraft } from "./chat-draft";
 import { useInfiniteQuery } from "@tanstack/react-query";
@@ -66,7 +67,9 @@ export function ConsoleComposer({ draft, running, busy, queue, send, stop, updat
       onDrop={event=>{if(!event.dataTransfer.files.length)return;event.preventDefault();setDragging(false);draft.add(Array.from(event.dataTransfer.files));}}
       onPaste={event=>{if(event.clipboardData.files.length){event.preventDefault();draft.add(Array.from(event.clipboardData.files));}}}>
       {dragging && <div className="console-drop-hint"><ConsoleIcon name="upload"/>松开鼠标以添加图片或文件</div>}
-      <ChatMaterials items={draft.files} remove={draft.remove} retry={draft.retry}/>
+      <ChatMaterials items={draft.files} remove={id=>void draft.remove(id).catch(()=>{
+        toast.add({title:"未能移除材料，请重试",type:"error"});
+      })} retry={draft.retry}/>
       {oversize && <small role="alert">一条消息最多可附 8 个文件，合计 8 MB。</small>}
       {textTooLarge && <small role="alert">文本材料合计超过 256 KB。</small>}
       {report && <span className="console-attached"><ConsoleIcon name="document"/>引用报告 · {report}</span>}
