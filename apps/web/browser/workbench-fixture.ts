@@ -1,27 +1,23 @@
 import { expect, test as base } from "@playwright/test";
-import { build } from "vite";
-import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { serveBrandAssets } from "./brand-assets";
 // Use the actual entry point: route changes, Auth boundary and CSS are production code.
 // Only HTTP facts are fixtures. Each Playwright context owns its mutable state.
 export const test = base.extend<{ workbench: void }, { bundle: Map<string, { body: string | Buffer; contentType: string; modules: string[] }> }>({
   baseURL: "https://workbench.fixture",
   bundle: [async ({}, use) => {
-    const result = await build({
-      root: fileURLToPath(new URL("../", import.meta.url)),
-      configFile: fileURLToPath(new URL("../vite.config.ts", import.meta.url)),
-      logLevel: "error", build: { write: false },
-    });
-    if ("on" in result) throw new Error("one-off product build required");
-    const output = (Array.isArray(result) ? result : [result]).flatMap(item => item.output);
-    const files = new Map(output.map(item => [item.fileName, {
-      body: item.type === "chunk" ? item.code : typeof item.source === "string" ? item.source : Buffer.from(item.source),
-      contentType: item.fileName.endsWith(".js") ? "text/javascript" : item.fileName.endsWith(".css") ? "text/css" : "text/html",
-      modules: item.type === "chunk" ? Object.entries(item.modules).filter(([, module]) => module.renderedLength > 0).map(([id]) => id) : [],
-    }]));
-    if (!files.has("index.html")) throw new Error("product HTML entry missing");
+    const directory = process.env.THESISTRACE_PLAYWRIGHT_WORKBENCH_DIR;
+    if (!directory) throw new Error("Playwright workbench build is missing");
+    const manifest: { name: string; modules: string[] }[] =
+      JSON.parse(await readFile(join(directory, "fixture-files.json"), "utf8"));
+    const files = new Map(await Promise.all(manifest.map(async ({name, modules}) => [name, {
+      body: await readFile(join(directory, name)),
+      contentType: name.endsWith(".js") ? "text/javascript" : name.endsWith(".css") ? "text/css" : "text/html",
+      modules,
+    }] as const)));
     await use(files);
-  }, { scope: "worker", timeout: 60_000 }],
+  }, { scope: "worker" }],
   workbench: [async ({ page, context, bundle }, use) => {
     const unexpected: string[] = [];
     page.on("pageerror", error => unexpected.push(error.message));
