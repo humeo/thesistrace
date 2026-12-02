@@ -17,6 +17,7 @@ import { createResearchCodeModeHost } from "./research-code-mode.js";
 
 it("consumes Core instructions, recoverable rejections and bounded Result pages through the real SDKs", async () => {
   const core = fileURLToPath(new URL("../../core/", import.meta.url));
+  let discoveryFailure: string | undefined;
   const factory = createMcpRunFactory({
     authInternalOrigin: "http://auth.fixture", mcpClockSkewSeconds: 30,
     mcpInternalUrl: "http://core.fixture/mcp", runMaxWallSeconds: 30,
@@ -33,18 +34,22 @@ it("consumes Core instructions, recoverable rejections and bounded Result pages 
         protocolVersion: server.protocolVersion,
         jsonSchemaValidator: server.jsonSchemaValidator,
       } } });
-      // This fixture boots a Python process; production connects to an already
-      // running HTTP service. Keep cold-start time outside its discovery budget.
+      // This discovery budget includes starting the Python fixture.
       return {
         __setLogger: logger => client.__setLogger(logger),
         disconnect: () => client.disconnect(),
-        listToolsetsWithErrors: discovery => client.listToolsetsWithErrors({
-          ...discovery, perServerTimeoutMs: 20_000,
-        }),
+        listToolsetsWithErrors: async discovery => {
+          const result = await client.listToolsetsWithErrors({ ...discovery, perServerTimeoutMs: 20_000 });
+          discoveryFailure = result.errors.thesistrace;
+          return result;
+        },
       };
     },
   });
-  const run = await factory(new Headers(), "core-contract");
+  const run = await factory(new Headers(), "core-contract").catch(error => {
+    if (discoveryFailure) throw new Error("Core MCP fixture discovery failed: " + discoveryFailure, { cause: error });
+    throw error;
+  });
   const options = (toolCallId: string) => ({ agent: { toolCallId } } as never);
   try {
     const contract = JSON.parse(readFileSync(new URL("../../../docs/research-api.schema.json", import.meta.url), "utf8"));
