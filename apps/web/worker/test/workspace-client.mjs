@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { applyMigrations } from "./apply-migrations.mjs";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -15,9 +16,14 @@ const sessionIssuer = "https://api.workos.com";
 
 export async function workspaceClient(t,bindings,initialize = env => applyMigrations(env.DB)) {
   if (!bindings) {
-    const platform = createTestHarness({workers:[{configPath:fileURLToPath(new URL("../../wrangler.jsonc", import.meta.url))}]});
-    await platform.listen();
+    const config = JSON.parse(readFileSync(new URL("../../wrangler.jsonc",import.meta.url),"utf8"));
+    // API fixtures need the real Worker bindings. The desktop suite builds and serves the web assets.
+    delete config.assets;
+    delete config.env;
+    const root = fileURLToPath(new URL("../../",import.meta.url));
+    const platform = createTestHarness({root,workers:[{config}]});
     t.after(() => platform.close());
+    await platform.listen();
     bindings = await platform.getWorker().getEnv();
   }
   const env = { ...bindings,
